@@ -133,7 +133,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 [ -n "$out" ] || exit 2
-cp "$TEST_ARCHIVE" "$out"
+if [ "$out" = - ]; then cat "$TEST_ARCHIVE"; else cp "$TEST_ARCHIVE" "$out"; fi
 ''')
         curl.chmod(0o755)
 
@@ -921,7 +921,7 @@ esac
                 refused(recovery, 'backup is incomplete or corrupt')
             elif gate == 'damaged-preflush':
                 refused(recovery, 'unknown or unsafe destination state')
-                refused(f.run(), 'previous transaction unresolved' if f.env.get('FULL') == '0'
+                refused(f.run(), 'previous transaction unresolved' if f.env.get('FULL', '0') == '0'
                         else 'persistent manifest backup failed')
             else:
                 ok(recovery)
@@ -1009,7 +1009,7 @@ def test_legacy_writer_conflict_and_missing_ready():
         for _, rel in FILES:
             assert current_state(g, rel) == mixed_before[rel]
         r = g.run()
-        refused(r, 'previous transaction unresolved' if g.env.get('FULL') == '0'
+        refused(r, 'previous transaction unresolved' if g.env.get('FULL', '0') == '0'
                 else 'persistent manifest backup failed; no installed files were replaced')
         for _, rel in FILES:
             assert current_state(g, rel) == mixed_before[rel], f'new Repair mutated {rel} with a missing prior backup'

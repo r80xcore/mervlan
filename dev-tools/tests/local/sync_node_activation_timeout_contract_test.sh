@@ -33,8 +33,13 @@ merv_ssh_exec() {
     return 0
 }
 
+eval "$(sed -n \
+    -e '/^sync_remote_mutation_pending()/,/^}/p' \
+    -e '/^sync_remote_mutation_begin()/,/^}/p' \
+    -e '/^sync_remote_mutation_end()/,/^}/p' "$SOURCE")"
 eval "$(sed -n '/^activate_staged_node()/,/^activate_staged_node_settings_only()/p' "$SOURCE" | sed '$d')"
 
+SYNC_COMBINED=0
 MERV_BASE=/jffs/addons/mervlan
 MERV_SSH_TIMEOUT=10
 export MERV_BASE MERV_SSH_TIMEOUT

@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_backup.sh || version="0.4"                   #
+#                - File: mervlan_backup.sh || version="0.5"                   #
 # ============================================================================ #
 # Backup inventory, manual backup, deletion, and transactional restore engine. #
 # Public CLI entry remains functions/update_mervlan.sh.                        #
@@ -567,6 +567,7 @@ mb_verify_archive_integrity() {
 }
 
 mb_install_recovery_helper() {
+  merv_update_legacy_journal_path || return 1
   [ -f "$MB_RECOVERY_SOURCE" ] && [ -f "$MB_RECOVERY_STATE_SOURCE" ] && \
     [ -f "$MB_UPDATE_STATE_SOURCE" ] || return 1
   _mb_helper_saved_root="${MERV_MAINTENANCE_RECOVERY_ROOT:-}"
@@ -799,6 +800,7 @@ mb_fail() {
 }
 
 mb_acquire_lock() {
+  merv_update_legacy_journal_path || return 1
   # Update's inventory refresh is a child of the already-quiesced Update
   # transaction.  Authenticate that exact owner instead of attempting a
   # second acquisition of the same lock.

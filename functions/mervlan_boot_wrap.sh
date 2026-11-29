@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: mervlan_boot_wrap.sh || version="0.72.8"                  #
+#          - File: mervlan_boot_wrap.sh || version="0.72.9"                  #
 # ============================================================================ #
 # - Purpose:    Boot-time wrapper that gates install/manager/cron execution.   #
 #               All ordering and flag logic lives here — core scripts are      #
@@ -28,6 +28,23 @@
 # EARLY BOOTSTRAP — guarantee log dir exists before sourcing anything          #
 # ============================================================================ #
 : "${MERV_BASE:=/jffs/addons/mervlan}"
+# A combined or unknown journal is a recovery fence even if the installed
+# journal reader is missing. Do this before importing installed code.
+_boot_journal=${MERV_UPDATE_JOURNAL:-${MERV_STATE_ROOT:-/jffs/addons/mervlan_state}/update.journal}
+_boot_quiesce=${MERV_UPDATE_QUIESCE_FILE:-${_boot_journal%/*}/update.quiesce}
+if [ -L "$_boot_journal" ] || [ -e "$_boot_journal" ]; then
+  if [ -L "$_boot_journal" ] || [ ! -f "$_boot_journal" ] ||
+     ! IFS= read -r _boot_journal_header <"$_boot_journal" ||
+     grep -q '^combined_run=' "$_boot_journal" ||
+     { [ "$_boot_journal_header" != format=1 ] &&
+       { [ "$(grep -c '^format=' "$_boot_journal")" != 1 ] || ! grep -qx 'format=1' "$_boot_journal"; }; }; then
+    printf '%s\n' 'MerVLAN boot deferred: Update journal requires independent recovery' >&2
+    exit 75
+  fi
+elif [ -e "$_boot_quiesce" ] || [ -L "$_boot_quiesce" ]; then
+  printf '%s\n' 'MerVLAN boot deferred: Update quiesce has no journal' >&2
+  exit 75
+fi
 mkdir -p /tmp/mervlan_tmp/logs 2>/dev/null || :
 
 # ================================================== MerVLAN environment setup #
@@ -742,6 +759,143 @@ _merv_boot_watchdog_transient_lock_leave() {
   [ -n "${_watchdog_transient_lock:-}" ] || return 1
   merv_owner_lock_release "$_watchdog_transient_lock" "${MERV_LOCK_NONCE:-}"
 }
+
+# BEGIN MERVLAN_BOOT_ORPHAN_HANDOFF_RETIRE_CONTRACT
+# Retire only one caller-pinned abandoned pre-handoff record. The 79-byte
+# record is renamed to a unique sibling, preserving its exact evidence.
+_merv_boot_watchdog_retire_abandoned_context() {
+  local _parent="$1" _context="${LOCKDIR:-}/merv_boot_shield.handoff"
+  local _action="${LOCKDIR:-}/mervlan_action.lock"
+  local _manager="${LOCKDIR:-}/mervlan_manager.lock"
+  local _heal="${LOCKDIR:-}/vlan_event.lock"
+  local _maintenance="${LOCKDIR:-}/mervlan_maintenance.lock"
+  local _transient="${LOCKDIR:-}/merv_boot_shield.transient.lock"
+  local _action_nonce="" _transient_nonce="" _expected _status _ps _path _size
+  local _retired _epoch _rc=1 _action_held=0 _transient_held=0
+  local _mbrac_final_context_ok=0
+
+  _merv_boot_watchdog_valid_id "$_parent" || return 1
+  [ -n "${LOCKDIR:-}" ] && [ -d "$LOCKDIR" ] && [ -r "$LOCKDIR" ] &&
+    [ -w "$LOCKDIR" ] && [ -x "$LOCKDIR" ] || return 1
+  type merv_owner_lock_state >/dev/null 2>&1 || return 1
+  type merv_owner_lock_acquire >/dev/null 2>&1 || return 1
+  type merv_owner_lock_release >/dev/null 2>&1 || return 1
+  type merv_owner_lock_owner_matches >/dev/null 2>&1 || return 1
+  type merv_dhcp_hold_status >/dev/null 2>&1 || return 1
+  type merv_update_mutation_blocked >/dev/null 2>&1 || return 1
+  type _is_update_recovery_or_safe_boot_active >/dev/null 2>&1 || return 1
+  _expected=$(printf 'parent_run_id=%s\nhandoff_id=pending\nwatchdog_state=abandoned' "$_parent")
+
+  _merv_boot_watchdog_retire_safe_state() {
+    local _action_owner="${1:-}" _file="${2:-$_context}" _marker _lock _body
+    local _bytes _dhcp _processes
+    _merv_boot_watchdog_context_read "$_file" "$_parent" || return 1
+    [ "${MERV_BOOT_WATCHDOG_CONTEXT_HANDOFF:-}" = pending ] &&
+      [ "${MERV_BOOT_WATCHDOG_CONTEXT_STATE:-}" = abandoned ] &&
+      [ "$_MERV_BOOT_WATCHDOG_BODY" = "$_expected" ] || return 1
+    _bytes=$(wc -c < "$_file" 2>/dev/null | tr -d '[:space:]') || return 1
+    [ "$_bytes" = 79 ] || return 1
+    for _marker in "$LOCKDIR/merv_boot_shield.active" \
+      "$LOCKDIR/merv_boot_shield.pid" "$LOCKDIR/merv_boot_shield.pid.start" \
+      "$LOCKDIR/merv_boot_shield.ready"; do
+      if ls -ld "$_marker" >/dev/null 2>&1 || [ -e "$_marker" ] || [ -L "$_marker" ]; then
+        return 1
+      fi
+    done
+    if [ -n "$_action_owner" ]; then
+      merv_owner_lock_owner_matches "$_action" "$_action_owner" || return 1
+    else
+      merv_owner_lock_state "$_action" >/dev/null 2>&1 || return 1
+      [ "${MERV_OWNER_LOCK_STATE:-unknown}" = absent ] || return 1
+    fi
+    for _lock in "$_manager" "$_heal" "$_maintenance"; do
+      merv_owner_lock_state "$_lock" >/dev/null 2>&1 || return 1
+      [ "${MERV_OWNER_LOCK_STATE:-unknown}" = absent ] || return 1
+    done
+    if [ -n "${_transient_nonce:-}" ]; then
+      merv_owner_lock_owner_matches "$_transient" "$_transient_nonce" || return 1
+    else
+      merv_owner_lock_state "$_transient" >/dev/null 2>&1 || return 1
+      [ "${MERV_OWNER_LOCK_STATE:-unknown}" = absent ] || return 1
+    fi
+    _is_update_recovery_or_safe_boot_active
+    [ "$?" -eq 1 ] || return 1
+    merv_update_mutation_blocked
+    [ "$?" -eq 1 ] || return 1
+    _dhcp=$(merv_dhcp_hold_status 2>/dev/null) || return 1
+    printf '%s\n' "$_dhcp" | awk '
+      BEGIN { d=0; o=0; p=0; bad=0 }
+      /^desired=clear$/ { d++; next }
+      /^observed=/ { o++; next }
+      /^pending_recovery=no$/ { p++; next }
+      { bad=1 }
+      END { exit !(d == 1 && o == 1 && p == 1 && bad == 0) }
+    ' || return 1
+    _processes=$(ps w 2>/dev/null) || return 1
+    [ -n "$_processes" ] || return 1
+    printf '%s\n' "$_processes" | awk '
+      NR == 1 { if (index($0, "PID") == 0) bad=1; next }
+      /mervlan_manager([.]sh)?([[:space:]]|$)/ { bad=1 }
+      /heal_event([.]sh)?([[:space:]]|$)/ { bad=1 }
+      /mervlan_boot_wrap[.]sh/ { bad=1 }
+      END { exit bad }
+    ' || return 1
+    return 0
+  }
+
+  _merv_boot_watchdog_retire_safe_state || return 1
+  # Manager admission uses this existing global owner lock before its runtime
+  # lock. The boot transient lock then serializes the exact state recheck.
+  merv_owner_lock_acquire "$_action" 0 0 boot-handoff-retire || return 1
+  _action_nonce="${MERV_LOCK_NONCE:-}"
+  [ -n "$_action_nonce" ] || return 1
+  _action_held=1
+  _watchdog_transient_lock="$_transient"
+  if _merv_boot_watchdog_transient_lock_enter; then
+    _transient_nonce="${MERV_LOCK_NONCE:-}"
+    if [ -n "$_transient_nonce" ] &&
+       merv_owner_lock_owner_matches "$_transient" "$_transient_nonce"; then
+      _transient_held=1
+    fi
+  fi
+  [ "$_transient_held" -eq 1 ] || {
+    merv_owner_lock_release "$_action" "$_action_nonce" >/dev/null 2>&1 || :
+    return 1
+  }
+  if _merv_boot_watchdog_retire_safe_state "$_action_nonce"; then
+    _mbrac_final_context_ok=1
+    if ! _merv_boot_watchdog_context_read "$_context" "$_parent" ||
+       [ "$_MERV_BOOT_WATCHDOG_BODY" != "$_expected" ]; then
+      _mbrac_final_context_ok=0
+    fi
+    _epoch=$(date +%s 2>/dev/null || printf '')
+    case "$_epoch" in ''|*[!0-9]*) _epoch=unknown ;; esac
+    _retired="$_context.retired.$_epoch.$$"
+    if [ "$_mbrac_final_context_ok" = 1 ] &&
+       ! ls -ld "$_retired" >/dev/null 2>&1 && [ ! -e "$_retired" ] &&
+       [ ! -L "$_retired" ] && mv "$_context" "$_retired" 2>/dev/null; then
+      if _merv_boot_watchdog_context_read "$_retired" "$_parent" &&
+         [ "${MERV_BOOT_WATCHDOG_CONTEXT_HANDOFF:-}" = pending ] &&
+         [ "${MERV_BOOT_WATCHDOG_CONTEXT_STATE:-}" = abandoned ] &&
+         [ "$_MERV_BOOT_WATCHDOG_BODY" = "$_expected" ] &&
+         [ ! -e "$_context" ] && [ ! -L "$_context" ]; then
+        info -c boot "Retired verified abandoned boot handoff; original evidence preserved"
+        _rc=0
+      else
+        warn -c boot "Could not verify the retired boot handoff; archived evidence was retained"
+      fi
+    fi
+  fi
+  if [ "$_transient_held" -eq 1 ]; then
+    MERV_LOCK_NONCE="$_transient_nonce"
+    _merv_boot_watchdog_transient_lock_leave || _rc=1
+  fi
+  if [ "$_action_held" -eq 1 ]; then
+    merv_owner_lock_release "$_action" "$_action_nonce" || _rc=1
+  fi
+  [ "$_rc" -eq 0 ]
+}
+# END MERVLAN_BOOT_ORPHAN_HANDOFF_RETIRE_CONTRACT
 
 # Keep post-handoff diagnostics useful without exposing the DHCP token or
 # handoff identity.  The publication lock is intentionally observed only;
@@ -1790,11 +1944,19 @@ case "$1" in
   manager)
     _mode_manager || _wrap_rc=$?
     ;;
+  retire-abandoned-handoff)
+    if [ "$#" -eq 2 ]; then
+      _merv_boot_watchdog_retire_abandoned_context "$2" || _wrap_rc=$?
+    else
+      warn -c boot "Usage: mervlan_boot_wrap.sh retire-abandoned-handoff <expected-parent-run-id>"
+      _wrap_rc=2
+    fi
+    ;;
   cron)
     _mode_cron || _wrap_rc=$?
     ;;
   *)
-    warn -c boot "Unknown mode: '$1' — expected install|shield|manager|cron"
+    warn -c boot "Unknown mode: '$1' — expected install|shield|manager|retire-abandoned-handoff|cron"
     ;;
 esac
 

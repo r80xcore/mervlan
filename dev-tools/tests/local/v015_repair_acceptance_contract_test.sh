@@ -185,7 +185,10 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "$out" ] || exit 2
-cp "$MERV_REPAIR_FIXTURE_ARCHIVE" "$out"
+case "$out" in
+    -) cat "$MERV_REPAIR_FIXTURE_ARCHIVE" ;;
+    *) cp "$MERV_REPAIR_FIXTURE_ARCHIVE" "$out" ;;
+esac
 EOF
 chmod 755 "$CASE/curl"
 

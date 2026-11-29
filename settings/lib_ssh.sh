@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: lib_ssh.sh || version="0.72.6"                       #
+#              - File: lib_ssh.sh || version="0.72.7"                       #
 # ============================================================================ #
 # - Purpose:    Define shared SSH related functions                            #
 # ============================================================================ #
@@ -1156,7 +1156,10 @@ merv_ssh_client_run() {
 merv_ssh_sanitize_diagnostic() {
   # Collapse all line/control separators before the bounded printable filter;
   # retained evidence is data, never a shell fragment or sourced marker.
-  printf '%s' "${1:-}" | tr '\r\n\t' '   ' | tr -cd '[:print:]' | cut -c 1-512
+  printf '%s' "${1:-}" |
+    tr '\r\n\t' '   ' |
+    LC_ALL=C tr -cd '\040-\176' |
+    cut -c 1-512
 }
 
 merv_ssh_diagnostic_root() {

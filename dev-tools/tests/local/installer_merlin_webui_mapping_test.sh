@@ -78,6 +78,7 @@ if TEST_ROOT="$TEST_ROOT" HELPERS="$HELPERS" sh -c '
     INSTALL_EXTERNAL_NODE_ATTEMPTED=0
     . "$HELPERS" || exit 3
     install_external_owner_current() { return 0; }
+    INSTALL_M3_REINSTALL=0
     am_settings_get() { awk -v key="$1" "\$1 == key { print \$2; exit }" "$CASE/metadata"; }
 
     # Retire successful real captures with the production cleanup helper, then

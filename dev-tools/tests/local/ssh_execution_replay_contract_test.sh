@@ -34,6 +34,16 @@ assert_eq() { [ "$1" = "$2" ] || fail "$3 (got=$1 expected=$2)"; }
 call_count() { wc -l < "$TMP_ROOT/calls" | tr -d '[:space:]'; }
 call_hosts() { tr '\n' ',' < "$TMP_ROOT/calls"; }
 
+_printable_ascii=$(cat <<'EOF'
+ !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
+EOF
+)
+assert_eq "$(merv_ssh_sanitize_diagnostic "$_printable_ascii")" "$_printable_ascii" 'sanitizer preserves printable ASCII'
+_diagnostic=$(printf 'a\rb\nc\td\001\013\014\033\037\177e')
+assert_eq "$(merv_ssh_sanitize_diagnostic "$_diagnostic")" 'a b c de' 'sanitizer normalizes CR, LF and TAB and removes other controls and DEL'
+_bounded=$(printf '%0512d' 0)
+assert_eq "$(merv_ssh_sanitize_diagnostic "${_bounded}overflow")" "$_bounded" 'sanitizer preserves the first 512 bytes'
+
 SSH_KEY="$TMP_ROOT/test.key"
 : > "$SSH_KEY"
 export SSH_KEY
@@ -197,7 +207,7 @@ if grep -qv '^|||||$' "$TMP_ROOT/env"; then
 fi
 _forensic=$(grep -l '^classification=private-key-load-failed$' "$TMP_ROOT"/forensics/attempt.*.log 2>/dev/null | sed -n '1p')
 [ -n "$_forensic" ] || fail 'bounded forensic evidence was not retained'
-grep -q '^selected_endpoint=' "$_forensic" || fail 'forensic evidence lacks endpoint'
+grep -Fqx 'selected_endpoint=192.168.190.201' "$_forensic" || fail 'forensic evidence lost the selected endpoint'
 grep -q '^sanitized_stderr=' "$_forensic" || fail 'forensic evidence lacks bounded stderr'
 if grep -Eqi 'BEGIN[[:space:]-]+(OPENSSH[[:space:]]+)?PRIVATE|super-secret|DROPBEAR_PASSWORD=' "$_forensic"; then
   fail 'forensic evidence contains secret material'

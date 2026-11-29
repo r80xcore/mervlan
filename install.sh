@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                    - File: install.sh || version="0.67"                      #
+#                    - File: install.sh || version="0.70"                      #
 # ============================================================================ #
 # - Purpose:    Enable the MerVLAN addon and set up necessary files            #
 #                                                                              #
@@ -391,6 +391,11 @@ install_bootstrap_full_fresh_context() {
 }
 
 install_maintenance_admit() {
+    if [ -n "${MERV_M3_RT_DIR:-}" ]; then
+        [ "$MODE:$TEST_RUN" = reinstall:0 ] &&
+        merv_update_m3_target_context_valid install.sh reinstall
+        return $?
+    fi
     [ "$MERV_MAINTENANCE_ENTRY_REQUIRED" = "1" ] || return 0
 
     # v0.53.26 Update parents inherit the authenticated owner tuple and
@@ -514,6 +519,12 @@ install_maintenance_release() {
 install_maintenance_exit_handler() {
     local _ime_status=$?
     trap - EXIT
+    if [ "$INSTALL_M3_REINSTALL" = 1 ]; then
+        # Mutation helpers can collapse an abnormal nested exit into an
+        # ordinary failure. Never report a controlled status from this span.
+        case "$INSTALL_M3_MUTATING:$_ime_status" in 1:0|1:1|1:5) exit 2 ;; esac
+        exit "$_ime_status"
+    fi
     if [ "$_ime_status" != "0" ] && [ "$INSTALL_EXTERNAL_CAPTURED" = "1" ]; then
         if [ "${INSTALL_EXTERNAL_DIRTY:-0}" = "1" ]; then
             install_external_restore_projection || _ime_status=1
@@ -560,6 +571,8 @@ INSTALL_EXTERNAL_MENU_MOUNTED=0
 INSTALL_EXTERNAL_PAGE=""
 INSTALL_EXTERNAL_PAGE_CAPTURED=0
 INSTALL_EXTERNAL_NODE_ATTEMPTED=0
+INSTALL_M3_REINSTALL=0
+INSTALL_M3_MUTATING=0
 INSTALL_EXTERNAL_WWW_ROOT="${MERV_INSTALL_WWW_USER_ROOT:-/www/user}"
 INSTALL_EXTERNAL_MENU_TMP="${MERV_INSTALL_MENU_TREE:-/tmp/menuTree.js}"
 INSTALL_EXTERNAL_MENU_TARGET="${MERV_INSTALL_MENU_TARGET:-/www/require/modules/menuTree.js}"
@@ -1824,6 +1837,10 @@ install_external_webui_root_validate() {
 # sufficient evidence for rollback: WebUI files, the bind-mounted menu, Merlin
 # metadata, and service hooks live outside it.
 install_external_owner_current() {
+    if [ -n "${MERV_M3_RT_DIR:-}" ]; then
+        [ "$MODE" = reinstall ] && merv_update_m3_target_context_valid install.sh reinstall
+        return $?
+    fi
     if [ "${MERV_MAINTENANCE_ENTRY_OWNED:-0}" = "1" ]; then
         type merv_owner_v2_matches >/dev/null 2>&1 || return 1
         merv_owner_v2_matches "${MERV_MAINTENANCE_ENTRY_LOCK:-}" "$$" \
@@ -1870,6 +1887,10 @@ install_external_capture_error() {
 }
 
 install_external_mark_dirty() {
+    if [ "$INSTALL_M3_REINSTALL" = 1 ]; then
+        install_external_owner_current
+        return $?
+    fi
     [ "$INSTALL_EXTERNAL_CAPTURED" = "1" ] || return 1
     INSTALL_EXTERNAL_DIRTY=1
     return 0
@@ -1955,7 +1976,7 @@ install_external_capture_metadata() {
 }
 
 install_external_capture_projection() {
-    local _iecp_epoch _iecp_tmp_inode _iecp_target_inode _iecp_capture_ok=0
+    local _iecp_epoch _iecp_tmp_inode _iecp_target_inode _iecp_capture_ok=0 _iecp_path
     [ "$INSTALL_EXTERNAL_CAPTURED" = "0" ] || return 0
     install_external_owner_current || { install_external_capture_error 'maintenance ownership'; return 1; }
     install_external_webui_root_validate "$INSTALL_EXTERNAL_WWW_ROOT" || {
@@ -1986,6 +2007,19 @@ install_external_capture_projection() {
         install_external_capture_error 'temp root'
         return 1
     }
+    if [ "$INSTALL_M3_REINSTALL" = 1 ]; then
+        # The snapshot here would be taken after target uninstall. Original
+        # Recovery reconstructs the projection from B0 and the live claims.
+        _iecp_path="$INSTALL_EXTERNAL_WWW_PHYSICAL_ROOT/mervlan"
+        [ ! -L "$_iecp_path" ] &&
+          { [ -d "$_iecp_path" ] || merv_owner_lock_absent_authoritative "$_iecp_path"; } || return 1
+        for _iecp_path in "$INSTALL_EXTERNAL_MENU_TMP" "$INSTALL_EXTERNAL_MENU_TARGET" \
+                          "$INSTALL_EXTERNAL_SERVICE_EVENT" "$INSTALL_EXTERNAL_SERVICES_START"; do
+            [ ! -L "$_iecp_path" ] &&
+              { [ -f "$_iecp_path" ] || merv_owner_lock_absent_authoritative "$_iecp_path"; } || return 1
+        done
+        return 0
+    fi
     _iecp_epoch=$(date +%s 2>/dev/null || printf '0')
     case "$_iecp_epoch" in ''|*[!0-9]*) install_external_capture_error 'preserve-directory timestamp'; return 1 ;; esac
     INSTALL_EXTERNAL_PRESERVE_DIR="$TMP_DIR/install-external-preserve.$_iecp_epoch.$$"
@@ -2056,6 +2090,16 @@ install_external_capture_projection() {
 
 install_external_capture_webui_page() {
     local _iecp_page="$1"
+    if [ "$INSTALL_M3_REINSTALL" = 1 ]; then
+        local path="$INSTALL_EXTERNAL_WWW_ROOT/$_iecp_page"
+        install_external_owner_current &&
+        printf '%s\n' "$_iecp_page" | LC_ALL=C grep -Eq '^user[0-9]+\.asp$' &&
+        install_external_parent_safe "$path" &&
+        path="$INSTALL_EXTERNAL_WWW_PHYSICAL_ROOT/$_iecp_page" &&
+        { merv_owner_lock_absent_authoritative "$path" ||
+          { [ ! -L "$path" ] && [ -f "$path" ] && cmp -s "$WEBUI_SOURCE_PAGE" "$path"; }; }
+        return $?
+    fi
     [ "$INSTALL_EXTERNAL_CAPTURED" = "1" ] || return 1
     [ "$INSTALL_EXTERNAL_PAGE_CAPTURED" = "0" ] || return 0
     install_external_owner_current || return 1
@@ -2706,7 +2750,7 @@ installer_tarball_exit_handler() {
 }
 
 run_install_hardware_probe() {
-    local detected_product
+    local detected_product probe_rc
     if [ ! -x "$MERV_BASE/functions/hw_probe.sh" ]; then
         RESULT_HARDWARE="FAIL - hw_probe.sh missing"
         return 1
@@ -2737,8 +2781,11 @@ run_install_hardware_probe() {
         fi
         RESULT_HARDWARE="FAIL - PRODUCTID was not detected"
         return 1
+    else
+        probe_rc=$?
     fi
     RESULT_HARDWARE="FAIL"
+    [ -z "${MERV_M3_RT_DIR:-}" ] || return "$probe_rc"
     return 1
 }
 
@@ -3443,7 +3490,7 @@ create_link() {
     local target="$1" dest="$2"
     
     if [ -L "$dest" ]; then
-        rm -f "$dest"
+        rm -f "$dest" || [ "${INSTALL_M3_REINSTALL:-0}" = 0 ] || return 1
     fi
     ln -sf "$target" "$dest" || {
         printf 'ERROR: Failed to create symlink %s -> %s\n' "$target" "$dest" >&2
@@ -3473,11 +3520,18 @@ create_logs() {
         : > "$log_file" || { printf 'ERROR: Failed to init %s\n' "${log_file##*/}" >&2; return 1; }
     fi
 
-    chmod 755 "$TMP_DIR" "$TMP_DIR/logs" "$TMP_DIR/logs/node_workers"
+    chmod 755 "$TMP_DIR" "$TMP_DIR/logs" "$TMP_DIR/logs/node_workers" ||
+        [ "$INSTALL_M3_REINSTALL" = 0 ] || return 1
     chmod 644 \
         "$TMP_DIR/logs/cli_output.log" \
         "$TMP_DIR/logs/vlan_manager.log" \
         "$TMP_DIR/logs/boot_wrap.log"
+}
+
+# Legacy asset publication is best-effort. The combined writer stops on
+# each failed operation before reaching its verified completion boundary.
+install_projection_step() {
+    "$@" || [ "$INSTALL_M3_REINSTALL" = 0 ]
 }
 
 # Reinstall is used transactionally by update/restore, so its caller needs a
@@ -3663,15 +3717,15 @@ install_stage_target_before_admission || {
     exit 1
 }
 install_maintenance_admit || exit 1
+[ -z "${MERV_M3_RT_DIR:-}" ] || INSTALL_M3_REINSTALL=1
 trap 'install_maintenance_exit_handler' EXIT
 
-# All tree-mutating installer modes also touch projections outside the addon
-# root.  Capture them while the canonical owner is still held, before the
-# active tree is moved or any WebUI/hook/metadata operation is attempted.
+# Check external projection paths before publication. Standalone installer
+# modes also capture their rollback snapshot while the canonical owner is held.
 case "$MODE" in
     credentials|download) ;;
     *)
-        mkdir -p "$TMP_DIR" 2>/dev/null || {
+        [ "$INSTALL_M3_REINSTALL" = 1 ] || mkdir -p "$TMP_DIR" 2>/dev/null || {
             RESULT_DETAIL="cannot create external-projection staging"
             exit 1
         }
@@ -3688,7 +3742,9 @@ esac
 # preserving any existing trust records.
 case "$MODE" in
     ""|reinstall)
-        if ! ensure_durable_state_root; then
+        if [ -n "${MERV_M3_RT_DIR:-}" ]; then
+            install_external_owner_current || exit 1
+        elif ! ensure_durable_state_root; then
             [ -n "$RESULT_DETAIL" ] || RESULT_DETAIL="cannot initialize durable state root"
             echo "[install] ERROR: $RESULT_DETAIL" >&2
             exit 1
@@ -3843,7 +3899,15 @@ if [ "$WEBUI_ENABLED" = "1" ]; then
     else
         WEBUI_SOURCE_PAGE="$MERV_BASE/mervlan.asp"
     fi
-    am_get_webui_page "$WEBUI_SOURCE_PAGE"
+    _install_reserved_page=
+    if [ "$INSTALL_M3_REINSTALL" = 1 ]; then
+        _install_reserved_page=$(am_settings_get mervlan_page 2>/dev/null) || exit 1
+    fi
+    if [ -n "$_install_reserved_page" ]; then
+        am_webui_page=$_install_reserved_page
+    else
+        am_get_webui_page "$WEBUI_SOURCE_PAGE"
+    fi
     if [ "$am_webui_page" = "none" ]; then
         logger -t "$ADDON" "Unable to install $ADDON (no free user page)"
         echo "[install] ERROR: No free user page slots available" >&2
@@ -3857,6 +3921,15 @@ if [ "$WEBUI_ENABLED" = "1" ]; then
         exit 1
     }
     install_external_mark_dirty || { RESULT_WEBUI="FAIL - projection ownership"; exit 1; }
+    if [ "$INSTALL_M3_REINSTALL" = 1 ]; then
+        INSTALL_M3_MUTATING=1
+        # Leave a discoverable claim even if publication stops before the
+        # LAN menu is installed. Reuse the existing claim after uninstall.
+        if [ -z "$_install_reserved_page" ]; then
+            am_settings_set mervlan_page "$am_webui_page" || exit 1
+            [ "$(am_settings_get mervlan_page 2>/dev/null)" = "$am_webui_page" ] || exit 1
+        fi
+    fi
     cp "$WEBUI_SOURCE_PAGE" "$INSTALL_EXTERNAL_WWW_ROOT/$am_webui_page" || { RESULT_WEBUI="FAIL - ASP publication"; exit 1; }
     [ "$TEST_RUN" = "1" ] && TEST_WEBUI_PAGE="$am_webui_page"
     RESULT_WEBUI="PASS - $am_webui_page"
@@ -3898,21 +3971,21 @@ fi
 
 # 3b. Copy Static assets to Public Dir
 if [ "$WEBUI_ENABLED" = "1" ]; then
-cp -p "$ADDON_DIR/$ADDON/www/index.html"            "$PUBLIC_DIR/index.html" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/vlan_index_style.css"  "$PUBLIC_DIR/vlan_index_style.css" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/vlan_form_style.css"   "$PUBLIC_DIR/vlan_form_style.css" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/help.html"             "$PUBLIC_DIR/help.html" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/view_logs.html"        "$PUBLIC_DIR/view_logs.html" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/settings/loading_actions.json" "$PUBLIC_DIR/settings/loading_actions.json" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/vendor/marked.umd.js"  "$PUBLIC_DIR/vendor/marked.umd.js" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/vendor/github-markdown-dark.css" "$PUBLIC_DIR/vendor/github-markdown-dark.css" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/www/vendor/THIRD_PARTY_LICENSES.md" "$PUBLIC_DIR/vendor/THIRD_PARTY_LICENSES.json" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/docs/HELP.md"              "$PUBLIC_DIR/docs/HELP.json" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-1_local.svg" "$PUBLIC_DIR/diagrams/topology-1_local.svg" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-2_aimesh.svg" "$PUBLIC_DIR/diagrams/topology-2_aimesh.svg" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-3_standalone-ap.svg" "$PUBLIC_DIR/diagrams/topology-3_standalone-ap.svg" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-4_node-to-main.svg" "$PUBLIC_DIR/diagrams/topology-4_node-to-main.svg" 2>/dev/null
-cp -p "$ADDON_DIR/$ADDON/docs/images/mervlan_help.svg" "$PUBLIC_DIR/images/mervlan_help.svg" 2>/dev/null
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/index.html"            "$PUBLIC_DIR/index.html" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/vlan_index_style.css"  "$PUBLIC_DIR/vlan_index_style.css" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/vlan_form_style.css"   "$PUBLIC_DIR/vlan_form_style.css" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/help.html"             "$PUBLIC_DIR/help.html" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/view_logs.html"        "$PUBLIC_DIR/view_logs.html" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/settings/loading_actions.json" "$PUBLIC_DIR/settings/loading_actions.json" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/vendor/marked.umd.js"  "$PUBLIC_DIR/vendor/marked.umd.js" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/vendor/github-markdown-dark.css" "$PUBLIC_DIR/vendor/github-markdown-dark.css" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/www/vendor/THIRD_PARTY_LICENSES.md" "$PUBLIC_DIR/vendor/THIRD_PARTY_LICENSES.json" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/docs/HELP.md"              "$PUBLIC_DIR/docs/HELP.json" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-1_local.svg" "$PUBLIC_DIR/diagrams/topology-1_local.svg" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-2_aimesh.svg" "$PUBLIC_DIR/diagrams/topology-2_aimesh.svg" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-3_standalone-ap.svg" "$PUBLIC_DIR/diagrams/topology-3_standalone-ap.svg" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/docs/diagrams/topology-4_node-to-main.svg" "$PUBLIC_DIR/diagrams/topology-4_node-to-main.svg" 2>/dev/null || exit 1
+install_projection_step cp -p "$ADDON_DIR/$ADDON/docs/images/mervlan_help.svg" "$PUBLIC_DIR/images/mervlan_help.svg" 2>/dev/null || exit 1
 if [ "$TEST_RUN" = "1" ]; then
     cp -p "$ADDON_DIR/$ADDON/www/installer-test.html" "$PUBLIC_DIR/installer-test.html" 2>/dev/null || {
         RESULT_WEBUI="FAIL - diagnostic asset publication"
@@ -3922,7 +3995,7 @@ fi
 # settings.json is a symlink to the persistent JFFS copy — one source of truth,
 # no sync needed. Any write via the public path (save_settings.sh step 5, etc.)
 # goes directly to the JFFS file. Recreated here on every boot since /www is tmpfs.
-create_link "$MERV_BASE/settings/settings.json" "$PUBLIC_DIR/settings/settings.json"
+install_projection_step create_link "$MERV_BASE/settings/settings.json" "$PUBLIC_DIR/settings/settings.json" || exit 1
 # Note: hw_settings.json has been consolidated into settings/settings.json.
 # The SPA now reads the Hardware block from settings/settings.json directly;
 # keep the consolidated settings.json published for the UI.
@@ -3935,9 +4008,10 @@ if [ "$TEST_RUN" != "1" ]; then
         PASS*) : ;;
         *)
             run_install_hardware_probe || {
+                _install_probe_rc=$?
                 RESULT_HARDWARE="FAIL - hardware profile refresh"
                 echo "[install] ERROR: Failed to refresh public hardware profiles" >&2
-                exit 1
+                exit "$_install_probe_rc"
             }
             ;;
     esac
@@ -3948,20 +4022,21 @@ if [ -f "$ADDON_DIR/$ADDON/.ssh/vlan_manager.pub" ]; then
     # Copy it to a .json filename so fetch('.ssh/vlan_manager.json') returns raw text
     cp -p "$ADDON_DIR/$ADDON/.ssh/vlan_manager.pub" "$PUBLIC_DIR/.ssh/vlan_manager.json" 2>/dev/null || {
         logger -t "$ADDON" "ERROR: Failed to publish SSH key to $PUBLIC_DIR/.ssh/vlan_manager.json"
+        [ "$INSTALL_M3_REINSTALL" = 0 ] || exit 1
     }
-    chmod 644 "$PUBLIC_DIR/.ssh/vlan_manager.json" 2>/dev/null
+    install_projection_step chmod 644 "$PUBLIC_DIR/.ssh/vlan_manager.json" 2>/dev/null || exit 1
     logger -t "$ADDON" "SSH public key published to web UI"
 else
     logger -t "$ADDON" "SSH public key not present yet, skipping publish"
 fi
 
 # Create and log symlinks
-create_link "$TMP_DIR/logs/cli_output.log"              "$PUBLIC_DIR/tmp/logs/cli_output.json"
-create_link "$TMP_DIR/logs/vlan_manager.log"            "$PUBLIC_DIR/tmp/logs/vlan_manager.json"
-create_link "$TMP_DIR/logs/boot_wrap.log"                "$PUBLIC_DIR/tmp/logs/boot_wrap.json"
-create_link "$TMP_DIR/logs/node_workers"                 "$PUBLIC_DIR/tmp/logs/node_workers"
-create_link "$TMP_DIR/results/vlan_clients.json"        "$PUBLIC_DIR/tmp/results/vlan_clients.json"
-create_link "$TMP_DIR/progress"                          "$PUBLIC_DIR/tmp/progress"
+install_projection_step create_link "$TMP_DIR/logs/cli_output.log"              "$PUBLIC_DIR/tmp/logs/cli_output.json" || exit 1
+install_projection_step create_link "$TMP_DIR/logs/vlan_manager.log"            "$PUBLIC_DIR/tmp/logs/vlan_manager.json" || exit 1
+install_projection_step create_link "$TMP_DIR/logs/boot_wrap.log"                "$PUBLIC_DIR/tmp/logs/boot_wrap.json" || exit 1
+install_projection_step create_link "$TMP_DIR/logs/node_workers"                 "$PUBLIC_DIR/tmp/logs/node_workers" || exit 1
+install_projection_step create_link "$TMP_DIR/results/vlan_clients.json"        "$PUBLIC_DIR/tmp/results/vlan_clients.json" || exit 1
+install_projection_step create_link "$TMP_DIR/progress"                          "$PUBLIC_DIR/tmp/progress" || exit 1
 # settings.json symlink is created above with the static asset copies
 
 logger -t "$ADDON" "Symlinks created successfully"
@@ -3977,7 +4052,7 @@ if [ "$WEBUI_ENABLED" = "1" ]; then
 # 4. Copy menuTree.js (if not already bind-mounted) so we can modify it
 if [ ! -f "$INSTALL_EXTERNAL_MENU_TMP" ]; then
     install_external_mark_dirty || { RESULT_MENU="FAIL - projection ownership"; exit 1; }
-    cp "$INSTALL_EXTERNAL_MENU_TARGET" "$INSTALL_EXTERNAL_MENU_TMP"
+    install_projection_step cp "$INSTALL_EXTERNAL_MENU_TARGET" "$INSTALL_EXTERNAL_MENU_TMP" || exit 1
     mount -o bind "$INSTALL_EXTERNAL_MENU_TMP" "$INSTALL_EXTERNAL_MENU_TARGET" || { RESULT_MENU="FAIL - bind mount"; exit 1; }
     INSTALL_EXTERNAL_MENU_MOUNTED=1
     [ "$TEST_RUN" = "1" ] && TEST_MENU_TREE_CREATED=1
@@ -3991,16 +4066,16 @@ if [ "$TEST_RUN" = "1" ]; then
     sed -i '/tabName: "MerVLAN Test"/d' "$INSTALL_EXTERNAL_MENU_TMP"
 else
     MENU_LABEL="MerVLAN"
-    sed -i '/tabName: "MerVLAN"/d' "$INSTALL_EXTERNAL_MENU_TMP"
+    install_projection_step sed -i '/tabName: "MerVLAN"/d' "$INSTALL_EXTERNAL_MENU_TMP" || exit 1
 fi
 
 # Append our MerVLAN tab just before the LAN menu's __INHERIT__ sentinel
-sed -i "/index: \"menu_LAN\"/,/{url: \"NULL\", tabName: \"__INHERIT__\"}/ {/{url: \"NULL\", tabName: \"__INHERIT__\"}/i \\
+install_projection_step sed -i "/index: \"menu_LAN\"/,/{url: \"NULL\", tabName: \"__INHERIT__\"}/ {/{url: \"NULL\", tabName: \"__INHERIT__\"}/i \\
 {url: \"$am_webui_page\", tabName: \"$MENU_LABEL\"},
-}" "$INSTALL_EXTERNAL_MENU_TMP"
+}" "$INSTALL_EXTERNAL_MENU_TMP" || exit 1
 
 # 6. Remount after sed (bind+sed quirk)
-umount "$INSTALL_EXTERNAL_MENU_TARGET" 2>/dev/null || :
+umount "$INSTALL_EXTERNAL_MENU_TARGET" 2>/dev/null || [ "$INSTALL_M3_REINSTALL" = 0 ] || exit 1
 mount -o bind "$INSTALL_EXTERNAL_MENU_TMP" "$INSTALL_EXTERNAL_MENU_TARGET" 2>/dev/null || { RESULT_MENU="FAIL - menu remount"; exit 1; }
 INSTALL_EXTERNAL_MENU_MOUNTED=1
 
@@ -4017,6 +4092,9 @@ else
         *) MERVLAN_VERSION="unknown" ;;
     esac
     am_settings_set mervlan_version "$MERVLAN_VERSION" || { RESULT_MENU="FAIL - metadata version"; exit 1; }
+    # Combined publication is complete. Its remaining path only verifies and
+    # reports the result because it owns no installer rollback snapshot.
+    INSTALL_M3_MUTATING=0
     [ "$(am_settings_get mervlan_page 2>/dev/null)" = "$am_webui_page" ] || { RESULT_MENU="FAIL - metadata page verification"; exit 1; }
     [ "$(am_settings_get mervlan_state 2>/dev/null)" = "enabled" ] || { RESULT_MENU="FAIL - metadata state verification"; exit 1; }
     [ "$(am_settings_get mervlan_version 2>/dev/null)" = "$MERVLAN_VERSION" ] || { RESULT_MENU="FAIL - metadata version verification"; exit 1; }
@@ -4153,7 +4231,15 @@ do
     esac
 done
 settings_file_looks_valid "$SETTINGS_FILE" || { RESULT_DETAIL="final settings validation failed"; FINAL_STATUS=1; }
-[ -d "$MERV_STATE_ROOT/ssh_trust" ] || { RESULT_DETAIL="durable SSH trust state root missing"; FINAL_STATUS=1; }
+if [ -n "${MERV_M3_RT_DIR:-}" ]; then
+    # An originally absent trust store stays absent during combined reinstall.
+    install_external_owner_current && merv_owner_lock_path_chain_safe "$MERV_STATE_ROOT/ssh_trust" || {
+        RESULT_DETAIL="durable SSH trust state is unverifiable"
+        FINAL_STATUS=1
+    }
+else
+    [ -d "$MERV_STATE_ROOT/ssh_trust" ] || { RESULT_DETAIL="durable SSH trust state root missing"; FINAL_STATUS=1; }
+fi
 [ -f "$TMP_DIR/logs/cli_output.log" ] || { RESULT_DETAIL="runtime cli log missing"; FINAL_STATUS=1; }
 [ -f "$TMP_DIR/logs/vlan_manager.log" ] || { RESULT_DETAIL="runtime manager log missing"; FINAL_STATUS=1; }
 

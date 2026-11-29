@@ -86,6 +86,16 @@ automatically delete it. Remove an exact remote directory only when cleanup is
 authorized and the verified local copy is sufficient. Raw evidence is ignored
 by Git and is never deployed.
 
+Keep qualification records compact. Retain the source commit and artifact
+hashes, exact commands, counts, exit status, elapsed time, resource
+measurements, and concise logs or excerpts that support the verdict. Preserve
+raw detail needed for an unresolved investigation. After verifying the record,
+remove disposable scratch created by the completed assignment, including
+extracted test installations, generated archives, and controller workspaces.
+Keep the frozen fixture inputs needed to reconstruct tests. Avoid leaving
+large disposable fixtures on tmpfs or persistent storage. Existing evidence
+and recovery state remain subject to their own retention and cleanup gates.
+
 For the command-by-command procedure and test selection guide, read
 `92-test-workflows.md`. This file defines policy and evidence handling; the
 workflow note defines how to execute each safe test.

@@ -163,6 +163,149 @@ merv_update_journal_detail_value() {
   printf '%s' "$_mujdv_value"
 }
 
+# Format 2 deliberately has no legacy run_id or phase. An older boot
+# wrapper cannot extract an installer-recovery credential from this record.
+merv_update_legacy_journal_path() {
+  local header
+  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" || return 1
+  merv_update_state_absent_authoritative "$MERV_UPDATE_JOURNAL" && return 0
+  [ ! -L "$MERV_UPDATE_JOURNAL" ] && [ -f "$MERV_UPDATE_JOURNAL" ] &&
+  IFS= read -r header <"$MERV_UPDATE_JOURNAL" || return 1
+  if grep -q '^combined_run=' "$MERV_UPDATE_JOURNAL"; then return 1; fi
+  case "$header" in format=1) return 0 ;; format=*) return 1 ;; esac
+  [ "$(grep -c '^format=' "$MERV_UPDATE_JOURNAL")" = 1 ] && grep -qx 'format=1' "$MERV_UPDATE_JOURNAL"
+}
+
+# Read one bounded snapshot. Canonical order rejects duplicate, missing and
+# unexpected keys, including a legacy run_id alongside a combined run.
+merv_update_combined_read() {
+  local file="$1" bytes record state run tmp archive backup digest meta pid start nonce activation
+  [ ! -L "$file" ] && [ -f "$file" ] || return 1
+  bytes=$(wc -c <"$file") || return 1
+  [ "$bytes" -gt 0 ] && [ "$bytes" -le 4096 ] || return 1
+  [ "$(tr -d '\000' <"$file" | wc -c)" = "$bytes" ] || return 1
+  [ "$(wc -l <"$file" | tr -d '[:space:]')" = 12 ] || return 1
+  record=$(LC_ALL=C awk '
+    BEGIN {
+      split("format combined_run state tmp_base archive_sha256 backup_id backup_sha256 backup_meta_sha256 owner_pid owner_start owner_nonce activation_started", keys, " ")
+    }
+    {
+      prefix = keys[NR] "="
+      value = substr($0, length(prefix) + 1)
+      if (NR > 12 || index($0, prefix) != 1 || value !~ /^[A-Za-z0-9_.:\/-]+$/) exit 2
+      v[NR] = value
+    }
+    END {
+      if (NR != 12 || v[1] != "2" || v[2] !~ /^[A-Za-z0-9_.-]+$/ || length(v[2]) > 120 ||
+          v[4] !~ /^\/[A-Za-z0-9_.\/-]+$/ || v[4] ~ /\/\.|\.\.|\/\// || length(v[4]) > 512 ||
+          v[6] !~ /^mervlan\.backup\.[A-Za-z0-9_-]+\.tar\.gz$/ || length(v[6]) > 120 ||
+          v[9] !~ /^[1-9][0-9]*$/ || v[10] !~ /^[1-9][0-9]*$/ || length(v[9]) > 10 || length(v[10]) > 20 ||
+          v[11] !~ /^[A-Za-z0-9_.:-]+$/ || length(v[11]) > 160) exit 2
+      suffix = "/updates." v[9]
+      if (substr(v[4], length(v[4]) - length(suffix) + 1) != suffix) exit 2
+      for (i = 5; i <= 8; i++) if (i != 6 && (length(v[i]) != 64 || v[i] !~ /^[0-9a-f]+$/)) exit 2
+      flags = v[3] ":" v[12]
+      if (flags !~ /^(prepared|publication-possible|repair-verified):0$/ &&
+          flags !~ /^(activation-started|target-committed):1$/ && flags !~ /^(recovery-required|reconciled):[01]$/) exit 2
+      printf "%s|%s", v[3], v[2]
+      for (i = 4; i <= 12; i++) printf "|%s", v[i]
+      printf "\n"
+    }' "$file") || return 1
+  IFS='|' read -r state run tmp archive backup digest meta pid start nonce activation <<MERV_UPDATE_RECORD
+$record
+MERV_UPDATE_RECORD
+  MERV_UPDATE_COMBINED_STATE=$state
+  MERV_UPDATE_COMBINED_RUN=$run
+  MERV_UPDATE_COMBINED_TMP=$tmp
+  MERV_UPDATE_COMBINED_BACKUP_ID=$backup
+  MERV_UPDATE_COMBINED_BACKUP_SHA256=$digest
+  MERV_UPDATE_COMBINED_META_SHA256=$meta
+  MERV_UPDATE_COMBINED_BINDING="$run|$tmp|$archive|$backup|$digest|$meta|$pid|$start|$nonce"
+  MERV_UPDATE_JOURNAL_ACTIVATION=$activation
+}
+
+merv_update_combined_owner_valid() {
+  local lock stat
+  # A shell subshell can inherit $$ but is not the canonical writer.
+  IFS= read -r stat </proc/self/stat && [ "${stat%% *}" = "$$" ] &&
+  [ "${MERV_UPDATE_OWNER_PID:-}" = "$$" ] && merv_update_owner_context_valid &&
+  lock=$(merv_update_maintenance_lock_path) &&
+  [ ! -L "$lock/owner" ] && [ -f "$lock/owner" ] && merv_update_quiesce_active &&
+  [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$1" ]
+}
+
+merv_update_combined_hash() {
+  local value
+  [ ! -L "$1" ] && [ -f "$1" ] && [ -s "$1" ] || return 1
+  if type sha256sum >/dev/null 2>&1; then
+    value=$(sha256sum "$1") || return 1
+    printf '%s\n' "${value%% *}"
+  else
+    value=$(openssl dgst -sha256 "$1" 2>/dev/null) || return 1
+    printf '%s\n' "${value##* }"
+  fi
+}
+
+# Dormant state primitive. Callers own semantic proof for each milestone.
+# A failed sync after rename leaves the new state in place and returns failure.
+merv_update_combined_transition() {
+  [ "$#" = 7 ] || return 1
+  local next="$1" run="$2" tmp="$3" archive="$4" backup="$5" digest="$6" meta="$7"
+  local previous binding activation=0 candidate snapshot bytes backup_root backup_path
+  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" &&
+  [ ! -L "$MERV_UPDATE_JOURNAL" ] && [ -f "$MERV_UPDATE_JOURNAL" ] || return 1
+  bytes=$(wc -c <"$MERV_UPDATE_JOURNAL") || return 1
+  [ "$bytes" -gt 0 ] && [ "$bytes" -le 4096 ] || return 1
+  snapshot=$(cat "$MERV_UPDATE_JOURNAL") || return 1
+  merv_update_combined_owner_valid "$run" && merv_update_journal_active || return 1
+  binding="$run|$tmp|$archive|$backup|$digest|$meta|$$|$MERV_UPDATE_OWNER_START|$MERV_UPDATE_OWNER_NONCE"
+  if [ "$MERV_UPDATE_JOURNAL_FORMAT" = 2 ]; then
+    previous=$MERV_UPDATE_COMBINED_STATE
+    activation=$MERV_UPDATE_JOURNAL_ACTIVATION
+    [ "$binding" = "$MERV_UPDATE_COMBINED_BINDING" ] || return 1
+  else
+    previous=legacy
+    [ "$(merv_update_journal_get phase '')" = backup ] &&
+    [ "$(merv_update_journal_get run_id '')" = "$run" ] &&
+    [ "$(merv_update_journal_get tmp_base '')" = "$tmp" ] &&
+    [ "$(merv_update_journal_get archive_path '')" = "$tmp/mervlan.tar.gz" ] &&
+    [ "$(merv_update_journal_get original_path '')" = "$tmp/original" ] &&
+    [ "$(merv_update_journal_get stage_path '')" = "$tmp/stage" ] &&
+    [ "$(merv_update_journal_get detail '')" = "${MERVLAN_BACKUP_DIR:-/jffs/addons/mervlan_backups}/$backup" ] &&
+    [ "$(merv_update_journal_get backup_ready ''):$(merv_update_journal_get quiesced ''):$(merv_update_journal_get activation_started ''):$(merv_update_journal_get nodes_touched '')" = 1:1:0:0 ] || return 1
+  fi
+  case "$previous:$next" in
+    legacy:prepared|prepared:publication-possible|publication-possible:repair-verified) ;;
+    repair-verified:activation-started) activation=1 ;;
+    prepared:recovery-required|publication-possible:recovery-required|repair-verified:recovery-required|activation-started:recovery-required) ;;
+    activation-started:reconciled|recovery-required:reconciled|activation-started:target-committed) ;;
+    *) return 1 ;;
+  esac
+  backup_root=${MERVLAN_BACKUP_DIR:-/jffs/addons/mervlan_backups}
+  backup_path=$backup_root/$backup
+  case "${MERV_UPDATE_STATE_SEQ:-0}" in 0[0-9]*|*[!0-9]*|?????????*) return 1 ;; esac
+  MERV_UPDATE_STATE_SEQ=$((${MERV_UPDATE_STATE_SEQ:-0} + 1))
+  candidate="$MERV_UPDATE_JOURNAL.tmp.$$.$MERV_UPDATE_STATE_SEQ"
+  (umask 077; set -C
+    printf 'format=2\ncombined_run=%s\nstate=%s\ntmp_base=%s\narchive_sha256=%s\nbackup_id=%s\nbackup_sha256=%s\nbackup_meta_sha256=%s\nowner_pid=%s\nowner_start=%s\nowner_nonce=%s\nactivation_started=%s\n' \
+      "$run" "$next" "$tmp" "$archive" "$backup" "$digest" "$meta" \
+      "$$" "$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_OWNER_NONCE" "$activation" >"$candidate"
+  ) || return 1
+  (merv_update_combined_read "$candidate" && [ "$MERV_UPDATE_COMBINED_BINDING" = "$binding" ] &&
+  [ "$MERV_UPDATE_COMBINED_STATE" = "$next" ] && [ "$MERV_UPDATE_JOURNAL_ACTIVATION" = "$activation" ]) &&
+  merv_owner_lock_path_chain_safe "$backup_root" && merv_owner_lock_path_chain_safe "$tmp" &&
+  [ "$(merv_update_combined_hash "$tmp/mervlan.tar.gz")" = "$archive" ] &&
+  [ "$(merv_update_combined_hash "$backup_path")" = "$digest" ] &&
+  [ "$(merv_update_combined_hash "$backup_path.meta")" = "$meta" ] &&
+  sync && merv_update_combined_owner_valid "$run" &&
+  [ ! -L "$MERV_UPDATE_JOURNAL" ] && [ -f "$MERV_UPDATE_JOURNAL" ] &&
+  [ "$(cat "$MERV_UPDATE_JOURNAL")" = "$snapshot" ] &&
+  mv -f "$candidate" "$MERV_UPDATE_JOURNAL" && sync &&
+  merv_update_journal_state && [ "$MERV_UPDATE_JOURNAL_FORMAT" = 2 ] &&
+  [ "$MERV_UPDATE_COMBINED_STATE" = "$next" ] && [ "$MERV_UPDATE_COMBINED_BINDING" = "$binding" ] &&
+  [ "$MERV_UPDATE_JOURNAL_ACTIVATION" = "$activation" ] && merv_update_combined_owner_valid "$run"
+}
+
 merv_update_journal_write() {
   local _muj_run="$1" _muj_phase="$2" _muj_ref="$3"
   local _muj_boot="$4" _muj_backup="$5" _muj_quiesced="$6"
@@ -173,8 +316,7 @@ merv_update_journal_write() {
   local _muj_old_version="${16:-unknown}" _muj_new_version="${17:-unknown}"
   local _muj_tmp
 
-  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" || return 1
-  [ ! -L "$MERV_UPDATE_JOURNAL" ] || return 1
+  merv_update_legacy_journal_path || return 1
   [ -n "$_muj_run" ] && [ -n "$_muj_phase" ] || return 1
   _muj_run=$(merv_update_state_value "$_muj_run") || return 1
   _muj_phase=$(merv_update_state_value "$_muj_phase") || return 1
@@ -231,8 +373,7 @@ merv_update_journal_write() {
 
 merv_update_journal_get() {
   local _muj_key="$1" _muj_default="${2:-}"
-  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" || { printf '%s' "$_muj_default"; return 1; }
-  [ ! -L "$MERV_UPDATE_JOURNAL" ] || { printf '%s' "$_muj_default"; return 1; }
+  merv_update_legacy_journal_path || { printf '%s' "$_muj_default"; return 1; }
   [ ! -L "$MERV_UPDATE_JOURNAL" ] && [ -f "$MERV_UPDATE_JOURNAL" ] || { printf '%s' "$_muj_default"; return 1; }
   _muj_value=$(sed -n "s/^${_muj_key}=//p" "$MERV_UPDATE_JOURNAL" 2>/dev/null | tail -n 1)
   [ -n "$_muj_value" ] || _muj_value="$_muj_default"
@@ -262,6 +403,9 @@ merv_update_journal_requires_safe_boot() {
 # other existing journal must be strictly parseable before it can be classified
 # as pre-activation and therefore safe to leave behind after a dead owner.
 merv_update_journal_state() {
+  local header
+  MERV_UPDATE_JOURNAL_FORMAT=
+  MERV_UPDATE_COMBINED_STATE=
   MERV_UPDATE_JOURNAL_STATE=absent
   MERV_UPDATE_JOURNAL_QUIESCED=0
   MERV_UPDATE_JOURNAL_ACTIVATION=0
@@ -272,6 +416,18 @@ merv_update_journal_state() {
   merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" || { MERV_UPDATE_JOURNAL_STATE=malformed; return 2; }
   merv_update_state_absent_authoritative "$MERV_UPDATE_JOURNAL" && return 1
   [ -f "$MERV_UPDATE_JOURNAL" ] || { MERV_UPDATE_JOURNAL_STATE=malformed; return 2; }
+  IFS= read -r header <"$MERV_UPDATE_JOURNAL" || { MERV_UPDATE_JOURNAL_STATE=malformed; return 2; }
+  case "$header" in
+    format=2)
+      merv_update_combined_read "$MERV_UPDATE_JOURNAL" || { MERV_UPDATE_JOURNAL_STATE=malformed; return 2; }
+      MERV_UPDATE_JOURNAL_FORMAT=2
+      case "$MERV_UPDATE_COMBINED_STATE" in
+        reconciled) MERV_UPDATE_JOURNAL_STATE=completed ;;
+        *) MERV_UPDATE_JOURNAL_STATE=active; MERV_UPDATE_JOURNAL_QUIESCED=1 ;;
+      esac
+      return 0 ;;
+    *) ;;
+  esac
   _mujs_lines=$(wc -l < "$MERV_UPDATE_JOURNAL" 2>/dev/null | tr -d '[:space:]')
   [ "$_mujs_lines" = "19" ] || { MERV_UPDATE_JOURNAL_STATE=malformed; return 2; }
   _mujs_seen=""
@@ -291,6 +447,7 @@ merv_update_journal_state() {
   [ "$_mujs_format" = "1" ] || { MERV_UPDATE_JOURNAL_STATE=malformed; return 2; }
   case "$_mujs_phase" in completed|workspace|quiescing|quiesced|preflight|downloading|extracting|staged|durable-backup|backup|quiesced-guards-released|activation-started|activated|public-refresh|main-verified|node-sync|finalization-failed|failed-*) ;; *) MERV_UPDATE_JOURNAL_STATE=malformed; return 2 ;; esac
   case "$_mujs_quiesced:$_mujs_activation" in 0:0|0:1|1:0|1:1) ;; *) MERV_UPDATE_JOURNAL_STATE=malformed; return 2 ;; esac
+  MERV_UPDATE_JOURNAL_FORMAT=1
   MERV_UPDATE_JOURNAL_QUIESCED=$_mujs_quiesced
   MERV_UPDATE_JOURNAL_ACTIVATION=$_mujs_activation
   case "$_mujs_phase" in completed) MERV_UPDATE_JOURNAL_STATE=completed ;; *) MERV_UPDATE_JOURNAL_STATE=active ;; esac
@@ -390,6 +547,66 @@ merv_update_owner_context_valid() {
     "$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_OWNER_NONCE"
 }
 
+# This grant is only for the named target entrypoint. Ordinary Update and
+# maintenance predicates never consult it. The parent publishes the grant
+# after spawning the exact process that will exec the target script.
+merv_update_m3_target_context_valid() {
+  local entry=$1 arg=$2 probe=${3:-0} dir=${MERV_M3_RT_DIR:-}
+  local stat actual parent pid lock grant file
+  case "$entry:$arg" in
+    install.sh:reinstall|uninstall.sh:reinstall|functions/mervlan_boot.sh:setupenable) ;;
+    functions/mervlan_boot.sh:enable) [ "$MERV_M3_RT_BOOT" = 1 ] || return 1 ;;
+    functions/mervlan_boot.sh:disable) [ "$MERV_M3_RT_BOOT" = 0 ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  case "$dir" in /tmp/mervlan-update-controller."$MERV_UPDATE_OWNER_PID".*/target-runtime) ;; *) return 1 ;; esac
+  [ "$dir" = "$MERV_M3_RT_CONTROLLER/target-runtime" ] &&
+  merv_owner_lock_path_chain_safe "$dir" &&
+  [ "$(LC_ALL=C ls -ld "$dir" | cut -c1-10)" = drwx------ ] &&
+  [ "$(merv_update_combined_hash "$MERV_M3_RT_CONTROLLER/controller.sh")" = "$MERV_M3_RT_CONTROLLER_HASH" ] &&
+  (cat "/proc/$MERV_UPDATE_OWNER_PID/cmdline" | cmp -s - "$dir/controller.argv") &&
+  [ "$(merv_update_combined_hash "$dir/code")" = "$MERV_M3_RT_CODE" ] || return 1
+
+  IFS= read -r stat </proc/self/stat || return 1
+  actual=${stat%% *}
+  stat=${stat##*) }
+  stat=${stat#* }
+  parent=${stat%% *}
+  pid=$MERV_M3_RT_CHILD_PID
+  case "$probe" in
+    0) [ "$actual:$parent:$$" = "$pid:$MERV_UPDATE_OWNER_PID:$pid" ] ;;
+    1) [ "$entry:$arg:$parent:$$" = "install.sh:reinstall:$pid:$pid" ] && [ "$actual" != "$pid" ] ;;
+    *) return 1 ;;
+  esac || return 1
+  file="$MERV_BASE/$entry"
+  [ "$0" = "$file" ] &&
+  printf '%s\000' /bin/sh "$file" "$arg" | cmp -s - "/proc/$pid/cmdline" || return 1
+  merv_identity_matches "$pid" "$MERV_M3_RT_CHILD_START" &&
+  merv_update_owner_context_valid && merv_update_quiesce_active &&
+  [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$MERV_M3_RT_RUN" ] &&
+  merv_update_journal_state &&
+  [ "$MERV_UPDATE_JOURNAL_FORMAT:$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION:$MERV_UPDATE_COMBINED_RUN" = "2:activation-started:1:$MERV_M3_RT_RUN" ] &&
+  [ "$MERV_UPDATE_COMBINED_BINDING" = "$MERV_M3_RT_BINDING" ] &&
+  [ "$(merv_update_combined_hash "$MERV_UPDATE_JOURNAL")" = "$MERV_M3_RT_JOURNAL" ] &&
+  [ "$(merv_update_combined_hash "$MERV_UPDATE_QUIESCE_FILE")" = "$MERV_M3_RT_QUIESCE" ] &&
+  lock=$(merv_update_maintenance_lock_path) &&
+  merv_owner_v2_matches "${lock%/*}/mervlan_action.lock" "$MERV_M3_RT_ACTION_PID" "$MERV_M3_RT_ACTION_START" "$MERV_M3_RT_ACTION_NONCE" /proc &&
+  merv_owner_v2_matches "${lock%/*}/mervlan_manager.lock" "$MERV_UPDATE_OWNER_PID" "$MERV_UPDATE_OWNER_START" "$MERV_M3_RT_MANAGER_NONCE" /proc &&
+  merv_owner_v2_matches "${lock%/*}/vlan_event.lock" "$MERV_UPDATE_OWNER_PID" "$MERV_UPDATE_OWNER_START" "$MERV_M3_RT_HEAL_NONCE" /proc &&
+  [ ! -L "$MERV_STATE_ROOT/target-runtime.started" ] && [ -d "$MERV_STATE_ROOT/target-runtime.started" ] || return 1
+
+  grant="$dir/${entry##*/}.$arg"
+  [ ! -L "$grant" ] && [ "$(LC_ALL=C ls -ld "$grant" | cut -c1-10)" = -rw------- ] &&
+  [ "$(merv_update_combined_hash "$file")" = "$MERV_M3_RT_ENTRY_HASH" ] &&
+  { [ "$probe" = 0 ] || [ "$(merv_update_combined_hash "$MERV_BASE/functions/hw_probe.sh")" = "$MERV_M3_RT_PROBE_HASH" ]; } &&
+  printf '%s\n' "$pid" "$MERV_M3_RT_CHILD_START" "$entry" "$arg" "$MERV_M3_RT_ENTRY_HASH" "$MERV_M3_RT_PROBE_HASH" \
+    "$MERV_M3_RT_CODE" "$MERV_M3_RT_BOOT" "$MERV_M3_RT_JOURNAL" "$MERV_M3_RT_QUIESCE" "$MERV_M3_RT_BINDING" \
+    "$lock" "$MERV_UPDATE_OWNER_PID" "$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_OWNER_NONCE" \
+    "$MERV_M3_RT_ACTION_PID" "$MERV_M3_RT_ACTION_START" "$MERV_M3_RT_ACTION_NONCE" \
+    "$MERV_M3_RT_MANAGER_NONCE" "$MERV_M3_RT_HEAL_NONCE" "$MERV_M3_RT_CONTROLLER_HASH" |
+    cmp -s - "$grant"
+}
+
 # v0.53.26 Update parents predate the explicit delegation-kind marker.  After
 # activating a newer tree they still invoke only the public/runtime
 # `reinstall` children, inheriting the complete owner tuple and durable Update
@@ -419,10 +636,13 @@ merv_update_legacy_reinstall_context_valid() {
 # interrupted journal and to the still-live boot parent, and is refused while
 # a live/unknown maintenance owner may still be operating.
 merv_update_recovery_context_valid() {
+  merv_update_legacy_journal_path || return 1
   [ "${MERV_UPDATE_RECOVERY:-0}" = "1" ] || return 1
   type merv_identity_positive_uint >/dev/null 2>&1 || return 1
   type merv_identity_matches >/dev/null 2>&1 || return 1
   merv_update_journal_requires_safe_boot || return 1
+  merv_update_journal_state || :
+  [ "$MERV_UPDATE_JOURNAL_STATE" != malformed ] || return 1
   _murc_run=$(merv_update_journal_get run_id '') || return 1
   [ -n "$_murc_run" ] && [ "${MERV_UPDATE_RECOVERY_RUN_ID:-}" = "$_murc_run" ] || return 1
   merv_update_state_value "$MERV_UPDATE_RECOVERY_RUN_ID" >/dev/null || return 1
@@ -438,6 +658,7 @@ merv_update_recovery_context_valid() {
 }
 
 merv_update_maintenance_sync_context_valid() {
+  merv_update_legacy_journal_path || return 1
   [ "${MERV_MAINTENANCE_SYNC:-0}" = "1" ] || return 1
   merv_update_owner_context_valid
 }
@@ -473,6 +694,7 @@ merv_maintenance_sync_context_valid() {
 # the installer's hardware-profile worker; it must not mistake its own parent
 # owner for an unrelated active Update.
 merv_maintenance_delegation_valid() {
+  merv_update_legacy_journal_path || return 1
   local _mmd_kind _mmd_lock _mmd_state
   _mmd_kind="${MERV_MAINTENANCE_DELEGATION_KIND:-}"
   _mmd_lock=$(merv_update_maintenance_lock_path) || return 1
@@ -522,6 +744,7 @@ merv_maintenance_delegation_valid() {
 # fail-closed behavior for an absent recovery root.
 merv_maintenance_direct_admit() {
   local _mda_mode="${1:-normal}" _mda_lock _mda_fresh=0
+  merv_update_legacy_journal_path || return 1
   case "$_mda_mode" in
     normal) ;;
     fresh-bootstrap) _mda_fresh=1 ;;
@@ -645,6 +868,7 @@ merv_maintenance_direct_release() {
 # the maintenance lock, quiesce marker, or incomplete-update recovery state is
 # active. An unreadable owner record is treated as blocked rather than safe.
 merv_update_mutation_blocked() {
+  merv_update_legacy_journal_path || return 0
   merv_update_owner_context_valid && return 1
   # A direct installer may invoke a hardware-profile child while retaining
   # the maintenance lock.  Permit only that child context after exact owner
@@ -659,6 +883,7 @@ merv_update_mutation_blocked() {
 }
 
 merv_update_quiesce_begin() {
+  merv_update_legacy_journal_path || return 1
   local _muq_run="${1:-}" _muq_tmp
   merv_update_state_path_valid "$MERV_UPDATE_QUIESCE_FILE" || return 1
   [ ! -L "$MERV_UPDATE_QUIESCE_FILE" ] || return 1
@@ -713,6 +938,7 @@ merv_update_quiesce_state() {
 }
 
 merv_update_quiesce_clear() {
+  merv_update_legacy_journal_path || return 1
   merv_update_state_path_valid "$MERV_UPDATE_QUIESCE_FILE" || return 1
   [ ! -L "$MERV_UPDATE_QUIESCE_FILE" ] || return 1
   merv_update_state_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE" && return 0
@@ -720,8 +946,7 @@ merv_update_quiesce_clear() {
 }
 
 merv_update_journal_clear() {
-  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" || return 1
-  [ ! -L "$MERV_UPDATE_JOURNAL" ] || return 1
+  merv_update_legacy_journal_path || return 1
   merv_update_state_absent_authoritative "$MERV_UPDATE_JOURNAL" && return 0
   rm -f "$MERV_UPDATE_JOURNAL" 2>/dev/null
 }

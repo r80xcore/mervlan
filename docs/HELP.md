@@ -1003,17 +1003,17 @@ modifies the original.
 
 #### Emergency Update Repair
 
-Emergency Repair replaces the 58 trusted manifest targets from one immutable source snapshot. It does not source or execute installed MerVLAN libraries, validate old application scripts, alter protected settings or databases, or run Update, Apply, Sync, Uninstall, restart services, or reboot. Run a normal Update separately after Repair succeeds.
+Emergency Repair checks 58 trusted manifest targets against one immutable source snapshot. Adaptive mode is the default and replaces only damaged targets; `FULL=1` replaces the complete cohort. It does not source installed MerVLAN libraries, alter protected settings or databases, or run Update, Apply, Sync, Uninstall, restart services, or reboot. Run a normal Update separately after Repair succeeds.
 
-Run Repair from a separately verified copy because the installed Repair entrypoint may be damaged. Obtain the shell file through a trusted transfer channel, verify its SHA-256 against a separately supplied digest, and place it at `/tmp/update_mervlan_repair.sh`. The source snapshot reference must be the full lowercase 40-character commit SHA for a repository snapshot containing that same Repair implementation; branch names such as `main` and `dev` are rejected.
+The following command uses a private, newly created directory, without requiring `mktemp`. It assumes this branch already contains the intended Repair implementation, HTTPS and the shown curl options work on the router, and `/tmp` has space. Verify those capabilities first; this command has not been qualified on an XT8 for this implementation.
 
 ```sh
-REPAIR=/tmp/update_mervlan_repair.sh
-SOURCE_SHA='<maintainer-approved 40-character immutable commit SHA>'
-/bin/sh "$REPAIR" "$SOURCE_SHA"
+BRANCH=pre_v0.53.29-RC3-repair-test
+umask 077; D=/tmp/mervlan-bootstrap.$(date +%s).$$
+mkdir "$D" && { (curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 30 --max-filesize 1048576 -o - "https://raw.githubusercontent.com/r80xcore/mervlan/$BRANCH/functions/update_mervlan_repair.sh"; printf '%s\n' "$?" >"$D/status") | head -c 1048577 >"$D/repair.sh"; } && [ "$(cat "$D/status" 2>/dev/null)" = 0 ] && [ -f "$D/repair.sh" ] && [ ! -L "$D/repair.sh" ] && [ -s "$D/repair.sh" ] && [ "$(wc -c <"$D/repair.sh")" -le 1048576 ] && chmod 700 "$D/repair.sh" && /bin/sh "$D/repair.sh" "$BRANCH"
 ```
 
-The current WebUI dispatcher passes branch labels and is not wired to this immutable-ref candidate. Use the direct standalone entrypoint until the dispatcher is configured with an approved pinned SHA. The dispatcher remains optional and is not part of the recovery dependency chain.
+The bootstrap is fetched over HTTPS; for stronger bootstrap provenance, obtain it through a trusted channel and verify its digest separately. Repair resolves a branch or tag once to a commit, downloads that commit's archive, and refuses if its executable differs from the running bootstrap. This equality does not prove the original commit of the downloaded bootstrap. Supported selectors are a branch name, `refs/heads/<branch>`, `refs/tags/<tag>`, or a full lowercase 40-character commit SHA. For offline use, run `/bin/sh /path/to/repair.sh local /absolute/path/to/archive.tar.gz`; the archive must contain the same executable and manifest. The standalone path is independent of the WebUI dispatcher.
 
 Before publication, Repair saves and verifies the exact original bytes, modes, paths, and absent-file states in `/jffs/addons/mervlan_backups/`. A `READY` marker is written only after the persistent backup validates. If publication is interrupted, preserve the bundle and use its independent helper with the exact transaction ID:
 

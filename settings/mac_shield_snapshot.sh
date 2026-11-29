@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.38"                #
+#               - File: mac_shield_snapshot.sh || version="0.40"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -1674,6 +1674,10 @@ merv_mac_node_pool_progress() {
   [ "$_mmnpp_total" -gt 0 ] 2>/dev/null || return 0
   for _mmnpp_dir in "$_mmnpp_root"/node_*; do
     [ -d "$_mmnpp_dir" ] || continue
+    if [ "$_mmnpp_phase:${MERV_MAC_COMBINED_PUSH:-0}" = push:1 ] &&
+       [ -e "$_mmnpp_dir/remote-mutation.pending" ]; then
+      continue
+    fi
     _mmnpp_node=${_mmnpp_dir##*/node_}
     if type mnj_result_validate >/dev/null 2>&1 &&
        mnj_result_validate "$_mmnpp_dir/result" "$_mmnpp_node" "$_mmnpp_phase"; then
@@ -1776,6 +1780,14 @@ merv_mac_push_node() {
     return 1
   fi
   merv_mac_node_control_plane_check "$_mmpp_nid" "$_mmpp_nip" || return $?
+  # Keep the whole push pending until all four mutating SSH calls complete.
+  # A failed call stops the combined push before it can issue another mutation.
+  if [ "${MERV_MAC_COMBINED_PUSH:-0}" = 1 ]; then
+    [ -n "${MERV_NODE_JOB_DIR:-}" ] || return 1
+    _mmpp_pending="$MERV_NODE_JOB_DIR/remote-mutation.pending"
+    [ ! -e "$_mmpp_pending" ] && [ ! -L "$_mmpp_pending" ] || return 1
+    ( umask 077; : > "$_mmpp_pending.tmp" ) && mv "$_mmpp_pending.tmp" "$_mmpp_pending" || return 1
+  fi
   if ! merv_ssh_exec "$_mmpp_nid" "$_mmpp_nip" "mkdir -p '${MERV_MAC_DB_ACTIVE%/*}' '${MERV_MAC_OVERRIDE_DB%/*}'" >/dev/null 2>&1; then
     return 1
   fi
@@ -1785,10 +1797,14 @@ merv_mac_push_node() {
   fi
 
   # Push overrides before reload.  An empty override file clears stale node
-  # state; a failed override stream remains best-effort as in the serial path.
+  # state. Ordinary distribution still reloads after a failed override stream.
   _mmpp_ovr_src="${MERV_MAC_OVERRIDE_DB:-/dev/null}"
   [ -f "$_mmpp_ovr_src" ] || _mmpp_ovr_src="/dev/null"
   if ! merv_ssh_stream_file "$_mmpp_nid" "$_mmpp_nip" "$_mmpp_ovr_src" "$MERV_MAC_OVERRIDE_DB"; then
+    if [ "${MERV_MAC_COMBINED_PUSH:-0}" = 1 ]; then
+      _merv_mac_log warn "MERV_MAC: override db push failed to node ${_mmpp_nip}"
+      return 1
+    fi
     _merv_mac_log warn "MERV_MAC: override db push failed to node ${_mmpp_nip} (reloading anyway)"
   fi
   if ! merv_ssh_exec "$_mmpp_nid" "$_mmpp_nip" \
@@ -1796,6 +1812,9 @@ merv_mac_push_node() {
        >/dev/null 2>&1; then
     _merv_mac_log warn "MERV_MAC: db pushed but shield reload failed on node ${_mmpp_nip}"
     return 1
+  fi
+  if [ "${MERV_MAC_COMBINED_PUSH:-0}" = 1 ]; then
+    rm -f "$_mmpp_pending" || return 1
   fi
   _merv_mac_logv info "MERV_MAC: ✓ db pushed + shield reloaded on node ${_mmpp_nip}"
   return 0
@@ -1812,6 +1831,7 @@ merv_mac_push_node_job() {
 # validates terminal results and aggregates counters/progress serially.
 merv_mac_push_db_to_nodes() {
   _mmdp_nodes="$1"
+  MERV_MAC_LAST_PUSH_UNCONFIRMED=0
   MERV_MAC_LAST_PUSH_TOTAL=0
   MERV_MAC_LAST_PUSH_OK=0
   MERV_MAC_LAST_PUSH_FAILED=0
@@ -1862,13 +1882,25 @@ merv_mac_push_db_to_nodes() {
   while IFS=' ' read -r _mmdp_nid _mmdp_nip _mmdp_extra || [ -n "$_mmdp_nid" ]; do
     [ -n "$_mmdp_nip" ] || continue
     MERV_MAC_LAST_PUSH_TOTAL=$((MERV_MAC_LAST_PUSH_TOTAL + 1))
-    if [ -z "$_mmdp_extra" ] && type mnj_result_validate >/dev/null 2>&1 &&
+    if [ "${MERV_MAC_COMBINED_PUSH:-0}" = 1 ] &&
+       [ -e "$_mmdp_root/node_${_mmdp_nid}/remote-mutation.pending" ]; then
+      MERV_MAC_LAST_PUSH_FAILED=$((MERV_MAC_LAST_PUSH_FAILED + 1))
+      MERV_MAC_LAST_PUSH_UNCONFIRMED=1
+      _merv_mac_log warn "MERV_MAC: NODE${_mmdp_nid} (${_mmdp_nip}) push/reload unconfirmed"
+    elif [ -z "$_mmdp_extra" ] && type mnj_result_validate >/dev/null 2>&1 &&
        mnj_result_validate "$_mmdp_root/node_${_mmdp_nid}/result" "$_mmdp_nid" push &&
        [ "$MNJ_RESULT_STATE" = ok ]; then
       MERV_MAC_LAST_PUSH_OK=$((MERV_MAC_LAST_PUSH_OK + 1))
     else
       MERV_MAC_LAST_PUSH_FAILED=$((MERV_MAC_LAST_PUSH_FAILED + 1))
-      _merv_mac_log warn "MERV_MAC: node ${_mmdp_nip} push/reload failed"
+      if [ "${MERV_MAC_COMBINED_PUSH:-0}" = 1 ] &&
+         { ! mnj_result_validate "$_mmdp_root/node_${_mmdp_nid}/result" "$_mmdp_nid" push ||
+           [ "$MNJ_RESULT_STATE:$MNJ_RESULT_REASON" != failed:worker-failed ]; }; then
+        MERV_MAC_LAST_PUSH_UNCONFIRMED=1
+        _merv_mac_log warn "MERV_MAC: NODE${_mmdp_nid} (${_mmdp_nip}) push/reload unconfirmed"
+      else
+        _merv_mac_log warn "MERV_MAC: node ${_mmdp_nip} push/reload failed"
+      fi
     fi
   done <<_MMDP_NODES_
 $_mmdp_nodes
@@ -1877,7 +1909,11 @@ _MMDP_NODES_
   # retained for a safe retry; never remove a directory that may still contain
   # an authenticated child.
   if ! merv_mac_pool_state_unresolved; then
-    rm -rf "$_mmdp_root" 2>/dev/null || :
+    if [ "${MERV_MAC_COMBINED_PUSH:-0}" = 1 ] && [ "$MERV_MAC_LAST_PUSH_FAILED" -ne 0 ]; then
+      _merv_mac_log warn "MERV_MAC: retained Node distribution evidence at $_mmdp_root"
+    else
+      rm -rf "$_mmdp_root" 2>/dev/null || :
+    fi
   else
     _mmdp_pool_rc=1
     _merv_mac_log warn "MERV_MAC: retaining node push workspace while worker identity cleanup is pending"

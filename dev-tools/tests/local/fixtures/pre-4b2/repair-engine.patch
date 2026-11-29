@@ -1,0 +1,90 @@
+--- b0-repair
++++ pre-4b2-repair
+@@ -410,70 +410,8 @@
+   fi
+   rm -f "$_lro_restore" 2>/dev/null || :
+ }
+-standalone_state_absent() {
+-  local path="$1" parent entries newline='
+-'
+-  ! exists "$path" || return 1
+-  parent=${path%/*}
+-  [ -n "$parent" ] || parent=/
+-  if [ "$parent" != / ] && ! exists "$parent"; then
+-    standalone_state_absent "$parent"
+-    return $?
+-  fi
+-  [ ! -L "$parent" ] && [ -d "$parent" ] && [ -r "$parent" ] && [ -x "$parent" ] || return 1
+-  entries=$(LC_ALL=C ls -a "$parent" 2>/dev/null) || return 1
+-  case "$newline$entries$newline" in *"$newline${path##*/}$newline"*) return 1 ;; esac
+-  ! exists "$path"
+-}
+-
+-standalone_update_fence_clear() {
+-  local state="${MERV_BASE%/*}/mervlan_state" journal quiesce bytes paths path
+-  journal=$state/update.journal quiesce=$state/update.quiesce
+-  safe_chain "$state" || return 1
+-  if ! exists "$state"; then standalone_state_absent "$state"; return $?; fi
+-  [ -r "$state" ] && [ -x "$state" ] || return 1
+-  standalone_state_absent "$quiesce" || return 1
+-  standalone_state_absent "$journal" && return 0
+-  # Keep the emergency engine independent of installed shell code. Accept
+-  # only the ordinary writer's terminal record with no active safety state.
+-  regular "$journal" && [ -r "$journal" ] || return 1
+-  bytes=$(wc -c <"$journal") || return 1
+-  [ "$bytes" -gt 0 ] && [ "$bytes" -le 16384 ] &&
+-    [ "$(tr -d '\000' <"$journal" | wc -c)" = "$bytes" ] &&
+-    [ "$(wc -l <"$journal" | tr -d '[:space:]')" = 19 ] || return 1
+-  paths=$(LC_ALL=C awk '
+-    BEGIN {
+-      n = split("format run_id phase ref boot_enabled backup_ready quiesced activation_started nodes_touched detail tmp_base archive_path stage_path original_path jffs_stage_path jffs_old_path old_version new_version updated_epoch", keys, " ")
+-      for (i = 1; i <= n; i++) allowed[keys[i]] = 1
+-    }
+-    {
+-      eq = index($0, "=")
+-      key = substr($0, 1, eq - 1)
+-      value = substr($0, eq + 1)
+-      transaction_path = key ~ /^(stage_path|original_path|jffs_stage_path|jffs_old_path)$/
+-      if (!eq || !(key in allowed) || seen[key]++ ||
+-          (value !~ /^[A-Za-z0-9_.:\/-]+$/ && !(transaction_path && value == ""))) exit 1
+-      if ((key == "format" && value != "1") ||
+-          (key == "phase" && value != "completed") ||
+-          (key ~ /^(quiesced|activation_started)$/ && value != "0") ||
+-          (key ~ /^(boot_enabled|backup_ready|nodes_touched)$/ && value !~ /^[01]$/) ||
+-          (key == "updated_epoch" && value !~ /^[0-9]+$/)) exit 1
+-      if (transaction_path && value != "" && value != "none") print value
+-    }
+-    END { if (NR != n) exit 1 }
+-  ' "$journal") || return 1
+-  [ -n "$paths" ] || return 0
+-  # The completed marker cannot authorize Repair over residual Update trees.
+-  while IFS= read -r path; do
+-    safe_chain "$path" && standalone_state_absent "$path" || return 1
+-  done <<REPAIR_UPDATE_PATHS
+-$paths
+-REPAIR_UPDATE_PATHS
+-}
+-
+ owner_ok() {
+   OWNER_CHECK_FAILURE=
+-  standalone_update_fence_clear || { OWNER_CHECK_FAILURE=combined_update_recovery; return 1; }
+   # The running shell cannot change generation during this check. Each
+   # self-owned record must still match that identity and its own nonce.
+   [ "$(proc_start "$$" "$MERV_REPAIR_OWNER_PROC_ROOT" 2>/dev/null)" = "$LOCK_START" ] || {
+@@ -518,7 +456,6 @@
+   return 1
+ }
+ acquire() {
+-  standalone_update_fence_clear || { status ADMISSION 'admission=combined_update_recovery'; return 1; }
+   action_parent_check || { status ADMISSION 'admission=action_parent_invalid'; return 1; }
+   LOCK_START=$(proc_start "$$" "$MERV_REPAIR_OWNER_PROC_ROOT") || {
+     status ADMISSION 'admission=proc_identity_invalid'
+@@ -1859,7 +1796,7 @@
+   for pair in \
+     lib_identity.sh:2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 \
+     lib_owner_lock.sh:255c1d16a1b2e61e403d4dd31cbeda6e18681e3a9819506e9b6b40b59e59721e \
+-    lib_update_state.sh:6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284; do
++    lib_update_state.sh:bf49fe73c0be9de81260b7ab5e0f5e6fc5627cb6221f61cd1b8fe35eea246cf4; do
+     file=$controller/parent/settings/${pair%%:*}
+     [ "$(sha256_file "$file")" = "${pair#*:}" ] || return 1
+   done

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: hw_probe.sh || version="0.60"                      #
+#                   - File: hw_probe.sh || version="0.61"                      #
 # ============================================================================ #
 # - Purpose:  Probe system hardware and record hardware keys in the central    #
 #             settings store (settings.json). Writes non-destructively via     #
@@ -60,7 +60,12 @@ hw_probe_ack_exit() {
 }
 trap 'hw_probe_ack_exit' EXIT
 
-if type merv_update_mutation_blocked >/dev/null 2>&1 &&
+_hp_target_runtime=0
+if [ -n "${MERV_M3_RT_DIR:-}" ]; then
+    [ -z "$ACTION_REQUEST_TOKEN" ] &&
+    merv_update_m3_target_context_valid install.sh reinstall 1 || exit 75
+    _hp_target_runtime=1
+elif type merv_update_mutation_blocked >/dev/null 2>&1 &&
    merv_update_mutation_blocked; then
     error "Hardware profile refresh refused while Update maintenance is active"
     exit 75
@@ -85,7 +90,11 @@ fi
 
 # Retrieve product ID from nvram (used for model-specific detection)
 PRODUCTID=$(nvram get productid)
-[ -z "$PRODUCTID" ] && error "Could not get productid"
+_hp_raw_product=$PRODUCTID
+if [ -z "$PRODUCTID" ]; then
+    error "Could not get productid"
+    [ "$_hp_target_runtime" = 0 ] || exit 1
+fi
 
 # ============================================================================ #
 #                     WIRELESS RADIO DETECTION & ENUMERATION                   #
@@ -503,26 +512,35 @@ ensure_json_store "$HW_TARGET" || {
 # --- helper: write array values safely into JSON ---
 # JSON array writing delegated to lib_json.sh via json_set_array
 
+hw_probe_write_failed() {
+    if [ "$_hp_target_runtime" = 0 ]; then
+        warn "$1"
+        return $?
+    fi
+    warn "$1"
+    exit 1
+}
+
 # Scalars -> stored as strings for compatibility
-json_set_flag "MODEL" "$MODEL" "$HW_TARGET" || warn "Failed to write MODEL"
+json_set_flag "MODEL" "$MODEL" "$HW_TARGET" || hw_probe_write_failed "Failed to write MODEL"
 # Overwrite the raw nvram PRODUCTID with the resolved MODEL name so the UI
 # badge always shows the correct device identity. On hardware where the nvram
 # productid differs from the true model (e.g. RT-AX86S reporting as RT-AX86U),
 # the badge would otherwise display the wrong name.
 PRODUCTID="$MODEL"
-json_set_flag "PRODUCTID" "$PRODUCTID" "$HW_TARGET" || warn "Failed to write PRODUCTID"
-json_set_flag "MAX_SSIDS" "${MAX_SSIDS}" "$HW_TARGET" || warn "Failed to write MAX_SSIDS"
-json_set_flag "GUEST_SLOTS" "${GUEST_SLOTS}" "$HW_TARGET" || warn "Failed to write GUEST_SLOTS"
-json_set_flag "WAN_IF" "$WAN_IF" "$HW_TARGET" || warn "Failed to write WAN_IF"
-json_set_flag "MAX_ETH_PORTS" "${MAX_ETH_PORTS}" "$HW_TARGET" || warn "Failed to write MAX_ETH_PORTS"
+json_set_flag "PRODUCTID" "$PRODUCTID" "$HW_TARGET" || hw_probe_write_failed "Failed to write PRODUCTID"
+json_set_flag "MAX_SSIDS" "${MAX_SSIDS}" "$HW_TARGET" || hw_probe_write_failed "Failed to write MAX_SSIDS"
+json_set_flag "GUEST_SLOTS" "${GUEST_SLOTS}" "$HW_TARGET" || hw_probe_write_failed "Failed to write GUEST_SLOTS"
+json_set_flag "WAN_IF" "$WAN_IF" "$HW_TARGET" || hw_probe_write_failed "Failed to write WAN_IF"
+json_set_flag "MAX_ETH_PORTS" "${MAX_ETH_PORTS}" "$HW_TARGET" || hw_probe_write_failed "Failed to write MAX_ETH_PORTS"
 json_set_section_value "Hardware" "LAN_PORT_LABEL_OVERRIDES" "$LAN_PORT_LABEL_OVERRIDES" "$HW_TARGET" \
-  || warn "Failed to write LAN_PORT_LABEL_OVERRIDES"
+  || hw_probe_write_failed "Failed to write LAN_PORT_LABEL_OVERRIDES"
 
 # Lists: store as space-separated strings for later parsing
-json_set_array "RADIO_INDEXES" "$RADIO_INDEXES" "$HW_TARGET" || warn "Failed to write RADIO_INDEXES"
-json_set_array "RADIOS" "$RADIOS" "$HW_TARGET" || warn "Failed to write RADIOS"
-json_set_array "ETH_PORTS" "$ETH_PORTS" "$HW_TARGET" || warn "Failed to write ETH_PORTS"
-json_set_array "LAN_PORT_LABELS" "$LAN_PORT_LABELS" "$HW_TARGET" || warn "Failed to write LAN_PORT_LABELS"
+json_set_array "RADIO_INDEXES" "$RADIO_INDEXES" "$HW_TARGET" || hw_probe_write_failed "Failed to write RADIO_INDEXES"
+json_set_array "RADIOS" "$RADIOS" "$HW_TARGET" || hw_probe_write_failed "Failed to write RADIOS"
+json_set_array "ETH_PORTS" "$ETH_PORTS" "$HW_TARGET" || hw_probe_write_failed "Failed to write ETH_PORTS"
+json_set_array "LAN_PORT_LABELS" "$LAN_PORT_LABELS" "$HW_TARGET" || hw_probe_write_failed "Failed to write LAN_PORT_LABELS"
 
 # ============================================================================ #
 #            NODE OVERRIDE PROPAGATION (main router only)                      #
@@ -542,7 +560,7 @@ if [ "$_OVR_IS_NODE" != "1" ]; then
           if json_set_section_value "Hardware" "MAX_ETH_PORTS_NODE${_node_i}" "$_nod_max" "$HW_TARGET"; then
             info "Override: MAX_ETH_PORTS_NODE${_node_i}=$_nod_max"
           else
-            warn "Failed to write override MAX_ETH_PORTS_NODE${_node_i}"
+            hw_probe_write_failed "Failed to write override MAX_ETH_PORTS_NODE${_node_i}"
           fi
           ;;
         *) warn "Override NODE${_node_i} MAX_ETH_PORTS '$_nod_max' invalid (not 0-8), skipping" ;;
@@ -685,4 +703,12 @@ merv_generate_public_hardware_profiles() {
 # This is deliberately best-effort: hardware detection and settings writes
 # must retain their existing success/failure behavior if the public web path
 # is unavailable during boot or installation.
-merv_generate_public_hardware_profiles || warn "Could not update public hardware_profiles.json"
+merv_generate_public_hardware_profiles ||
+    hw_probe_write_failed "Could not update public hardware_profiles.json" || exit $?
+if [ "$_hp_target_runtime" = 1 ]; then
+    # PRODUCTID in settings is the resolved model (including ODM aliases).
+    case "$_hp_raw_product:$MODEL" in *[!A-Za-z0-9_.:-]*|:*|*:) exit 1 ;; esac
+    [ "$_OVR_IS_NODE" != 1 ] &&
+    merv_update_m3_target_context_valid install.sh reinstall 1 &&
+    (umask 077; set -C; printf '%s\n' "$_hp_raw_product" "$MODEL" >"$MERV_M3_RT_DIR/hardware.identity") || exit 1
+fi

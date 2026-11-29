@@ -173,17 +173,17 @@ fi
 _shkp_host_token="$_shkp_host"
 [ "$_shkp_port" = 22 ] || _shkp_host_token="[$_shkp_host]:$_shkp_port"
 _shkp_count=$(awk -v h="$_shkp_host_token" '$1==h {n++} END {print n+0}' "$_shkp_root/.ssh/known_hosts" 2>/dev/null)
-[ "$_shkp_count" = 1 ] || exit 5
-_shkp_record=$(awk -v h="$_shkp_host_token" '$1==h {print $2 "\t" $3; exit}' "$_shkp_root/.ssh/known_hosts" 2>/dev/null) || exit 5
+[ "$_shkp_count" = 1 ] || exit 12
+_shkp_record=$(awk -v h="$_shkp_host_token" '$1==h {print $2 "\t" $3; exit}' "$_shkp_root/.ssh/known_hosts" 2>/dev/null) || exit 12
 _shkp_algorithm=$(printf '%s\n' "$_shkp_record" | awk -F '\t' '{print $1}')
 _shkp_key=$(printf '%s\n' "$_shkp_record" | awk -F '\t' '{print $2}')
-merv_ssh_trust_algorithm_valid "$_shkp_algorithm" || exit 5
-merv_ssh_trust_key_valid "$_shkp_key" || exit 5
+merv_ssh_trust_algorithm_valid "$_shkp_algorithm" || exit 12
+merv_ssh_trust_key_valid "$_shkp_key" || exit 12
 _shkp_display=$(awk '{for (i=1; i<=NF; i++) if (substr($i,1,7)=="SHA256:") {print $i; exit}}' "$_shkp_root/client.stderr" 2>/dev/null)
 case "$_shkp_display" in *')') _shkp_display="${_shkp_display%)}" ;; esac
-merv_ssh_trust_fingerprint_valid "$_shkp_display" || exit 5
-_shkp_derived=$(merv_ssh_trust_derive_fingerprint "$_shkp_algorithm" "$_shkp_key" 2>/dev/null) || exit 5
-[ "$_shkp_display" = "$_shkp_derived" ] || exit 5
+merv_ssh_trust_fingerprint_valid "$_shkp_display" || exit 12
+_shkp_derived=$(merv_ssh_trust_derive_fingerprint "$_shkp_algorithm" "$_shkp_key" 2>/dev/null) || exit 12
+[ "$_shkp_display" = "$_shkp_derived" ] || exit 12
 
 printf '%s\t%s\t%s\n' "$_shkp_algorithm" "$_shkp_key" "$_shkp_display"
 exit 0

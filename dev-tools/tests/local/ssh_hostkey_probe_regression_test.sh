@@ -218,7 +218,7 @@ ok temporary-key-generation-failure
 FAKE_PROBE_FP=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 rm -f "$FAKE_IDENTITY_LOG" "$FAKE_MODE_LOG" "$FAKE_ARGS_LOG" "$FAKE_KEYGEN_PUB_LOG"
 run_probe >/dev/null 2>&1
-[ "$?" -eq 5 ] || fail host-key-mismatch-result
+[ "$?" -eq 12 ] || fail host-key-mismatch-result
 _mismatch_identity=$(cat "$FAKE_IDENTITY_LOG" 2>/dev/null || printf '')
 [ -n "$_mismatch_identity" ] && probe_workspace_gone "$_mismatch_identity" || fail host-key-mismatch-client-cleanup
 [ ! -e "$_mismatch_identity.pub" ] || fail host-key-mismatch-pub-cleanup

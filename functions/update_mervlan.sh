@@ -12,13 +12,261 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.75"                   #
+#                - File: update_mervlan.sh || version="0.106"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
 # ============================================================================ #
+# BEGIN R1A CONTROLLER PRELUDE
+# Pin the combined controller before loading installed libraries.
+update_m3_cleanup_controller() {
+	[ "${_update_private_handoff:-0}" = 1 ] || return 0
+	[ "$0" = "$_update_private_dir/controller.sh" ] &&
+	[ ! -L "$_update_private_dir" ] && [ -d "$_update_private_dir" ] &&
+	[ "$(LC_ALL=C ls -ld "$_update_private_dir" 2>/dev/null | cut -c1-10)" = drwx------ ] &&
+	rm -rf "$_update_private_dir"
+}
+
+_update_private_handoff=0
+if [ "${1:-}" = "--mervlan-private-controller" ]; then
+	[ "$#" -ge 4 ] || { echo "Invalid Update controller handoff" >&2; exit 1; }
+	_update_private_dir=$2
+	_update_private_source=$3
+	case "$_update_private_dir" in
+		/tmp/mervlan-update-controller."$$".*) ;;
+		*) echo "Invalid Update controller handoff" >&2; exit 1 ;;
+	esac
+	_update_private_stamp=${_update_private_dir#"/tmp/mervlan-update-controller.$$."}
+	case "$_update_private_stamp" in ''|*[!0-9]*) echo "Invalid Update controller handoff" >&2; exit 1 ;; esac
+	[ "$0" = "$_update_private_dir/controller.sh" ] &&
+		[ ! -L "$_update_private_dir" ] && [ -d "$_update_private_dir" ] &&
+		[ ! -L "$0" ] && [ -f "$0" ] && [ -r "$0" ] &&
+		[ ! -L "$_update_private_source" ] && [ -f "$_update_private_source" ] &&
+		[ "$(LC_ALL=C ls -ld "$_update_private_dir" 2>/dev/null | cut -c1-10)" = drwx------ ] &&
+		cmp -s "$0" "$_update_private_source" || {
+		echo "Unverifiable Update controller handoff" >&2; exit 1;
+	}
+	shift 3
+	_update_private_handoff=1
+fi
+
+_update_repair_mode=off
+_update_repair_seen=0
+# Inspect without changing the argument vector; the private exec receives it intact.
+for _update_arg do
+	case "$_update_arg" in
+		--repair) echo "Invalid Repair selector" >&2; exit 1 ;;
+		--repair=*)
+			[ "$_update_repair_seen" = 0 ] || { echo "Duplicate Repair selector" >&2; exit 1; }
+			_update_repair_seen=1
+			_update_repair_mode=${_update_arg#--repair=}
+			case "$_update_repair_mode" in off|adaptive|full) ;; *) echo "Invalid Repair selector" >&2; exit 1 ;; esac
+			;;
+		*) ;;
+	esac
+done
+if [ "$_update_private_handoff" = 1 ]; then
+	[ "$_update_repair_seen" = 1 ] && [ "$_update_repair_mode" != off ] || {
+		echo "Invalid Update controller handoff selector" >&2; exit 1;
+	}
+	trap 'update_m3_cleanup_controller' EXIT
+	# Preparation will check the original script again after the normal cd.
+	case "$_update_private_source" in
+		/*) ;;
+		*) _update_private_source="$(pwd -P)/$_update_private_source" || exit 1 ;;
+	esac
+elif [ "$_update_repair_mode" != off ]; then
+	[ ! -L /tmp ] && [ -d /tmp ] && [ ! -L "$0" ] && [ -f "$0" ] && [ -r "$0" ] || {
+		echo "Unsafe Update controller source or temporary root" >&2; exit 1;
+	}
+	_update_private_stamp=$(date +%s 2>/dev/null) || { echo "Cannot allocate Update controller" >&2; exit 1; }
+	case "$_update_private_stamp" in ''|*[!0-9]*) echo "Cannot allocate Update controller" >&2; exit 1 ;; esac
+	_update_private_dir=/tmp/mervlan-update-controller.$$.${_update_private_stamp}
+	if ! (umask 077; mkdir "$_update_private_dir") 2>/dev/null; then
+		echo "Cannot exclusively allocate Update controller directory" >&2; exit 1
+	fi
+	[ ! -L "$_update_private_dir" ] && [ -d "$_update_private_dir" ] &&
+		[ "$(LC_ALL=C ls -ld "$_update_private_dir" 2>/dev/null | cut -c1-10)" = drwx------ ] &&
+		cp "$0" "$_update_private_dir/controller.sh" &&
+		[ ! -L "$_update_private_dir/controller.sh" ] &&
+		[ -f "$_update_private_dir/controller.sh" ] &&
+		cmp -s "$0" "$_update_private_dir/controller.sh" || {
+		# Only remove a copy still proven equal to our source; never recurse.
+		if [ ! -L "$_update_private_dir" ] && [ -d "$_update_private_dir" ] &&
+		   [ "$(LC_ALL=C ls -ld "$_update_private_dir" 2>/dev/null | cut -c1-10)" = drwx------ ]; then
+			if [ ! -L "$_update_private_dir/controller.sh" ] && [ -f "$_update_private_dir/controller.sh" ] &&
+			   cmp -s "$0" "$_update_private_dir/controller.sh"; then
+				rm -f "$_update_private_dir/controller.sh" 2>/dev/null || :
+			fi
+			rmdir "$_update_private_dir" 2>/dev/null || :
+		fi
+		echo "Could not verify private Update controller" >&2; exit 1;
+	}
+	# Do not remove this directory here: the re-executed shell still reads the
+	# script. An interrupted handoff leaves its private directory for inspection.
+	exec /bin/sh "$_update_private_dir/controller.sh" --mervlan-private-controller "$_update_private_dir" "$0" "$@"
+	echo "Could not execute private Update controller" >&2
+	exit 1
+fi
+# The shared CLI parser receives the existing arguments without the selector.
+for _update_arg do
+	shift
+	case "$_update_arg" in --repair=*) ;; *) set -- "$@" "$_update_arg" ;; esac
+done
+# END R1A CONTROLLER PRELUDE
+# BEGIN M3 PARENT INITIALIZATION
+# A failure after sourcing any library requires terminating the operation.
+UPDATE_M3_PARENT_INITIALIZED=0
+update_m3_sha256_init() {
+	# Select from the same system PATH as the clean target launcher.
+	local line provider PATH=/sbin:/bin:/usr/sbin:/usr/bin
+	if type sha256sum >/dev/null 2>&1; then
+		line=$(printf abc | sha256sum 2>/dev/null) || return 1
+		line=${line%% *}
+		provider=sum
+	elif type openssl >/dev/null 2>&1; then
+		line=$(printf abc | openssl dgst -sha256 2>/dev/null) || return 1
+		line=${line##* }
+		provider=openssl
+	else
+		return 1
+	fi
+	[ "$line" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] || return 1
+	UPDATE_M3_SHA256_PROVIDER=$provider
+	readonly UPDATE_M3_SHA256_PROVIDER
+}
+
+update_m3_sha256() {
+	local value
+	[ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
+	case "${UPDATE_M3_SHA256_PROVIDER:-}" in
+		sum) value=$(sha256sum "$1" 2>/dev/null) && value=${value%% *} || return 1 ;;
+		openssl) value=$(openssl dgst -sha256 "$1" 2>/dev/null) && value=${value##* } || return 1 ;;
+		*) return 1 ;;
+	esac
+	[ "${#value}" -eq 64 ] || return 1
+	case "$value" in *[!0123456789abcdef]*) return 1 ;; esac
+	printf '%s\n' "$value"
+}
+
+update_m3_parent_late_valid() {
+	[ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -n "${LIB_IDENTITY_LOADED:-}" ] &&
+	[ -n "${LIB_OWNER_LOCK_LOADED:-}" ] && [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] &&
+	[ -n "${LIB_JSON_LOADED:-}" ] && [ -n "${LIB_SSH_LOADED:-}" ] &&
+	[ -n "${LIB_SSH_TRUST_LOADED:-}" ] && [ -n "${LOG_SETTINGS_LOADED:-}" ] &&
+	[ -n "${LIB_RADIO_LOADED:-}" ] && [ -n "${LIB_BACKUP_STATE_LOADED:-}" ] &&
+	[ -n "${LIB_UPDATE_STATE_LOADED:-}" ] && [ -n "${LIB_MAINTENANCE_RECOVERY_LOADED:-}" ] &&
+	[ -n "${LIB_MERVQT_LOADED:-}" ] || return 1
+	for _m3pl_fn in merv_identity_matches merv_owner_lock_acquire merv_action_lock_enter \
+		json_get_section_value merv_settings_merge_preserved merv_ssh_exec \
+		merv_ssh_preflight_node_lines merv_is_wl_base_radio merv_backup_state_prepare_tree \
+		merv_update_journal_write merv_maintenance_recovery_write merv_dhcp_hold_status \
+		info warn error; do
+		type "$_m3pl_fn" >/dev/null 2>&1 || return 1
+	done
+}
+
+# Original B0 parent closure in import order. The boot runner verifies the
+# same private files against these identities before its separate launch.
+update_m3_parent_profile() {
+	cat <<'M3_PARENT_PROFILE'
+8a7adf72df52f7233efb4c4f2955dd1d6f5fae84db05393430ca708c698f14e5 parent settings/var_settings.sh
+2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 parent settings/lib_identity.sh
+255c1d16a1b2e61e403d4dd31cbeda6e18681e3a9819506e9b6b40b59e59721e parent settings/lib_owner_lock.sh
+927e7ddb3dcb4e10624f064c8bbd7c20b01286cfeb84c21cc9fadbd885ae0c04 parent settings/lib_action_lock.sh
+85c5d4ece8e30834a0203deb30a45b12f02998f69402419fa6d39f889ac6970d parent settings/log_settings.sh
+597962108e849797611ff90137a1656d05c5abb516fc28259f00c855abb3bad6 parent settings/lib_json.sh
+0ec7e765b75168515898f46544b811c4f5f5c302dcf3bdb45757a4413eb5d484 parent settings/lib_ssh_trust.sh
+c3aa2c427bdd00041db1d177c81c00251dbf178cd099664148567be41c8ffdb0 parent settings/lib_ssh.sh
+9c788660e33b9c091277c71536809804682c2f464f5e1736c3bfa80b8716b568 parent settings/lib_backup_state.sh
+ec2ba8731a1962a6d7b6851e669bc04b2d8a0f961d4562606e4f5aaba4cba92e parent settings/lib_radio.sh
+fd7b09ba48dd532e6bd8906a5c94e0ad9249dcd77ed57f4fa9b945b94e77aa0f parent settings/lib_mervqt.sh
+6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 parent settings/lib_update_state.sh
+fc67fb7001d5823ffd413d9e60bd96853d819cf8f8ac9144cc06a64381a0ded4 parent settings/lib_maintenance_recovery.sh
+M3_PARENT_PROFILE
+}
+
+update_m3_parent_initialize() {
+	[ "${UPDATE_M3_PARENT_INITIALIZED:-0}" = 0 ] && [ "${_update_private_handoff:-0}" = 1 ] || return 1
+	case "${_update_private_dir:-}" in /tmp/mervlan-update-controller."$$".*) ;; *) return 1 ;; esac
+	_m3pi_stamp=${_update_private_dir#"/tmp/mervlan-update-controller.$$."}
+	case "$_m3pi_stamp" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$0" = "$_update_private_dir/controller.sh" ] && [ ! -L "$_update_private_dir" ] &&
+	[ -d "$_update_private_dir" ] && [ "$(LC_ALL=C ls -ld "$_update_private_dir" 2>/dev/null | cut -c1-10)" = drwx------ ] &&
+	[ ! -L "$0" ] && [ -f "$0" ] && [ ! -L "${_update_private_source:-}" ] &&
+	[ -f "$_update_private_source" ] && cmp -s "$0" "$_update_private_source" || return 1
+	: "${MERV_BASE:=/jffs/addons/mervlan}"
+	[ ! -L "$MERV_BASE" ] && [ -d "$MERV_BASE" ] && [ ! -L "$MERV_BASE/settings" ] && [ -d "$MERV_BASE/settings" ] || return 1
+	# A fresh controller must not use inherited markers or preexisting functions.
+	for _m3pi_fn in merv_has merv_identity_matches merv_owner_lock_acquire merv_action_lock_enter \
+		json_get_section_value merv_settings_merge_preserved merv_ssh_exec merv_ssh_preflight_node_lines \
+		merv_is_wl_base_radio merv_backup_state_prepare_tree merv_update_journal_write \
+		merv_maintenance_recovery_write merv_dhcp_hold_status mnj_pool_run merv_mac_push_db_to_nodes; do
+		if type "$_m3pi_fn" >/dev/null 2>&1; then return 1; fi
+	done
+	unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_IDENTITY_LOADED LIB_OWNER_LOCK_LOADED \
+		LIB_ACTION_LOCK_LOADED LIB_JSON_LOADED LIB_SSH_LOADED LIB_SSH_TRUST_LOADED \
+		LIB_RADIO_LOADED LIB_BACKUP_STATE_LOADED LIB_MERVQT_LOADED LIB_UPDATE_STATE_LOADED \
+		LIB_MAINTENANCE_RECOVERY_LOADED LIB_NODE_JOBS_LOADED LIB_MAC_SHIELD_SNAPSHOT_LOADED
+	update_m3_sha256_init || { echo 'SHA-256 provider unavailable or self-test failed' >&2; return 1; }
+	_m3pi_dir="$_update_private_dir/parent"
+	(umask 077; mkdir "$_m3pi_dir" && mkdir "$_m3pi_dir/settings") 2>/dev/null || return 1
+	_m3pi_files='var_settings.sh lib_identity.sh lib_owner_lock.sh lib_action_lock.sh log_settings.sh lib_json.sh lib_ssh_trust.sh lib_ssh.sh lib_backup_state.sh lib_radio.sh lib_mervqt.sh lib_update_state.sh lib_maintenance_recovery.sh'
+	for _m3pi_file in $_m3pi_files; do
+		_m3pi_source="$MERV_BASE/settings/$_m3pi_file"
+		[ ! -L "$_m3pi_source" ] && [ -f "$_m3pi_source" ] && [ -r "$_m3pi_source" ] || return 1
+		_m3pi_size=$(wc -c <"$_m3pi_source" 2>/dev/null | tr -d '[:space:]') || return 1
+		case "$_m3pi_size" in ''|*[!0-9]*) return 1 ;; esac
+		[ "${#_m3pi_size}" -le 7 ] && [ "$_m3pi_size" -gt 0 ] && [ "$_m3pi_size" -le 1048576 ] || return 1
+		cp "$_m3pi_source" "$_m3pi_dir/settings/$_m3pi_file" || return 1
+		[ ! -L "$_m3pi_dir/settings/$_m3pi_file" ] && [ -f "$_m3pi_dir/settings/$_m3pi_file" ] &&
+		cmp -s "$_m3pi_source" "$_m3pi_dir/settings/$_m3pi_file" || return 1
+	done
+	# Authenticate every copied library before any original commands run.
+	_m3pi_profile=$(update_m3_parent_profile) || return 1
+	while IFS=' ' read -r _m3pi_hash _m3pi_area _m3pi_rel; do
+		[ "$(update_m3_sha256 "$_update_private_dir/$_m3pi_area/$_m3pi_rel")" = "$_m3pi_hash" ] || return 1
+	done <<M3_PARENT_CHECK
+$_m3pi_profile
+M3_PARENT_CHECK
+	# var_settings binds paths to live data. Other imports resolve any implicit
+	# library source against the private closure, never the installed tree.
+	. "$_m3pi_dir/settings/var_settings.sh" || return 1
+	_m3pi_live_base=$MERV_BASE
+	MERV_BASE=$_m3pi_dir
+	for _m3pi_file in lib_identity.sh lib_owner_lock.sh lib_action_lock.sh log_settings.sh lib_json.sh lib_ssh_trust.sh lib_ssh.sh lib_backup_state.sh lib_radio.sh lib_mervqt.sh lib_update_state.sh lib_maintenance_recovery.sh; do
+		if ! . "$_m3pi_dir/settings/$_m3pi_file"; then MERV_BASE=$_m3pi_live_base; return 1; fi
+	done
+	MERV_BASE=$_m3pi_live_base
+	update_m3_parent_late_valid || return 1
+	UPDATE_M3_PARENT_INITIALIZED=1
+	readonly UPDATE_M3_PARENT_INITIALIZED
+}
+
+update_m3_publication_original_valid() {
+	local original=${1:-$UPDATE_ORIGINAL_DIR}
+	# Frozen installed B0 identities. Target approvals live in the input
+	# and target validators and must advance independently of these pins.
+	[ "$(update_m3_sha256 "$original/functions/update_mervlan.sh")" = c51dc7f8580ded8792e54b3e3736e0cf83bc182459c966838717a981655c9730 ] &&
+	[ "$(update_m3_sha256 "$original/functions/update_mervlan_repair.manifest")" = 3475336656abe00c73d86526f7a385ff7b7328abd9c2a4d3b58f008e40d30c15 ] &&
+	merv_owner_lock_path_chain_safe "$original/functions" &&
+	merv_owner_lock_path_chain_safe "$original/settings" &&
+	[ "$(update_m3_sha256 "$original/functions/mervlan_boot_wrap.sh")" = eaa9504849390f5caf56edc172210ed59169cfc78919934dc0b2bd47e48ecb5c ] &&
+	[ "$(update_m3_sha256 "$original/settings/lib_update_state.sh")" = 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 ] &&
+	[ "$(update_m3_sha256 "$original/functions/mervlan_recover.sh")" = e582359a28e47d2fac67b7df378d5744f9e8d35b5fac0e5e071670391ea623a3 ] &&
+	[ "$(update_m3_sha256 "$original/functions/update_mervlan_repair.sh")" = cc4e471bee78fe407a48f8d2ae3e31b39d18bef2344ba8b12944640181905caf ] &&
+	[ "$(update_m3_sha256 "$original/functions/mervlan_manager.sh")" = 007bb498a558d735679811e8c51b8872c7c2a26fabe3db70b6fd63e644822e84 ] &&
+	[ "$(update_m3_sha256 "$original/functions/service-event-handler.sh")" = a8ccf920a688cee730c8d9222c95d1e65320370d4daa769008a0ea6c46fe5ab7 ] &&
+	[ "$(update_m3_sha256 "$original/install.sh")" = d8e5cf621ff7215f408989cda3d60d008dc0fc9cca9ae0a669663143570c793c ] &&
+	{ [ "$#" -eq 1 ] && [ "$original" = "$MERV_BASE" ] || update_m3_trees_equal "$original" "$MERV_BASE"; }
+}
+# END M3 PARENT INITIALIZATION
 # ================================================== MerVLAN environment setup #
 : "${MERV_BASE:=/jffs/addons/mervlan}"
+if [ "$_update_private_handoff" = 1 ] && ! update_m3_parent_initialize; then
+	echo "Combined Update refused: installed parent generation is unsupported or could not be authenticated" >&2
+	exit 1
+fi
 if { [ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -z "${LOG_SETTINGS_LOADED:-}" ]; } || \
    { [ -z "${VAR_SETTINGS_LOADED:-}" ] && [ -n "${LOG_SETTINGS_LOADED:-}" ]; }; then
   unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_JSON_LOADED LIB_SSH_LOADED LIB_OWNER_LOCK_LOADED
@@ -173,6 +421,17 @@ UPDATE_JFFS_STAGE=""
 UPDATE_JFFS_OLD=""
 UPDATE_POOL_ABORT_FAILED="0"
 UPDATE_RECOVERY_REQUIRED="0"
+# Set readonly only after the private controller and Update owner are checked.
+UPDATE_M3_PREPARATION_ENTERED="0"
+UPDATE_M3_RUNTIME_ATTEMPTED=0
+UPDATE_M3_TARGET_RETIRED=0
+UPDATE_M3_FLEET=none
+UPDATE_M3_ORIGINAL_RESTORED=0
+UPDATE_M3_LIFECYCLE_STARTED=0
+[ "$_update_private_handoff" = 0 ] || UPDATE_PRESERVE_TMP=1
+UPDATE_M3_PREPUBLICATION_READY="0"
+UPDATE_M3_REPAIR_INPUT_ATTEMPTED="0"
+UPDATE_M3_REPAIR_INPUT_READY="0"
 UPDATE_RUN_ID="update-$(date +%s 2>/dev/null || echo 0)-$$"
 UPDATE_QUIESCE_ACTIVE="0"
 UPDATE_SUCCESS_FINALIZING="0"
@@ -345,7 +604,7 @@ update_preflight_nodes_with_retry() {
 	_update_node_elapsed=0
 	_update_node_attempt=1
 	while :; do
-		if merv_ssh_preflight_configured_nodes; then
+		if "${1:-merv_ssh_preflight_configured_nodes}"; then
 			info -c cli,vlan "Update node preflight passed on attempt $_update_node_attempt"
 			return 0
 		fi
@@ -423,10 +682,27 @@ update_mark_recovery_required() {
 	UPDATE_PRESERVE_JFFS="1"
 }
 
+update_m3_preparation_unresolved() {
+	# Only the authenticated coordinator can set this readonly marker. Do not
+	# discard evidence if the owner or run later becomes inconsistent.
+	[ "${UPDATE_M3_PREPARATION_ENTERED:-0}:${UPDATE_M3_TARGET_RETIRED:-0}:${UPDATE_M3_ORIGINAL_RESTORED:-0}" = 1:0:0 ]
+}
+
 fail_update() {
 	block="$1"
 	shift
 	detail="$*"
+
+	if [ "${_update_private_handoff:-0}" = 1 ]; then
+		# The combined controller never uses the ordinary rollback or journal.
+		error -c cli,vlan "Combined Update failed in stage $block. $detail"
+		exit 1
+	fi
+
+	if [ "${UPDATE_M3_TARGET_RETIRED:-0}" = 1 ]; then
+		[ -z "$detail" ] || error -c cli,vlan "$detail"
+		exit 1
+	fi
 
 	# Rejected pre-admission invocations are not allowed to write an Update
 	# journal, quiesce state, rollback marker, or recovery result belonging to a
@@ -439,11 +715,18 @@ fail_update() {
 
 	restored_tree="0"
 	restore_attempted="0"
-	update_record_phase "failed-$block" "${detail:-none}" || UPDATE_PRESERVE_JFFS="1"
+	_update_m3_preserve_failure=0
+	if update_m3_preparation_unresolved; then
+		# Retain the journal and original identity at its current boundary.
+		_update_m3_preserve_failure=1
+		update_mark_recovery_required
+	else
+		update_record_phase "failed-$block" "${detail:-none}" || UPDATE_PRESERVE_JFFS="1"
+	fi
 
 	[ -n "$detail" ] && error -c cli,vlan "$detail"
 
-	if [ "$DESTRUCTIVE_TOUCHED" = "1" ] && [ "$BACKUP_READY" = "1" ] && \
+	if [ "$_update_m3_preserve_failure" != 1 ] && [ "$DESTRUCTIVE_TOUCHED" = "1" ] && [ "$BACKUP_READY" = "1" ] && \
 	   { { [ -n "${UPDATE_JFFS_OLD:-}" ] && [ -d "$UPDATE_JFFS_OLD" ]; } || \
 	     { [ -n "${UPDATE_ORIGINAL_DIR:-}" ] && [ -d "$UPDATE_ORIGINAL_DIR" ]; }; }; then
 	restore_attempted="1"
@@ -457,7 +740,7 @@ fail_update() {
 
 	# Restore the main MAC DB if it was preserved before teardown.
 	# Do this before re-applying hooks so the DB exists when nodeenable runs.
-	if [ "${MAC_DB_BACKUP_PRESENT:-0}" = "1" ] && type restore_main_mac_db_after_update >/dev/null 2>&1; then
+	if [ "$_update_m3_preserve_failure" != 1 ] && [ "${MAC_DB_BACKUP_PRESENT:-0}" = "1" ] && type restore_main_mac_db_after_update >/dev/null 2>&1; then
 		if ! restore_main_mac_db_after_update; then
 			UPDATE_PRESERVE_TMP="1"
 			error -c cli,vlan "Rollback could not restore the preserved main MAC Shield database"
@@ -470,7 +753,7 @@ fail_update() {
 
 	# A successful tree rollback already reconciled the main router exactly once.
 	# Only repair the pre-swap tree here when teardown happened without a swap.
-	if [ "$restored_tree" != "1" ] && [ "$TEARDOWN_DONE" = "1" ] && \
+	if [ "$_update_m3_preserve_failure" != 1 ] && [ "$restored_tree" != "1" ] && [ "$TEARDOWN_DONE" = "1" ] && \
 	   [ -n "${BOOT_SCRIPT:-}" ] && [ -x "$BOOT_SCRIPT" ]; then
 		_update_recovery_hooks_ok=1
 		info -c cli,vlan "Re-applying MerVLAN hooks to original state"
@@ -519,7 +802,7 @@ fail_update() {
 	fi
 
 	# Now safe to remove the temporary user-data backup
-	if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ] && ! rm -rf "$BACKUP_DIR" 2>/dev/null; then
+	if [ "$_update_m3_preserve_failure" != 1 ] && [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ] && ! rm -rf "$BACKUP_DIR" 2>/dev/null; then
 		UPDATE_PRESERVE_TMP="1"
 		error -c cli,vlan "Rollback could not remove the temporary user-data backup at $BACKUP_DIR"
 	fi
@@ -549,6 +832,8 @@ fail_update() {
 	elif [ "$restore_attempted" = "1" ]; then
 		UPDATE_PRESERVE_TMP="1"
 		error -c cli,vlan "Update failed in stage: $block (backup restore failed)"
+	elif [ "$_update_m3_preserve_failure" = 1 ]; then
+		error -c cli,vlan "Update preparation failed in stage: $block (recovery evidence retained)"
 	else
 		error -c cli,vlan "Update failed in stage: $block (no backup restore needed)"
 	fi
@@ -943,12 +1228,17 @@ update_prepare_archive_metadata() {
 }
 
 create_durable_preupdate_backup() {
+	local _update_backup_check="$MERV_BASE/functions/mervlan_recover.sh"
 	_update_backup_source="${1:-$MERV_BASE}"
 	case "$_update_backup_source" in
 		"$MERV_BASE"|"$TMP_BASE"/*) ;;
 		*) return 1 ;;
 	esac
 	[ -d "$_update_backup_source" ] || return 1
+	if [ "${2:-}" = mac ]; then
+		_update_backup_check="$STAGE_DIR/functions/mervlan_recover.sh"
+		update_m3_recovery_target_valid "$_update_backup_check" || return 1
+	fi
 	timestamp="$(date +%Y%m%d-%H%M%S 2>/dev/null | tr -d '\n')"
 	[ -n "$timestamp" ] || return 1
 	CURRENT_BACKUP_NAME="mervlan.backup.$timestamp"
@@ -964,13 +1254,17 @@ create_durable_preupdate_backup() {
 	update_cleanup_files "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_META_PARTIAL" || return 1
 	update_cleanup_tree "$_update_backup_archive_parent" || return 1
 	update_path_absent_authoritative "$UPDATE_BACKUP_FINAL" || return 1
+	update_path_absent_authoritative "$UPDATE_BACKUP_META_FINAL" || return 1
 	mkdir "$_update_backup_archive_parent" 2>/dev/null || return 1
 	info -c cli,vlan "Creating durable pre-update backup $UPDATE_BACKUP_ID"
-	if ! merv_backup_state_prepare_tree "$_update_backup_source" \
-		"$_update_backup_archive_source" \
-		"$_update_backup_source/settings/settings.json" "$MERV_SSH_TRUST_FILE" "$TMP_BASE" || \
-		! tar -czf "$UPDATE_BACKUP_PARTIAL" -C "$_update_backup_archive_parent" \
-		"${_update_backup_archive_source##*/}" 2>/dev/null; then
+	if ! {
+		merv_backup_state_prepare_tree "$_update_backup_source" \
+			"$_update_backup_archive_source" \
+			"$_update_backup_source/settings/settings.json" "$MERV_SSH_TRUST_FILE" "$TMP_BASE" &&
+		{ [ "${2:-}" != mac ] || update_m3_original_mac_capture "$_update_backup_archive_source" "$3"; } &&
+		tar -czf "$UPDATE_BACKUP_PARTIAL" -C "$_update_backup_archive_parent" \
+			"${_update_backup_archive_source##*/}" 2>/dev/null
+	}; then
 		update_cleanup_tree "$_update_backup_archive_parent" || UPDATE_PRESERVE_TMP="1"
 		update_cleanup_files "$UPDATE_BACKUP_PARTIAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
@@ -995,10 +1289,10 @@ create_durable_preupdate_backup() {
 		update_cleanup_files "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_META_FINAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
 	fi
-	if [ -x "$MERV_BASE/functions/mervlan_recover.sh" ]; then
+	if [ -x "$_update_backup_check" ]; then
 		MERVLAN_RECOVERY_BACKUP_ROOT="$MERVLAN_BACKUP_DIR" \
 		MERVLAN_RECOVERY_TMP_ROOT="$TMP_BASE/recovery-check" \
-			sh "$MERV_BASE/functions/mervlan_recover.sh" check "$UPDATE_BACKUP_ID" >/dev/null 2>&1 || {
+			sh "$_update_backup_check" check "$UPDATE_BACKUP_ID" >/dev/null 2>&1 || {
 				update_cleanup_files "$UPDATE_BACKUP_FINAL" "$UPDATE_BACKUP_META_FINAL" || UPDATE_PRESERVE_TMP="1"
 				return 1
 			}
@@ -1066,6 +1360,10 @@ update_rc3_input_path_shape_valid() {
 # BEGIN MERVLAN_UPDATE_RC3_MANAGER_PUBLICATION_BARRIER
 update_rc3_publication_barrier_acquire() {
 	[ "${UPDATE_RC3_REPAIR_MODE:-0}" = "1" ] || return 0
+	update_publication_barrier_acquire
+}
+
+update_publication_barrier_acquire() {
 	type merv_action_lock_enter >/dev/null 2>&1 || return 1
 	type merv_action_lock_leave >/dev/null 2>&1 || return 1
 	type merv_owner_lock_state >/dev/null 2>&1 || return 1
@@ -1193,6 +1491,9 @@ update_rc3_recovery_helpers_ready() {
 	[ "${_update_rc3_mode%% *}" = -rw------- ] || return 1
 	_update_rc3_mode=$(LC_ALL=C ls -ld "$_update_rc3_installed_update_state" 2>/dev/null) || return 1
 	[ "${_update_rc3_mode%% *}" = -rw------- ] || return 1
+	if [ "${1:-}" = mac ]; then
+		update_m3_recovery_upgrade || return 1
+	fi
 	MERVLAN_RECOVERY_BACKUP_ROOT="$_update_rc3_backup_root" \
 	MERVLAN_RECOVERY_ACTIVE_ROOT="$MERV_BASE" \
 	MERVLAN_RECOVERY_TMP_ROOT="$TMP_BASE" \
@@ -1535,6 +1836,189 @@ OPTIONAL_STAGE_DIRS="www/vendor docs docs/diagrams docs/images"
 # SETTINGS.JSON MERGE HELPERS                                                #
 # ========================================================================== #
 
+# BEGIN M3 PARENT LATE LIBRARIES
+# Dormant preparation only. It does not authenticate the provenance of the
+# previously initialized libraries and therefore does not authorize Repair.
+UPDATE_M3_PARENT_LATE_READY=0
+update_m3_parent_late_prepare() {
+	# A failed or repeated preparation cannot re-source or reset live state.
+	[ "${UPDATE_M3_PARENT_LATE_ATTEMPTED:-0}" = 0 ] || return 1
+	UPDATE_M3_PARENT_LATE_ATTEMPTED=1
+	UPDATE_M3_PARENT_LATE_READY=0
+	[ "${UPDATE_M3_PARENT_INITIALIZED:-0}" = 1 ] || return 1
+	update_m3_parent_late_valid || return 1
+	[ -z "${LIB_NODE_JOBS_LOADED:-}" ] && [ -z "${LIB_MAC_SHIELD_SNAPSHOT_LOADED:-}" ] || return 1
+	! type mnj_pool_run >/dev/null 2>&1 && ! type merv_mac_push_db_to_nodes >/dev/null 2>&1 || return 1
+	[ "$TMP_BASE" = "$TMP_DIR/updates.$$" ] && [ ! -L "$TMP_DIR" ] && [ -d "$TMP_DIR" ] &&
+	[ ! -L "$TMP_BASE" ] && [ -d "$TMP_BASE" ] &&
+	[ "$(LC_ALL=C ls -ld "$TMP_BASE" 2>/dev/null | cut -c1-10)" = drwx------ ] &&
+	[ ! -L "$MERV_BASE" ] && [ -d "$MERV_BASE" ] &&
+	[ ! -L "$MERV_BASE/settings" ] && [ -d "$MERV_BASE/settings" ] || return 1
+	_m3pl_dir="$TMP_BASE/m3-parent-libs"
+	(umask 077; mkdir "$_m3pl_dir") 2>/dev/null || return 1
+	for _m3pl_file in lib_node_jobs.sh mac_shield_snapshot.sh; do
+		_m3pl_source="$MERV_BASE/settings/$_m3pl_file"
+		[ ! -L "$_m3pl_source" ] && [ -f "$_m3pl_source" ] && [ -r "$_m3pl_source" ] || return 1
+		_m3pl_size=$(wc -c <"$_m3pl_source" 2>/dev/null | tr -d '[:space:]') || return 1
+		case "$_m3pl_size" in ''|*[!0-9]*) return 1 ;; esac
+		[ "${#_m3pl_size}" -le 7 ] && [ "$_m3pl_size" -gt 0 ] && [ "$_m3pl_size" -le 1048576 ] || return 1
+		cp "$_m3pl_source" "$_m3pl_dir/$_m3pl_file" || return 1
+		[ ! -L "$_m3pl_dir/$_m3pl_file" ] && [ -f "$_m3pl_dir/$_m3pl_file" ] &&
+		cmp -s "$_m3pl_source" "$_m3pl_dir/$_m3pl_file" || return 1
+		case "$_m3pl_file" in
+			lib_node_jobs.sh) _m3pl_hash=c0147c248d7a9372a13e1ad81c64f8f3cc25a1552515c16f2ada6bf0cb41c624 ;;
+			mac_shield_snapshot.sh) _m3pl_hash=5b5173c72d529adf09584cf9921a7acfc26d25d3abd9c635011a39b001b403fb ;;
+		esac
+		[ "$(update_m3_sha256 "$_m3pl_dir/$_m3pl_file")" = "$_m3pl_hash" ] || return 1
+	done
+	# Recheck both originals immediately before importing either private copy.
+	for _m3pl_file in lib_node_jobs.sh mac_shield_snapshot.sh; do
+		[ ! -L "$MERV_BASE/settings/$_m3pl_file" ] && [ -f "$MERV_BASE/settings/$_m3pl_file" ] &&
+		[ ! -L "$_m3pl_dir/$_m3pl_file" ] && [ -f "$_m3pl_dir/$_m3pl_file" ] &&
+		cmp -s "$MERV_BASE/settings/$_m3pl_file" "$_m3pl_dir/$_m3pl_file" || return 1
+	done
+	_m3pl_live_base=$MERV_BASE
+	MERV_BASE="$_update_private_dir/parent"
+	if ! . "$_m3pl_dir/lib_node_jobs.sh"; then MERV_BASE=$_m3pl_live_base; return 1; fi
+	[ -n "${LIB_NODE_JOBS_LOADED:-}" ] && type mnj_pool_run >/dev/null 2>&1 &&
+	update_m3_parent_late_valid || { MERV_BASE=$_m3pl_live_base; return 1; }
+	if ! . "$_m3pl_dir/mac_shield_snapshot.sh"; then MERV_BASE=$_m3pl_live_base; return 1; fi
+	MERV_BASE=$_m3pl_live_base
+	[ -n "${LIB_MAC_SHIELD_SNAPSHOT_LOADED:-}" ] && type merv_mac_push_db_to_nodes >/dev/null 2>&1 &&
+	update_m3_parent_late_valid || return 1
+	UPDATE_M3_PARENT_LATE_READY=1
+	# These guards prevent the late-load branches from returning to installed
+	# code. Only the state guard stays writable for the verified cache handoff.
+	readonly VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_IDENTITY_LOADED LIB_OWNER_LOCK_LOADED \
+		LIB_ACTION_LOCK_LOADED LIB_JSON_LOADED LIB_SSH_LOADED LIB_SSH_TRUST_LOADED \
+		LIB_RADIO_LOADED LIB_BACKUP_STATE_LOADED LIB_MERVQT_LOADED \
+		LIB_MAINTENANCE_RECOVERY_LOADED LIB_NODE_JOBS_LOADED LIB_MAC_SHIELD_SNAPSHOT_LOADED \
+		UPDATE_M3_PARENT_LATE_READY
+}
+# END M3 PARENT LATE LIBRARIES
+
+# BEGIN M3 PRIVATE SSH PROBE
+# Dormant preparation: the child launcher imports only this audited closure.
+# These exact identities must be re-audited when any dependency changes.
+UPDATE_M3_PROBE_READY=0
+update_m3_probe_prepare() {
+	[ "${UPDATE_M3_PROBE_ATTEMPTED:-0}" = 0 ] || return 1
+	UPDATE_M3_PROBE_ATTEMPTED=1
+	UPDATE_M3_PROBE_READY=0
+	[ "${UPDATE_M3_PARENT_INITIALIZED:-0}" = 1 ] &&
+	[ "${UPDATE_M3_PARENT_LATE_READY:-0}" = 1 ] && update_m3_parent_late_valid || return 1
+	[ -z "${MERV_SSH_TEST_PROBE_FILE:-}" ] || return 1
+	case "$MERV_BASE" in /*) ;; *) return 1 ;; esac
+	case "$MERV_BASE" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+	case "$TMP_BASE" in /*/updates."$$") ;; *) return 1 ;; esac
+	case "$TMP_BASE" in *..*|*//*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+	case "$_update_private_dir" in /tmp/mervlan-update-controller."$$".*) ;; *) return 1 ;; esac
+	_m3sp_stamp=${_update_private_dir#"/tmp/mervlan-update-controller.$$."}
+	case "$_m3sp_stamp" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$0" = "$_update_private_dir/controller.sh" ] &&
+	[ ! -L "$_update_private_dir" ] && [ -d "$_update_private_dir" ] &&
+	[ "$(LC_ALL=C ls -ld "$_update_private_dir" 2>/dev/null | cut -c1-10)" = drwx------ ] &&
+	[ ! -L "$_update_private_dir/parent" ] && [ -d "$_update_private_dir/parent" ] &&
+	[ ! -L "$_update_private_dir/parent/settings" ] && [ -d "$_update_private_dir/parent/settings" ] &&
+	[ ! -L "$MERV_BASE" ] && [ -d "$MERV_BASE" ] &&
+	[ ! -L "$MERV_BASE/functions" ] && [ -d "$MERV_BASE/functions" ] &&
+	[ ! -L "$MERV_BASE/settings" ] && [ -d "$MERV_BASE/settings" ] || return 1
+	_m3sp_dir="$_update_private_dir/ssh-probe"
+	(umask 077; mkdir "$_m3sp_dir" && mkdir "$_m3sp_dir/settings") 2>/dev/null || return 1
+	for _m3sp_rel in functions/ssh_hostkey_probe.sh settings/var_settings.sh settings/lib_json.sh settings/lib_identity.sh settings/lib_ssh_trust.sh; do
+		case "$_m3sp_rel" in
+			functions/*) _m3sp_dest="$_m3sp_dir/probe.sh"; _m3sp_expected=9d4e05534419d60cbdbedf99476d8784e4e9528ee31c86b8dcfaaca81ec76cb3 ;;
+			settings/var_settings.sh) _m3sp_dest="$_m3sp_dir/$_m3sp_rel"; _m3sp_expected=8a7adf72df52f7233efb4c4f2955dd1d6f5fae84db05393430ca708c698f14e5 ;;
+			settings/lib_json.sh) _m3sp_dest="$_m3sp_dir/$_m3sp_rel"; _m3sp_expected=597962108e849797611ff90137a1656d05c5abb516fc28259f00c855abb3bad6 ;;
+			settings/lib_identity.sh) _m3sp_dest="$_m3sp_dir/$_m3sp_rel"; _m3sp_expected=2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 ;;
+			settings/lib_ssh_trust.sh) _m3sp_dest="$_m3sp_dir/$_m3sp_rel"; _m3sp_expected=0ec7e765b75168515898f46544b811c4f5f5c302dcf3bdb45757a4413eb5d484 ;;
+		esac
+		_m3sp_source="$MERV_BASE/$_m3sp_rel"
+		[ ! -L "$_m3sp_source" ] && [ -f "$_m3sp_source" ] && [ -r "$_m3sp_source" ] &&
+		[ "$(update_m3_sha256 "$_m3sp_source")" = "$_m3sp_expected" ] || return 1
+		case "$_m3sp_rel" in functions/*) [ -x "$_m3sp_source" ] || return 1 ;; esac
+		case "$_m3sp_rel" in settings/*)
+			[ ! -L "$_update_private_dir/parent/$_m3sp_rel" ] &&
+			[ -f "$_update_private_dir/parent/$_m3sp_rel" ] &&
+			cmp -s "$_m3sp_source" "$_update_private_dir/parent/$_m3sp_rel" || return 1 ;;
+		esac
+		cp "$_m3sp_source" "$_m3sp_dest" || return 1
+		[ ! -L "$_m3sp_dest" ] && [ -f "$_m3sp_dest" ] &&
+		cmp -s "$_m3sp_source" "$_m3sp_dest" &&
+		[ "$(update_m3_sha256 "$_m3sp_dest")" = "$_m3sp_expected" ] || return 1
+	done
+	# Recheck the entire source set after all copies, before publishing a path.
+	for _m3sp_rel in functions/ssh_hostkey_probe.sh settings/var_settings.sh settings/lib_json.sh settings/lib_identity.sh settings/lib_ssh_trust.sh; do
+		case "$_m3sp_rel" in functions/*) _m3sp_dest="$_m3sp_dir/probe.sh" ;; *) _m3sp_dest="$_m3sp_dir/$_m3sp_rel" ;; esac
+		[ ! -L "$MERV_BASE/$_m3sp_rel" ] && [ -f "$MERV_BASE/$_m3sp_rel" ] &&
+		[ ! -L "$_m3sp_dest" ] && [ -f "$_m3sp_dest" ] &&
+		cmp -s "$MERV_BASE/$_m3sp_rel" "$_m3sp_dest" || return 1
+	done
+	{
+		printf "#!/bin/sh\n_m3_live_base='%s'\n_m3_target_base='%s/updated_tree'\n" "$MERV_BASE" "$TMP_BASE" || return 1
+		cat <<'M3_PROBE_LAUNCHER'
+_m3_dir=${0%/*}
+_m3_outer=${_m3_dir%/*}
+for _m3_private in "$_m3_outer" "$_m3_dir" "$_m3_dir/settings"; do
+  [ ! -L "$_m3_private" ] && [ -d "$_m3_private" ] &&
+  [ "$(LC_ALL=C ls -ld "$_m3_private" 2>/dev/null | cut -c1-10)" = drwx------ ] || exit 2
+done
+_m3_check() {
+  [ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
+  if type sha256sum >/dev/null 2>&1; then
+    _m3_vector=$(printf abc | sha256sum 2>/dev/null) || return 1
+    [ "${_m3_vector%% *}" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] || return 1
+    _m3_line=$(sha256sum "$1" 2>/dev/null) || return 1
+    _m3_hash=${_m3_line%% *}
+  elif type openssl >/dev/null 2>&1; then
+    _m3_vector=$(printf abc | openssl dgst -sha256 2>/dev/null) || return 1
+    [ "${_m3_vector##* }" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] || return 1
+    _m3_line=$(openssl dgst -sha256 "$1" 2>/dev/null) || return 1
+    _m3_hash=${_m3_line##* }
+  else return 1; fi
+  [ "$_m3_hash" = "$2" ]
+}
+_m3_check "$_m3_dir/probe.sh" 9d4e05534419d60cbdbedf99476d8784e4e9528ee31c86b8dcfaaca81ec76cb3 || exit 2
+_m3_check "$_m3_dir/settings/var_settings.sh" 8a7adf72df52f7233efb4c4f2955dd1d6f5fae84db05393430ca708c698f14e5 || exit 2
+_m3_check "$_m3_dir/settings/lib_json.sh" 597962108e849797611ff90137a1656d05c5abb516fc28259f00c855abb3bad6 || exit 2
+_m3_check "$_m3_dir/settings/lib_identity.sh" 2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 || exit 2
+_m3_check "$_m3_dir/settings/lib_ssh_trust.sh" 0ec7e765b75168515898f46544b811c4f5f5c302dcf3bdb45757a4413eb5d484 || exit 2
+unset VAR_SETTINGS_LOADED LIB_JSON_LOADED LIB_IDENTITY_LOADED LIB_SSH_TRUST_LOADED
+_m3_data_base=${MERV_M3_PROBE_TARGET_TREE:-$_m3_live_base}
+if [ "$_m3_data_base" != "$_m3_live_base" ]; then
+  [ "$_m3_data_base" = "$_m3_target_base" ] || exit 2
+  for _m3_private in "${_m3_data_base%/*}" "$_m3_data_base"; do
+    [ ! -L "$_m3_private" ] && [ -d "$_m3_private" ] &&
+    [ "$(LC_ALL=C ls -ld "$_m3_private" 2>/dev/null | cut -c1-10)" = drwx------ ] || exit 2
+  done
+fi
+MERV_BASE=$_m3_data_base
+. "$_m3_dir/settings/var_settings.sh" || exit 2
+MERV_BASE=$_m3_dir
+. "$_m3_dir/settings/lib_json.sh" || exit 2
+. "$_m3_dir/settings/lib_identity.sh" || exit 2
+. "$_m3_dir/settings/lib_ssh_trust.sh" || exit 2
+MERV_BASE=$_m3_live_base
+[ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -n "${LIB_JSON_LOADED:-}" ] && [ -n "${LIB_IDENTITY_LOADED:-}" ] && [ -n "${LIB_SSH_TRUST_LOADED:-}" ] || exit 2
+for _m3_fn in merv_has json_get_flag merv_identity_proc_start merv_identity_matches merv_ssh_trust_normalize_host merv_ssh_trust_normalize_port; do
+  type "$_m3_fn" >/dev/null 2>&1 || exit 2
+done
+. "$_m3_dir/probe.sh"
+exit 2
+M3_PROBE_LAUNCHER
+	} >"$_m3sp_dir/launcher.sh" || return 1
+	[ ! -L "$_m3sp_dir/launcher.sh" ] && [ -f "$_m3sp_dir/launcher.sh" ] &&
+	sh -n "$_m3sp_dir/launcher.sh" &&
+	UPDATE_M3_PROBE_LAUNCHER_SHA256=$(update_m3_sha256 "$_m3sp_dir/launcher.sh") || return 1
+	MERV_SSH_HOSTKEY_PROBE_CMD="$_m3sp_dir/launcher.sh"
+	MERV_SSH_TEST_PROBE_FILE=''
+	export MERV_SSH_HOSTKEY_PROBE_CMD MERV_STATE_ROOT MERV_SSH_TRUST_ROOT MERV_SSH_TRUST_FILE MERV_SSH_TRUST_PENDING_ROOT \
+		MERV_SSH_TRUST_REQUESTS_ROOT MERV_SSH_TRUST_STAGING_ROOT MERV_SSH_TRUST_QUARANTINE_ROOT MERV_SSH_TRUST_LOCK_PATH
+	UPDATE_M3_PROBE_READY=1
+	readonly MERV_SSH_HOSTKEY_PROBE_CMD MERV_SSH_TEST_PROBE_FILE UPDATE_M3_PROBE_READY UPDATE_M3_PROBE_LAUNCHER_SHA256
+}
+# END M3 PRIVATE SSH PROBE
+
 # merge_settings_json — Merge old settings into new defaults (skip Hardware)
 # Args: $1=old_settings_file, $2=new_settings_file
 # Behavior: Preserves user values from old file, keeps new keys from updated
@@ -1544,6 +2028,8 @@ merge_settings_json() {
 	new_file="$2"
 	[ -f "$old_file" ] || return 0
 	if ! type merv_settings_merge_preserved >/dev/null 2>&1; then
+		# A prepared integrated parent must never import target JSON code.
+		[ "${UPDATE_M3_PARENT_LATE_READY:-0}" != 1 ] || return 1
 		_update_merge_library="${MERVLAN_UPDATED_TREE_DIR:-}/settings/lib_json.sh"
 		[ -f "$_update_merge_library" ] || return 1
 		unset LIB_JSON_LOADED
@@ -1724,20 +2210,21 @@ cleanup_tmp() {
 		_update_cleanup_failed=1
 		UPDATE_PRESERVE_TMP="1"
 		UPDATE_PRESERVE_JFFS="1"
-	elif ! update_abort_node_pool; then
+	elif [ "${_update_private_handoff:-0}" != 1 ] && ! update_abort_node_pool; then
 		_update_pool_cleanup_ready="0"
 		_update_cleanup_failed=1
 		UPDATE_PRESERVE_TMP="1"
 		UPDATE_PRESERVE_JFFS="1"
 	fi
 	if [ "$_update_pool_cleanup_ready" = "1" ]; then
-		if [ "$UPDATE_PRESERVE_JFFS" != "1" ]; then
+		if [ "${_update_private_handoff:-0}" != 1 ] && [ "$UPDATE_PRESERVE_JFFS" != "1" ]; then
 			update_remove_jffs_stage "$UPDATE_JFFS_STAGE" || _update_cleanup_failed=1
 		fi
 		# UPDATE_JFFS_OLD is removed only after success or restored during rollback.
 		# Preserve it if activation failed so the administrator still has the exact
 		# pre-update tree beside the persistent backups.
-		if [ "$UPDATE_PRESERVE_JFFS" != "1" ] && [ "$UPDATE_ACTIVATION_STARTED" != "1" ]; then
+		if [ "${_update_private_handoff:-0}" != 1 ] &&
+		   [ "$UPDATE_PRESERVE_JFFS" != "1" ] && [ "$UPDATE_ACTIVATION_STARTED" != "1" ]; then
 			update_remove_jffs_stage "$UPDATE_JFFS_OLD" || _update_cleanup_failed=1
 		fi
 		if [ "$UPDATE_PRESERVE_TMP" != "1" ] && [ -n "$TMP_BASE" ] && [ -d "$TMP_BASE" ]; then
@@ -1773,7 +2260,9 @@ cleanup_tmp() {
 			fi
 		fi
 	else
-		if [ "$UPDATE_RECOVERY_REQUIRED" = "1" ]; then
+		if [ "${_update_private_handoff:-0}" = 1 ]; then
+			error -c cli,vlan "Combined Update cleanup retained the workspace and maintenance ownership for Recovery"
+		elif [ "$UPDATE_RECOVERY_REQUIRED" = "1" ]; then
 			error -c cli,vlan "Update cleanup preserved recovery data and maintenance owner lock because rollback recovery remains incomplete"
 		else
 			error -c cli,vlan "Update cleanup preserved recovery data and maintenance owner lock because active node workers remain unresolved"
@@ -1791,6 +2280,31 @@ cleanup_tmp() {
 	return "$_update_cleanup_rc"
 }
 
+# Before preparation, only this run's ordinary-format workspace records can
+# be retired. Preparation and all later states use the combined Recovery path.
+update_m3_clear_unprepared() {
+	local journal_run=
+	merv_update_owner_context_valid && merv_update_legacy_journal_path || return 1
+	merv_update_quiesce_state
+	case "$MERV_UPDATE_QUIESCE_STATE" in
+		absent) ;;
+		active) [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$UPDATE_RUN_ID" ] || return 1 ;;
+		*) return 1 ;;
+	esac
+	merv_update_journal_state
+	case "$MERV_UPDATE_JOURNAL_STATE" in
+		absent|completed) ;;
+		active)
+			journal_run=$(merv_update_journal_get run_id '') &&
+			[ "$journal_run" = "$UPDATE_RUN_ID" ] &&
+			[ "$MERV_UPDATE_JOURNAL_ACTIVATION" = 0 ] || return 1 ;;
+		*) return 1 ;;
+	esac
+	merv_update_quiesce_clear &&
+	{ [ -z "$journal_run" ] || merv_update_journal_clear; } &&
+	sync
+}
+
 # BEGIN MERVLAN_UPDATE_CLEANUP_EXIT_CONTRACT
 update_cleanup_on_exit() {
 	_update_exit_prior_rc=$?
@@ -1798,12 +2312,51 @@ update_cleanup_on_exit() {
 	if [ "${UPDATE_RC3_REPAIR_CHILD_ACTIVE:-0}" = "1" ]; then
 		update_mark_recovery_required
 	fi
+	if type update_m3_preparation_unresolved >/dev/null 2>&1 && update_m3_preparation_unresolved; then
+		update_mark_recovery_required
+	fi
+	if [ "${_update_private_handoff:-0}" = 1 ] && [ "$UPDATE_M3_LIFECYCLE_STARTED" = 1 ] &&
+	   [ "$UPDATE_M3_PREPARATION_ENTERED" = 0 ] && [ "$UPDATE_RECOVERY_REQUIRED" = 0 ]; then
+		if update_m3_clear_unprepared; then
+			UPDATE_PRESERVE_TMP=0
+		else
+			update_mark_recovery_required
+		fi
+	fi
+	case "${UPDATE_M3_FLEET:-none}" in
+		active|unconfirmed)
+			error -c cli,vlan "Target committed and transaction retired. Fleet completion is unconfirmed. Inspect retained Node jobs under $TMP_DIR/node_jobs and controller evidence at $TMP_BASE and $_update_private_dir before further Node work."
+			[ "$_update_exit_prior_rc" -ne 0 ] || _update_exit_prior_rc=1
+			exit "$_update_exit_prior_rc"
+			;;
+	esac
 	cleanup_tmp "$_update_exit_prior_rc" || :
+	if [ "${_update_private_handoff:-0}" = 1 ]; then
+		if [ "$UPDATE_RECOVERY_REQUIRED" = 1 ]; then
+			if [ "$UPDATE_M3_TARGET_RETIRED" = 1 ] || [ "$UPDATE_M3_ORIGINAL_RESTORED" = 1 ]; then
+				error -c cli,vlan "Transaction retired, but controller cleanup is incomplete. Private evidence retained at $_update_private_dir"
+			else
+				error -c cli,vlan "Combined Update requires Recovery. Private evidence retained at $_update_private_dir"
+			fi
+		elif ! update_m3_cleanup_controller; then
+			error -c cli,vlan "Could not remove the private Update controller at $_update_private_dir"
+			_update_cleanup_failed=1
+		fi
+	fi
 	# cleanup_tmp sets this flag independently of the original action status.
 	# Preserve an existing failure/signal code; turn prior success into failure
 	# when cleanup could not remove scratch data or release owned state.
 	if [ "${_update_cleanup_failed:-1}" -ne 0 ] && [ "$_update_exit_prior_rc" -eq 0 ]; then
 		_update_exit_prior_rc=1
+	fi
+	if [ "${_update_private_handoff:-0}" = 1 ] && [ "$UPDATE_M3_TARGET_RETIRED" = 1 ]; then
+		if [ "$_update_exit_prior_rc" = 0 ] && [ "$UPDATE_M3_FLEET" = partial ]; then
+			warn -c cli,vlan "Combined Repair and Update completed successfully with warnings. MAIN target committed and transaction retired. Review the named fleet warnings. Original backup: $UPDATE_BACKUP_FINAL"
+		elif [ "$_update_exit_prior_rc" = 0 ]; then
+			info -c cli,vlan "Combined Repair and Update completed. Target committed and transaction retired. Original backup: $UPDATE_BACKUP_FINAL"
+		else
+			error -c cli,vlan "Target committed and transaction retired. Controller exit status: $_update_exit_prior_rc"
+		fi
 	fi
 	exit "$_update_exit_prior_rc"
 }
@@ -1815,6 +2368,20 @@ handle_update_signal() {
 	UPDATE_SIGNAL_HANDLING="1"
 	trap - INT TERM
 	warn -c cli,vlan "Update interrupted; stopping safely"
+	if [ "${UPDATE_M3_TARGET_RETIRED:-0}" = 1 ] || [ "${UPDATE_M3_ORIGINAL_RESTORED:-0}" = 1 ]; then
+		exit "$_update_signal_status"
+	fi
+	if [ "${UPDATE_M3_RUNTIME_ATTEMPTED:-0}" = 1 ]; then
+		update_mark_recovery_required
+		error -c cli,vlan "Combined Update was interrupted during runtime, finalization, or Recovery. Transaction evidence is retained."
+		exit "$_update_signal_status"
+	fi
+	if update_m3_preparation_unresolved; then
+		update_mark_recovery_required
+		error -c cli,vlan "Update preparation was interrupted; recovery evidence and maintenance ownership are retained"
+		exit "$_update_signal_status"
+	fi
+	[ "${_update_private_handoff:-0}" != 1 ] || exit "$_update_signal_status"
 	if [ "${UPDATE_RC3_REPAIR_CHILD_ACTIVE:-0}" = "1" ]; then
 		update_mark_recovery_required
 		update_record_phase finalization-failed rc3_candidate_interrupted || :
@@ -1842,6 +2409,42 @@ trap update_cleanup_on_exit EXIT
 trap 'handle_update_signal 130' INT
 trap 'handle_update_signal 143' TERM
 
+update_m3_admit_local_settings() {
+	[ ! -L "$SETTINGS_FILE" ] && [ -r "$SETTINGS_FILE" ] && [ -f "$SETTINGS_FILE" ] &&
+	json_validate_file "$SETTINGS_FILE" &&
+	[ "$(json_get_flag IS_NODE '' "$SETTINGS_FILE")" = 0 ] &&
+	update_path_absent_authoritative "$MERV_BASE/.is_node" ||
+		fail_update preflight "Combined Update requires valid settings on the main router"
+	PRE_BOOT_ENABLED=$(json_get_section_value General BOOT_ENABLED "$SETTINGS_FILE")
+	case "$PRE_BOOT_ENABLED" in
+		0|1) ;;
+		*) fail_update preflight "Could not verify the original boot setting" ;;
+	esac
+}
+
+update_m3_preflight_nodes() {
+	local slot ip
+	MERV_SSH_LAST_REASON= MERV_SSH_LAST_DETAIL= MERV_SSH_TRUST_LAST_REASON=
+	merv_ssh_preflight_node_lines "$UPDATE_M3_NODES" "$SETTINGS_FILE" || return 1
+	while IFS=' ' read -r slot ip; do
+		merv_ssh_test "$slot" "$ip" </dev/null || return 1
+	done <<M3_PREFLIGHT_NODES
+$UPDATE_M3_NODES
+M3_PREFLIGHT_NODES
+}
+
+update_m3_admit_nodes() (
+	[ -n "$UPDATE_M3_NODES" ] || return 0
+	# Use the audited original helper before preparation creates its private copy.
+	MERV_SSH_HOSTKEY_PROBE_CMD="$MERV_BASE/functions/ssh_hostkey_probe.sh"
+	unset MERV_SSH_TEST_PROBE_FILE MERV_SSH_PREFLIGHT_ENDPOINT_MAP MERV_SSH_SYNC_ENDPOINT_MAP \
+		MERV_SSH_CONTEXT_SETTINGS_FILE MERV_SSH_CONTEXT_KEY MERV_SSH_CONTEXT_PUBKEY
+	MERV_SSH_CONTEXT_READONLY=1
+	[ "$(update_m3_sha256 "$MERV_SSH_HOSTKEY_PROBE_CMD")" = 9d4e05534419d60cbdbedf99476d8784e4e9528ee31c86b8dcfaaca81ec76cb3 ] &&
+	[ ! -L "$SSH_KEY" ] && [ -f "$SSH_KEY" ] &&
+	[ ! -L "$SSH_PUBKEY" ] && [ -s "$SSH_PUBKEY" ] &&
+	update_preflight_nodes_with_retry update_m3_preflight_nodes
+)
 
 # ========================================================================== #
 # MODE / CHANNEL PARSING                                                     #
@@ -1850,6 +2453,13 @@ trap 'handle_update_signal 143' TERM
 # The backup/restore engine is kept separate from the download/update path,
 # but update_mervlan.sh remains the public CLI entry point. If that engine is
 # damaged, the standalone helper under mervlan_backups is the safe fallback.
+if [ "$_update_private_handoff" = 1 ]; then
+	case "$1" in
+		backup|inventory|undo|restore|rc3-repair-candidate)
+			fail_update cli "The Repair selector applies only to Update source selection"
+			;;
+	esac
+fi
 case "$1" in
 	backup|inventory|undo)
 		if [ -f "$MERV_BASE/functions/mervlan_backup.sh" ]; then
@@ -1993,6 +2603,12 @@ consume_gui_update_ref() {
 	return 0
 }
 
+# Leave a prior combined owner record in place, including after interruption.
+merv_update_legacy_journal_path || {
+	error -c cli,vlan "A combined or unreadable Update journal requires independent recovery"
+	exit 1
+}
+
 # Acquire the same maintenance lock used by backup/restore/delete operations.
 # The service-event handler locks individual event names, so it cannot by
 # itself prevent an update and a restore from running at the same time. The
@@ -2036,6 +2652,23 @@ if merv_update_journal_requires_safe_boot; then
 	exit 1
 fi
 
+if [ "$_update_private_handoff" = 1 ]; then
+	[ "$MERV_BASE:$TMP_DIR:$LOCKDIR:$MERV_STATE_ROOT" = /jffs/addons/mervlan:/tmp/mervlan_tmp:/tmp/mervlan_tmp/locks:/jffs/addons/mervlan_state ] &&
+	[ "$MERV_UPDATE_JOURNAL:$MERV_UPDATE_QUIESCE_FILE" = "$MERV_STATE_ROOT/update.journal:$MERV_STATE_ROOT/update.quiesce" ] &&
+	[ "$UPDATE_MAINTENANCE_LOCK:${MERV_ACTION_LOCK_PATH:-$LOCKDIR/mervlan_action.lock}" = "$LOCKDIR/mervlan_maintenance.lock:$LOCKDIR/mervlan_action.lock" ] ||
+		fail_update preflight "Combined Update requires the canonical MerVLAN paths"
+	merv_update_direct_admission_gate ||
+		fail_update recovery "Existing Update state requires independent Recovery"
+	update_m3_publication_original_valid "$MERV_BASE" ||
+		fail_update preflight "Installed MerVLAN generation is unsupported for combined Update"
+	update_m3_admit_local_settings
+	UPDATE_M3_NODES=$(merv_node_list "$SETTINGS_FILE") ||
+		fail_update preflight "Could not read the configured Nodes"
+	readonly UPDATE_M3_NODES
+	update_m3_admit_nodes ||
+		fail_update ssh_trust "Combined Update blocked before mutation: configured Node trust, credentials, or connectivity could not be verified"
+fi
+
 # Read the external GUI ref only after the maintenance lock is owned.  The
 # helper records a private ledger entry instead of deleting/re-writing the
 # Merlin-owned custom_settings.txt transport file.
@@ -2052,7 +2685,8 @@ fi
 
 # Every configured node must be host-key verified before update log policy,
 # backup creation, hook teardown, or any other update mutation begins.
-if [ "$MODE" = "update" ] && [ -f "$SETTINGS_FILE" ] && ! update_preflight_nodes_with_retry; then
+if [ "$_update_private_handoff" = 0 ] && [ "$MODE" = "update" ] &&
+   [ -f "$SETTINGS_FILE" ] && ! update_preflight_nodes_with_retry; then
 	fail_update ssh_trust "Update blocked before mutation: complete node preflight failed (${MERV_SSH_LAST_REASON:-${MERV_SSH_TRUST_LAST_REASON:-unknown}})"
 fi
 
@@ -2226,6 +2860,2786 @@ validate_update_archive_members() {
 }
 # LOCAL ARCHIVE HELPERS END
 
+# BEGIN M3 PREPARATION HELPERS
+# A matching manifest header establishes structural eligibility. The Repair
+# input phase validates the full contract and executable identity.
+
+update_m3_context_valid() {
+	[ "${UPDATE_MAINTENANCE_LOCK_OWNED:-0}" = 1 ] &&
+	[ "${MERV_UPDATE_OWNER_PID:-}" = "$$" ] &&
+	[ "${UPDATE_QUIESCE_ACTIVE:-0}" = 1 ] &&
+	[ -n "${UPDATE_RUN_ID:-}" ] &&
+	merv_update_owner_context_valid && merv_update_quiesce_active || return 1
+	[ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$UPDATE_RUN_ID" ] || return 1
+	[ "$TMP_BASE" = "$TMP_DIR/updates.$$" ] && [ "$ARCHIVE" = "$TMP_BASE/mervlan.tar.gz" ] &&
+	[ "$UPDATE_ORIGINAL_DIR" = "$TMP_BASE/original" ] &&
+	[ ! -L "$TMP_DIR" ] && [ -d "$TMP_DIR" ] &&
+	[ ! -L "$TMP_BASE" ] && [ -d "$TMP_BASE" ] &&
+	[ "$(LC_ALL=C ls -ld "$TMP_BASE" 2>/dev/null | cut -c1-10)" = drwx------ ]
+}
+
+update_m3_archive_unchanged() {
+	if [ ! -L "$ARCHIVE" ] && [ -f "$ARCHIVE" ] && [ -s "$ARCHIVE" ] &&
+	   _m3_bytes=$(wc -c <"$ARCHIVE" 2>/dev/null | tr -d '[:space:]') &&
+	   case "$_m3_bytes" in ''|*[!0-9]*) false ;; *) true ;; esac &&
+	   [ "${#_m3_bytes}" -le 7 ] && [ "$_m3_bytes" -gt 0 ] && [ "$_m3_bytes" -le 8388608 ] &&
+	   [ "$_m3_bytes" = "${UPDATE_M3_ARCHIVE_BYTES:-}" ] &&
+	   _m3_digest=$(update_m3_sha256 "$ARCHIVE") &&
+	   [ "$_m3_digest" = "${UPDATE_M3_ARCHIVE_SHA256:-}" ]; then
+		return 0
+	fi
+	# Source authorization is distinct from rollback evidence and BACKUP_READY.
+	UPDATE_M3_SOURCE_READY=0
+	UPDATE_M3_STAGE_READY=0
+	UPDATE_M3_ORIGINAL_READY=0
+	UPDATE_M3_PREPUBLICATION_READY=0
+	UPDATE_M3_ARCHIVE_MEASURED_SHA256=''
+	return 1
+}
+
+# Called after exactly one normal local or remote acquisition into ARCHIVE.
+update_m3_freeze_source() {
+	UPDATE_M3_SOURCE_READY=0
+	UPDATE_M3_STAGE_READY=0
+	UPDATE_M3_ORIGINAL_READY=0
+	UPDATE_M3_ARCHIVE_MEASURED_SHA256=''
+	UPDATE_M3_ARCHIVE_EXPANDED_BYTES=''
+	UPDATE_M3_ARCHIVE_MEMBER_COUNT=''
+	UPDATE_M3_ARCHIVE_COMPONENT_COUNT=''
+	UPDATE_M3_ARCHIVE_LOGICAL_BYTES=''
+	UPDATE_PRESERVE_TMP=1
+	update_m3_context_valid || return 1
+	[ ! -L "$ARCHIVE" ] && [ -f "$ARCHIVE" ] && [ -s "$ARCHIVE" ] || return 1
+	UPDATE_M3_ARCHIVE_BYTES=$(wc -c <"$ARCHIVE" 2>/dev/null | tr -d '[:space:]') || return 1
+	case "$UPDATE_M3_ARCHIVE_BYTES" in ''|*[!0-9]*) return 1 ;; esac
+	[ "${#UPDATE_M3_ARCHIVE_BYTES}" -le 7 ] && [ "$UPDATE_M3_ARCHIVE_BYTES" -gt 0 ] && [ "$UPDATE_M3_ARCHIVE_BYTES" -le 8388608 ] || return 1
+	UPDATE_M3_ARCHIVE_SHA256=$(update_m3_sha256 "$ARCHIVE") || return 1
+	_m3_expanded=$(gzip -dc "$ARCHIVE" 2>/dev/null | head -c 16777217 | wc -c | tr -d '[:space:]') || return 1
+	case "$_m3_expanded" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$_m3_expanded" -le 16777216 ] || return 1
+	update_require_space_kb "$TMP_DIR" 16384 'M3 source verification'
+	validate_update_archive_members "$ARCHIVE" || return 1
+	# Count each member and each possible implicit parent from the validated
+	# list. Repeated parents deliberately overestimate extraction allocation.
+	UPDATE_M3_ARCHIVE_COMPONENT_COUNT=$(awk '{ n += gsub(/\//, "/") + 1 } END { if (n > 0) print n; else exit 1 }' "$TMP_BASE/archive.members.$$") || return 1
+	# The tar stream can be smaller than the logical output for sparse files.
+	# Use the already validated member and verbose lists as a bounded size
+	# measurement; unknown formats leave the later extraction gate closed.
+	UPDATE_M3_ARCHIVE_LOGICAL_BYTES=$(awk -v want="$_update_member_count" '
+		FILENAME == ARGV[1] { p=$0; sub(/\/$/, "", p); names[p]++; next }
+		{
+			p=$NF; sub(/\/$/, "", p); n++
+			if (NF != 6 || !(p in names) || seen[p]++ || length($1) != 10 ||
+			    $1 !~ /^[-d][rwxStTs-]+$/ || $3 !~ /^[0-9]+$/ || length($3) > 8) { bad=1; next }
+			if (substr($1, 1, 1) == "d" && $3 != 0) { bad=1; next }
+			if (substr($1, 1, 1) == "-") sum += $3
+		}
+		END {
+			for (p in names) if (!(p in seen)) bad=1
+			if (bad || n != want || sum <= 0 || sum > 16777216) exit 1
+			printf "%.0f\n", sum
+		}
+	' "$TMP_BASE/archive.members.$$" "$TMP_BASE/archive.verbose.$$") || UPDATE_M3_ARCHIVE_LOGICAL_BYTES=''
+	update_m3_archive_unchanged || return 1
+	case "$_update_member_count" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$_update_member_count" -gt 0 ] && [ "$_update_member_count" -le 4096 ] && [ "$_m3_expanded" -gt 0 ] || return 1
+	UPDATE_M3_ARCHIVE_EXPANDED_BYTES=$_m3_expanded
+	UPDATE_M3_ARCHIVE_MEMBER_COUNT=$_update_member_count
+	UPDATE_M3_ARCHIVE_MEASURED_SHA256=$UPDATE_M3_ARCHIVE_SHA256
+	UPDATE_M3_ARCHIVE_ROOT=$UPDATE_ARCHIVE_TOPDIR
+	UPDATE_M3_SOURCE_READY=1
+}
+
+update_m3_target_entries_valid() {
+	local unsupported
+	[ ! -L "$1" ] && [ -d "$1" ] || return 1
+	# Reject unsupported objects and names before using a line-delimited list.
+	unsupported=$(LC_ALL=C find "$1" \( -name '*[!A-Za-z0-9._-]*' -o ! \( -type d -o -type f \) \) -print) &&
+	[ -z "$unsupported" ]
+}
+
+# Compare both path sets, then inspect each corresponding entry once.
+# Roots may have different modes (the transaction copy is private).
+update_m3_trees_equal() (
+	local from=$1 to=$2 left right path old new
+	LC_ALL=C
+	export LC_ALL
+	update_m3_target_entries_valid "$from" && update_m3_target_entries_valid "$to" &&
+	left=$(cd "$from" && find . -print) && right=$(cd "$to" && find . -print) || return 1
+	left=$(printf '%s\n' "$left" | sort) && right=$(printf '%s\n' "$right" | sort) &&
+	[ "$left" = "$right" ] || return 1
+	while IFS= read -r path; do
+		[ "$path" != . ] || continue
+		old=$(ls -ld "$from/$path") && new=$(ls -ld "$to/$path") || return 1
+		old=${old%% *} new=${new%% *}
+		[ "${old%[+.@]}" = "${new%[+.@]}" ] || return 1
+		case "$old" in
+			-*) cmp -s "$from/$path" "$to/$path" || return 1 ;;
+			d*) ;;
+			*) return 1 ;;
+		esac
+	done <<M3_TREE_PATHS
+$left
+M3_TREE_PATHS
+)
+
+# Only the configured-Node route requires the reviewed fleet child and its
+# distribution library. These are target pins, independent of frozen B0.
+update_m3_fleet_code_valid() {
+	[ "$(update_m3_sha256 "$1/functions/sync_nodes.sh")" = 5c0e8f00484a30948a9c73de5cad1be79c7cae717f24312b90afa7c30be0c6b3 ] &&
+	[ "$(update_m3_sha256 "$1/settings/mac_shield_snapshot.sh")" = 3a0658e1bb9bfad46868e50c452ac12bda27881189dddaeaa3c6bee5c6727703 ]
+}
+
+update_m3_bind_stage() {
+	UPDATE_M3_STAGE_READY=0
+	UPDATE_M3_ORIGINAL_READY=0
+	[ "${UPDATE_M3_SOURCE_READY:-0}" = 1 ] && update_m3_context_valid && update_m3_archive_unchanged || return 1
+	[ "$STAGE_DIR" = "$TMP_BASE/stage" ] || return 1
+	_m3_extract="$TMP_BASE/m3-source-check"
+	(umask 077; mkdir "$_m3_extract") 2>/dev/null || return 1
+	tar -xzf "$ARCHIVE" -C "$_m3_extract" 2>/dev/null || return 1
+	_m3_source_tree="$_m3_extract/$UPDATE_M3_ARCHIVE_ROOT"
+	update_filter_source_tree "$_m3_source_tree" || return 1
+	if update_path_absent_authoritative "$STAGE_DIR"; then
+		local stage_kb
+		stage_kb=$(update_path_size_kb "$_m3_source_tree")
+		[ "$stage_kb" -gt 0 ] || return 1
+		update_require_space_kb "$TMP_DIR" "$stage_kb" 'M3 target staging'
+		(umask 077; mkdir "$STAGE_DIR" && cp -pR "$_m3_source_tree"/. "$STAGE_DIR"/) || return 1
+	fi
+	update_stage_core_valid "$STAGE_DIR" || return 1
+	if [ -n "${UPDATE_M3_NODES:-}" ]; then
+		[ -x "$STAGE_DIR/functions/sync_nodes.sh" ] && update_m3_fleet_code_valid "$STAGE_DIR" || {
+			error -c cli,vlan "Target archive lacks the approved combined Update fleet code"
+			return 1
+		}
+	fi
+	update_m3_trees_equal "$_m3_source_tree" "$STAGE_DIR" || return 1
+	_m3_engine="$STAGE_DIR/functions/update_mervlan_repair.sh"
+	_m3_manifest="$STAGE_DIR/functions/update_mervlan_repair.manifest"
+	[ ! -L "$_m3_engine" ] && [ -s "$_m3_engine" ] && [ -f "$_m3_engine" ] && [ -x "$_m3_engine" ] &&
+	[ ! -L "$_m3_manifest" ] && [ -s "$_m3_manifest" ] && [ -f "$_m3_manifest" ] || return 1
+	[ "$(sed -n '1p' "$_m3_manifest")" = format=2 ] && [ "$(sed -n '2p' "$_m3_manifest")" = cohort=control-plane ] || return 1
+	sh -n "$_m3_engine" || return 1
+	UPDATE_M3_ENGINE_SHA256=$(update_m3_sha256 "$_m3_engine") || return 1
+	UPDATE_M3_MANIFEST_SHA256=$(update_m3_sha256 "$_m3_manifest") || return 1
+	update_m3_archive_unchanged || return 1
+	UPDATE_M3_STAGE_READY=1
+}
+
+update_m3_mac_identity() {
+	local db=$1
+	merv_owner_lock_path_chain_safe "${db%/*}" || return 1
+	if [ -e "$db" ] || [ -L "$db" ]; then
+		update_m3_sha256 "$db"
+	else
+		update_path_absent_authoritative "$db" && printf '%s\n' absent
+	fi
+}
+
+update_m3_mac_record() {
+	local active checkpoint
+	active=$(update_m3_mac_identity "$1") &&
+	checkpoint=$(update_m3_mac_identity "$2") || return 1
+	printf 'format=1\nactive=%s\ncheckpoint=%s\n' "$active" "$checkpoint"
+}
+
+update_m3_original_mac_capture() {
+	local tree=$1 mac="$1/.backup_state/mac" capacity_kb=$2 bytes
+	update_m3_boot_controller_valid && update_m3_context_valid &&
+	[ "$MERV_MAC_DB_JFFS" = "$MERV_BASE/tmp/mac_shield.db" ] &&
+	(umask 077; set -C; update_m3_mac_record "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS" >"$TMP_BASE/m3-mac-before" &&
+		mkdir "$mac") || return 1
+	if [ -e "$MERV_MAC_DB_ACTIVE" ]; then
+		cp -p "$MERV_MAC_DB_ACTIVE" "$mac/active.db" &&
+		chmod 600 "$mac/active.db" || return 1
+		bytes=$(wc -c <"$mac/active.db" | tr -d '[:space:]') || return 1
+		case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
+		[ "${#bytes}" -le 9 ] && [ "$bytes" -le "$((capacity_kb * 1024))" ] || return 1
+	fi
+	(umask 077; update_m3_mac_record "$mac/active.db" "$tree/tmp/mac_shield.db" >"$mac/format") &&
+	cmp -s "$TMP_BASE/m3-mac-before" "$mac/format" &&
+	update_m3_mac_record "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS" |
+		cmp -s - "$mac/format"
+}
+
+update_m3_original_mac_matches() {
+	local record="$TMP_BASE/m3-backup-original-check/recovery-state-evidence/mac/format"
+	[ -n "${UPDATE_M3_ORIGINAL_MAC_RECORD_SHA256:-}" ] &&
+	[ "$(update_m3_sha256 "$record")" = "$UPDATE_M3_ORIGINAL_MAC_RECORD_SHA256" ] &&
+	update_m3_mac_record "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS" | cmp -s - "$record"
+}
+
+update_m3_prepare_original() {
+	local active_kb=0 active_bytes
+	UPDATE_M3_ORIGINAL_READY=0
+	BACKUP_READY=0
+	UPDATE_PRESERVE_TMP=1
+	[ "${UPDATE_M3_SOURCE_READY:-0}:${UPDATE_M3_STAGE_READY:-0}" = 1:1 ] && update_m3_context_valid || return 1
+	[ ! -e "$UPDATE_ORIGINAL_DIR" ] && [ ! -L "$UPDATE_ORIGINAL_DIR" ] || return 1
+	_m3_current_kb=$(update_path_size_kb "$MERV_BASE")
+	case "$_m3_current_kb" in ''|0|*[!0-9]*) return 1 ;; esac
+	[ "${#_m3_current_kb}" -le 7 ] || return 1
+	# Budget the active database and record separately from the original tree.
+	merv_owner_lock_path_chain_safe "${MERV_MAC_DB_ACTIVE%/*}" || return 1
+	if [ -e "$MERV_MAC_DB_ACTIVE" ] || [ -L "$MERV_MAC_DB_ACTIVE" ]; then
+		[ ! -L "$MERV_MAC_DB_ACTIVE" ] && [ -f "$MERV_MAC_DB_ACTIVE" ] && [ -r "$MERV_MAC_DB_ACTIVE" ] || return 1
+		active_bytes=$(wc -c <"$MERV_MAC_DB_ACTIVE" | tr -d '[:space:]') || return 1
+		case "$active_bytes" in ''|*[!0-9]*) return 1 ;; esac
+		[ "${#active_bytes}" -le 9 ] || return 1
+		active_kb=$(((active_bytes + 1023) / 1024))
+	fi
+	update_require_space_kb "$TMP_DIR" "$((_m3_current_kb * 3 + active_kb + 8))" 'M3 original and backup workspace'
+	cp -pR "$MERV_BASE" "$UPDATE_ORIGINAL_DIR" 2>/dev/null && update_filter_source_tree "$UPDATE_ORIGINAL_DIR" || return 1
+	update_tree_valid "$UPDATE_ORIGINAL_DIR" || return 1
+	_m3_original_kb=$(update_path_size_kb "$UPDATE_ORIGINAL_DIR")
+	case "$_m3_original_kb" in ''|0|*[!0-9]*) return 1 ;; esac
+	update_require_space_kb "$MERVLAN_BACKUP_DIR" "$((_m3_original_kb + active_kb + 8))" 'M3 persistent backup' "$UPDATE_JFFS_RESERVE_KB"
+	UPDATE_BACKUP_ARCHIVE_OK=0
+	create_durable_preupdate_backup "$UPDATE_ORIGINAL_DIR" mac "$active_kb" || return 1
+	[ "${UPDATE_BACKUP_ARCHIVE_OK:-0}" = 1 ] || return 1
+	case "${UPDATE_BACKUP_ID:-}" in mervlan.backup.*.tar.gz) ;; *) return 1 ;; esac
+	[ "${UPDATE_BACKUP_FINAL:-}" = "$MERVLAN_BACKUP_DIR/$UPDATE_BACKUP_ID" ] &&
+	[ ! -L "$UPDATE_BACKUP_FINAL" ] && [ -s "$UPDATE_BACKUP_FINAL" ] && [ -f "$UPDATE_BACKUP_FINAL" ] &&
+	[ ! -L "$UPDATE_BACKUP_FINAL.meta" ] && [ -f "$UPDATE_BACKUP_FINAL.meta" ] || return 1
+	update_rc3_recovery_helpers_ready mac || return 1
+	update_m3_context_valid || return 1
+	BACKUP_READY=1
+	update_record_phase backup "$UPDATE_BACKUP_FINAL" || { BACKUP_READY=0; return 1; }
+	merv_update_journal_active &&
+	[ "$(merv_update_journal_get run_id '')" = "$UPDATE_RUN_ID" ] &&
+	[ "$(merv_update_journal_get phase '')" = backup ] &&
+	[ "$(merv_update_journal_get backup_ready '')" = 1 ] &&
+	[ "$(merv_update_journal_get quiesced '')" = 1 ] &&
+	[ "$(merv_update_journal_get activation_started '')" = 0 ] &&
+	[ "$(merv_update_journal_get archive_path '')" = "$ARCHIVE" ] &&
+	[ "$(merv_update_journal_get detail '')" = "$UPDATE_BACKUP_FINAL" ] &&
+	[ "$(merv_update_journal_get original_path '')" = "$UPDATE_ORIGINAL_DIR" ] || { BACKUP_READY=0; return 1; }
+	UPDATE_M3_ORIGINAL_READY=1
+}
+# END M3 PREPARATION HELPERS
+
+# BEGIN M3 PRIVATE BOOT RUNNER
+# Dormant. Prepare once from the verified pre-Repair rollback snapshot under
+# the Update owner. The synchronous child never owns or cleans this workspace.
+update_m3_boot_private_dir() {
+	[ ! -L "$1" ] && [ -d "$1" ] &&
+	[ "$(LC_ALL=C ls -ld "$1" 2>/dev/null | cut -c1-10)" = drwx------ ]
+}
+
+update_m3_boot_controller_valid() {
+	[ "${_update_private_handoff:-0}" = 1 ] && [ "${UPDATE_M3_PARENT_INITIALIZED:-0}" = 1 ] || return 1
+	case "${_update_private_dir:-}" in /tmp/mervlan-update-controller."$$".*) ;; *) return 1 ;; esac
+	case "${_update_private_dir#"/tmp/mervlan-update-controller.$$."}" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$0" = "$_update_private_dir/controller.sh" ] &&
+	update_m3_boot_private_dir "$_update_private_dir"
+}
+
+update_m3_boot_prepare() {
+	[ "${UPDATE_M3_BOOT_ATTEMPTED:-0}" = 0 ] || return 1
+	UPDATE_M3_BOOT_ATTEMPTED=1
+	UPDATE_M3_BOOT_READY=0
+	update_m3_boot_controller_valid && update_m3_context_valid &&
+	[ "${UPDATE_M3_ORIGINAL_READY:-0}" = 1 ] && merv_update_journal_active &&
+	[ "$(merv_update_journal_get run_id '')" = "$UPDATE_RUN_ID" ] &&
+	[ "$(merv_update_journal_get phase '')" = backup ] &&
+	[ "$(merv_update_journal_get backup_ready '')" = 1 ] &&
+	[ "$(merv_update_journal_get quiesced '')" = 1 ] &&
+	[ "$(merv_update_journal_get activation_started '')" = 0 ] &&
+	[ "$(merv_update_journal_get original_path '')" = "$UPDATE_ORIGINAL_DIR" ] || return 1
+	case "$MERV_BASE" in /*) ;; *) return 1 ;; esac
+	case "$MERV_BASE" in *..*|*//*|*[!A-Za-z0-9_./-]*|*/) return 1 ;; esac
+	case "$UPDATE_RUN_ID" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac
+
+	local root tree dir hash area rel src live dst stored digest size original_controller_hash parent_profile
+	root=$_update_private_dir
+	tree=$UPDATE_ORIGINAL_DIR
+	dir=$root/boot
+	for stored in "$tree" "$MERV_BASE"; do
+		merv_owner_lock_path_chain_safe "$stored" || return 1
+		for rel in '' /functions /settings /templates; do
+			[ ! -L "$stored$rel" ] && [ -d "$stored$rel" ] &&
+			[ -r "$stored$rel" ] && [ -x "$stored$rel" ] || return 1
+		done
+	done
+	update_m3_boot_private_dir "$root/parent" &&
+	update_m3_boot_private_dir "$root/parent/settings" || return 1
+	UPDATE_M3_BOOT_CONTROLLER_HASH=$(update_m3_sha256 "$0") || return 1
+	original_controller_hash=$(update_m3_sha256 "$tree/functions/update_mervlan.sh") || return 1
+	[ "$(update_m3_sha256 "$MERV_BASE/functions/update_mervlan.sh")" = "$original_controller_hash" ] &&
+	[ "$(update_m3_sha256 "${_update_private_source:-}")" = "$UPDATE_M3_BOOT_CONTROLLER_HASH" ] || return 1
+	(umask 077; mkdir "$dir" "$dir/functions" "$dir/settings" "$dir/templates" &&
+		: >"$dir/manifest") || return 1
+
+	parent_profile=$(update_m3_parent_profile) || return 1
+	# One reviewed closure in import order. '-' is authenticated absence, and
+	# only the two optional rows can record it.
+	while IFS=' ' read -r hash area rel; do
+		src=$tree/$rel
+		live=$MERV_BASE/$rel
+		dst=$root/$area/$rel
+		[ ! -L "$src" ] && [ ! -L "$live" ] || return 1
+		if [ "$area" = optional ]; then
+			area=boot
+			dst=$root/$area/$rel
+			if [ ! -e "$src" ] && [ ! -e "$live" ]; then hash=-; fi
+		fi
+		if [ "$hash" != - ]; then
+			[ -f "$src" ] && [ -f "$live" ] && cmp -s "$src" "$live" || return 1
+			if [ "$area" = boot ]; then
+				size=$(wc -c <"$src" | tr -d '[:space:]') || return 1
+				case "$size" in ''|0|*[!0-9]*) return 1 ;; esac
+				[ "${#size}" -le 7 ] && [ "$size" -le 1048576 ] && cp "$src" "$dst" || return 1
+			fi
+			[ "$(update_m3_sha256 "$dst")" = "$hash" ] && cmp -s "$dst" "$src" || return 1
+		fi
+		printf '%s %s/%s\n' "$hash" "$area" "$rel" >>"$dir/manifest" || return 1
+	done <<M3_BOOT_SOURCES
+$parent_profile
+d08401b605bd1fdb40de4d15096c7ade7b10c013255c07bceecc0555de80cb57 boot templates/mervlan_templates.sh
+e122025dab20a16da70560aa873da3064b790316e6b92c9ee8197e12d16e2d3f optional settings/lib_node_reconcile.sh
+ffc24185feb3065038ff002f0adffb2b72e4073a43c11b8a1d5904d77af641b5 optional settings/lib_action_ack.sh
+dd40bf68a7d4780437cd4f08589eb38510734713b3ea58c898d048f63c5a3856 boot functions/mervlan_boot.sh
+M3_BOOT_SOURCES
+	digest=$(update_m3_sha256 "$dir/manifest") || return 1
+	(umask 077
+	 {
+		printf "#!/bin/sh\n_boot_manifest_hash='%s'\n_boot_root='%s'\n_boot_live='%s'\n_boot_run='%s'\n" \
+			"$digest" "$root" "$MERV_BASE" "$UPDATE_RUN_ID" &&
+		cat <<'M3_BOOT_LAUNCHER'
+_boot_refuse() { printf '%s\n' "Private original boot refused: $1" >&2; exit 2; }
+[ "$#" -eq 1 ] || _boot_refuse arguments
+case "$1" in disable|setupdisable) _boot_action=$1 ;; *) _boot_refuse action ;; esac
+
+# Bind the actual direct parent to the same live owner verified below. Read
+# the kernel record so an environment PPID cannot stand in for parentage.
+IFS= read -r _boot_stat <"/proc/$$/stat" || _boot_refuse parent
+_boot_parent=${_boot_stat##*) }
+_boot_parent=${_boot_parent#* }
+_boot_parent=${_boot_parent%% *}
+case "$_boot_parent" in ''|*[!0-9]*) _boot_refuse parent ;; esac
+[ "$_boot_parent" = "${MERV_UPDATE_OWNER_PID:-}" ] || _boot_refuse parent
+_boot_dir=${0%/*}
+case "$_boot_root" in /tmp/mervlan-update-controller."$_boot_parent".*) ;; *) _boot_refuse controller ;; esac
+case "${_boot_root#"/tmp/mervlan-update-controller.$_boot_parent."}" in ''|*[!0-9]*) _boot_refuse controller ;; esac
+[ "$0" = "$_boot_root/boot/launcher.sh" ] && [ ! -L "$0" ] && [ -f "$0" ] || _boot_refuse launcher
+for _boot_path in "$_boot_root" "$_boot_root/parent" "$_boot_root/parent/settings" \
+  "$_boot_dir" "$_boot_dir/functions" "$_boot_dir/settings" "$_boot_dir/templates"; do
+  [ ! -L "$_boot_path" ] && [ -d "$_boot_path" ] &&
+  [ "$(LC_ALL=C ls -ld "$_boot_path" 2>/dev/null | cut -c1-10)" = drwx------ ] || _boot_refuse directory
+done
+
+# The production entry uses a fresh shell with an explicit environment.
+[ -z "${VAR_SETTINGS_LOADED+x}${LOG_SETTINGS_LOADED+x}${LIB_IDENTITY_LOADED+x}${LIB_OWNER_LOCK_LOADED+x}\
+${LIB_ACTION_LOCK_LOADED+x}${LIB_JSON_LOADED+x}${LIB_SSH_TRUST_LOADED+x}${LIB_SSH_LOADED+x}${LIB_RADIO_LOADED+x}\
+${LIB_MERVQT_LOADED+x}${LIB_UPDATE_STATE_LOADED+x}${MERV_TEMPLATE_LIB_LOADED+x}${LIB_NODE_RECONCILE_LOADED+x}\
+${LIB_ACTION_ACK_LOADED+x}" ] || _boot_refuse 'inherited library marker'
+_boot_functions='merv_has merv_identity_matches merv_owner_lock_acquire merv_action_lock_enter info warn error
+json_get_flag merv_ssh_trust_normalize_host merv_ssh_exec get_node_ssh_user get_node_ssh_port
+merv_is_wl_base_radio merv_qt_teardown ebt_mac_shield_teardown merv_maintenance_delegation_valid
+merv_update_mutation_blocked'
+_boot_is_function() {
+  case "$(LC_ALL=C type "$1" 2>/dev/null)" in
+    "$1 is a function"|"$1 is a shell function") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+for _boot_fn in $_boot_functions tpl_path action_ack_write merv_node_reconcile_active; do
+  if _boot_is_function "$_boot_fn"; then _boot_refuse "preexisting function $_boot_fn"; fi
+done
+
+if type sha256sum >/dev/null 2>&1; then
+  _boot_hash() { _boot_sum=$(sha256sum "$@" 2>/dev/null) && printf '%s\n' "${_boot_sum%% *}"; }
+elif type openssl >/dev/null 2>&1; then
+  _boot_hash() { _boot_sum=$(openssl dgst -sha256 "$@" 2>/dev/null) && printf '%s\n' "${_boot_sum##* }"; }
+else _boot_refuse 'SHA-256 provider'; fi
+[ "$(printf abc | _boot_hash)" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] ||
+  _boot_refuse 'SHA-256 self-test'
+_boot_check() {
+  [ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] && [ "$(_boot_hash "$1")" = "$2" ]
+}
+_boot_manifest=$_boot_dir/manifest
+[ ! -L "$_boot_manifest" ] && [ -f "$_boot_manifest" ] || _boot_refuse manifest
+_boot_rows=$(cat "$_boot_manifest" && printf '.') || _boot_refuse manifest
+_boot_rows=${_boot_rows%.}
+[ "$(printf '%s' "$_boot_rows" | _boot_hash)" = "$_boot_manifest_hash" ] || _boot_refuse manifest
+_boot_rows=${_boot_rows%?}
+while IFS=' ' read -r _boot_digest _boot_rel; do
+  _boot_path=$_boot_root/$_boot_rel
+  case "$_boot_digest" in
+    -) [ ! -L "$_boot_path" ] && [ ! -e "$_boot_path" ] || _boot_refuse "$_boot_rel" ;;
+    *) _boot_check "$_boot_path" "$_boot_digest" || _boot_refuse "$_boot_rel" ;;
+  esac
+done <<M3_VERIFIED_BOOT_ROWS
+$_boot_rows
+M3_VERIFIED_BOOT_ROWS
+
+MERV_BASE=$_boot_live
+. "$_boot_root/parent/settings/var_settings.sh" || _boot_refuse variables
+MERV_BASE=$_boot_root/parent
+# The pinned imports are ordered so their transitive guards are satisfied.
+# Even during preload, MERV_BASE cannot select an installed code path.
+while IFS=' ' read -r _boot_digest _boot_rel; do
+  case "$_boot_rel:$_boot_digest" in
+    parent/settings/var_settings.sh:*|boot/templates/*:*|boot/functions/*:*) continue ;;
+    boot/settings/lib_node_reconcile.sh:-) LIB_NODE_RECONCILE_LOADED=1 ;;
+    boot/settings/lib_action_ack.sh:-) LIB_ACTION_ACK_LOADED=1 ;;
+    *) . "$_boot_root/$_boot_rel" || _boot_refuse "$_boot_rel"
+       case "$_boot_rel" in
+         boot/settings/lib_node_reconcile.sh) _boot_is_function merv_node_reconcile_active || _boot_refuse "$_boot_rel" ;;
+         boot/settings/lib_action_ack.sh) _boot_is_function action_ack_write || _boot_refuse "$_boot_rel" ;;
+       esac ;;
+  esac
+done <<M3_VERIFIED_BOOT_ROWS
+$_boot_rows
+M3_VERIFIED_BOOT_ROWS
+MERV_BASE=$_boot_live
+[ "${VAR_SETTINGS_LOADED:-}:${LOG_SETTINGS_LOADED:-}:${LIB_JSON_LOADED:-}:\
+${LIB_SSH_LOADED:-}:${LIB_OWNER_LOCK_LOADED:-}:${LIB_MERVQT_LOADED:-}:${LIB_UPDATE_STATE_LOADED:-}:\
+${LIB_NODE_RECONCILE_LOADED:-}:${LIB_ACTION_ACK_LOADED:-}" = 1:1:1:1:1:1:1:1:1 ] || _boot_refuse 'library preload'
+for _boot_fn in $_boot_functions; do
+  _boot_is_function "$_boot_fn" || _boot_refuse "missing function $_boot_fn"
+done
+
+_boot_quiesce_valid() {
+  merv_update_quiesce_active &&
+    [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$_boot_run" ]
+}
+_boot_combined_authority() {
+  merv_update_owner_context_valid && _boot_quiesce_valid && merv_update_journal_active &&
+    [ "$MERV_UPDATE_JOURNAL_FORMAT:$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION" = 2:repair-verified:0 ] &&
+    [ "$MERV_UPDATE_COMBINED_RUN" = "$_boot_run" ] &&
+    _boot_check "$MERV_UPDATE_JOURNAL" "$MERV_UPDATE_BOOT_JOURNAL" &&
+    _boot_check "$MERV_UPDATE_QUIESCE_FILE" "$MERV_UPDATE_BOOT_QUIESCE" &&
+    merv_owner_v2_matches "$MERV_UPDATE_BOOT_ACTION_PATH" "$MERV_UPDATE_BOOT_ACTION_PID" \
+      "$MERV_UPDATE_BOOT_ACTION_START" "$MERV_UPDATE_BOOT_ACTION_NONCE" /proc &&
+    merv_owner_v2_matches "$MERV_UPDATE_BOOT_MANAGER_PATH" "$_boot_parent" \
+      "$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_BOOT_MANAGER_NONCE" /proc
+}
+[ "${MERV_MAINTENANCE_DELEGATION_KIND:-}" = update ] || _boot_refuse 'Update owner or run'
+if [ -n "${MERV_UPDATE_BOOT_JOURNAL:-}" ]; then
+  _boot_combined_authority || _boot_refuse 'combined Update authority'
+  # B0 deliberately fences format-2 in its installed mutation guard. This
+  # private shell executes only the two reviewed actions under the same
+  # authority checked at launch. The installed guard remains in force.
+  merv_update_mutation_blocked() {
+    [ "${ACTION:-}" = "$_boot_action" ] && _boot_combined_authority && return 1
+    return 0
+  }
+else
+  merv_maintenance_delegation_valid && merv_update_journal_active && _boot_quiesce_valid &&
+    [ "$MERV_UPDATE_JOURNAL_FORMAT" = 1 ] &&
+    [ "$(merv_update_journal_get run_id ''):$(merv_update_journal_get backup_ready ''):$(merv_update_journal_get quiesced ''):$(merv_update_journal_get activation_started '')" = "$_boot_run:1:1:0" ] ||
+    _boot_refuse 'Update owner or run'
+fi
+. "$_boot_dir/templates/mervlan_templates.sh" &&
+  [ "${MERV_TEMPLATE_LIB_LOADED:-}" = 1 ] && _boot_is_function tpl_path || _boot_refuse 'template preload'
+MERV_SKIP_NODE_SYNC=1
+# Explicit positional arguments work in both ash and dash. No request token
+# or reconcile-pending dispatch can reach the sourced boot script.
+set -- "$_boot_action" ''
+. "$_boot_dir/functions/mervlan_boot.sh"
+M3_BOOT_LAUNCHER
+	 } >"$dir/launcher.sh") || return 1
+	UPDATE_M3_BOOT_LAUNCHER_HASH=$(update_m3_sha256 "$dir/launcher.sh") &&
+	/bin/sh -n "$dir/launcher.sh" || return 1
+	UPDATE_M3_BOOT_RUN=$UPDATE_RUN_ID
+	UPDATE_M3_BOOT_LIVE=$MERV_BASE
+	UPDATE_M3_BOOT_READY=1
+	readonly UPDATE_M3_BOOT_READY UPDATE_M3_BOOT_ATTEMPTED UPDATE_M3_BOOT_RUN UPDATE_M3_BOOT_LIVE \
+		UPDATE_M3_BOOT_CONTROLLER_HASH UPDATE_M3_BOOT_LAUNCHER_HASH
+}
+
+update_m3_boot_run() {
+	[ "$#" -eq 1 ] || return 1
+	case "$1" in disable|setupdisable) ;; *) return 1 ;; esac
+	[ "${UPDATE_M3_BOOT_READY:-0}" = 1 ] && update_m3_boot_controller_valid && update_m3_context_valid &&
+	[ "$UPDATE_RUN_ID" = "$UPDATE_M3_BOOT_RUN" ] && [ "$MERV_BASE" = "$UPDATE_M3_BOOT_LIVE" ] &&
+	[ "$(update_m3_sha256 "$0")" = "$UPDATE_M3_BOOT_CONTROLLER_HASH" ] || return 1
+	local launcher journal= quiesce=
+	launcher=$_update_private_dir/boot/launcher.sh
+	update_m3_boot_private_dir "$_update_private_dir/boot" &&
+	[ "$(update_m3_sha256 "$launcher")" = "$UPDATE_M3_BOOT_LAUNCHER_HASH" ] || return 1
+	if [ "${UPDATE_M3_TEARDOWN_RUNNING:-0}" = 1 ]; then
+		update_m3_teardown_authority || return 1
+		journal=$UPDATE_M3_REPAIR_VERIFIED_JOURNAL
+		quiesce=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") || return 1
+	fi
+	PATH=/sbin:/bin:/usr/sbin:/usr/bin env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin \
+		MERV_UPDATE_OWNER=1 MERV_UPDATE_OWNER_PID="$$" \
+		MERV_UPDATE_OWNER_START="$MERV_UPDATE_OWNER_START" MERV_UPDATE_OWNER_NONCE="$MERV_UPDATE_OWNER_NONCE" \
+		MERV_MAINTENANCE_DELEGATION_KIND=update MERVLAN_MAINTENANCE_LOCK_OVERRIDE="$UPDATE_MAINTENANCE_LOCK" \
+		MERV_STATE_ROOT="$MERV_STATE_ROOT" MERV_UPDATE_JOURNAL="$MERV_UPDATE_JOURNAL" \
+		MERV_UPDATE_QUIESCE_FILE="$MERV_UPDATE_QUIESCE_FILE" MERV_NODE_RECONCILE_FILE="$MERV_NODE_RECONCILE_FILE" \
+		MERV_UPDATE_BOOT_JOURNAL="$journal" MERV_UPDATE_BOOT_QUIESCE="$quiesce" \
+		MERV_UPDATE_BOOT_ACTION_PATH="${UPDATE_RC3_ACTION_BARRIER_PATH:-}" MERV_UPDATE_BOOT_ACTION_PID="${UPDATE_M3_REPAIR_ACTION_PID:-}" \
+		MERV_UPDATE_BOOT_ACTION_START="${UPDATE_RC3_ACTION_BARRIER_START:-}" MERV_UPDATE_BOOT_ACTION_NONCE="${UPDATE_RC3_ACTION_BARRIER_NONCE:-}" \
+		MERV_UPDATE_BOOT_MANAGER_PATH="${UPDATE_RC3_MANAGER_BARRIER_PATH:-}" MERV_UPDATE_BOOT_MANAGER_NONCE="${UPDATE_RC3_MANAGER_BARRIER_NONCE:-}" \
+		MERV_SSH_TRUST_ROOT="$MERV_SSH_TRUST_ROOT" MERV_SSH_TRUST_FILE="$MERV_SSH_TRUST_FILE" \
+		MERV_SSH_TRUST_PENDING_ROOT="$MERV_SSH_TRUST_PENDING_ROOT" MERV_SSH_TRUST_REQUESTS_ROOT="$MERV_SSH_TRUST_REQUESTS_ROOT" \
+		MERV_SSH_TRUST_STAGING_ROOT="$MERV_SSH_TRUST_STAGING_ROOT" MERV_SSH_TRUST_QUARANTINE_ROOT="$MERV_SSH_TRUST_QUARANTINE_ROOT" \
+		MERV_SSH_TRUST_LOCK_PATH="$MERV_SSH_TRUST_LOCK_PATH" \
+		MERV_MAC_DB_ACTIVE="$MERV_MAC_DB_ACTIVE" MERV_MAC_DB_JFFS="$MERV_MAC_DB_JFFS" \
+		MERV_DHCP_HOLD_STATE_ROOT="$MERV_DHCP_HOLD_STATE_ROOT" MERV_DHCP_HOLD_LEGACY_MARKER="$MERV_DHCP_HOLD_LEGACY_MARKER" \
+		LOGROOT="$LOGROOT" LOG_SYSLOG="$LOG_SYSLOG" \
+		/bin/sh "$launcher" "$1"
+}
+# END M3 PRIVATE BOOT RUNNER
+
+# BEGIN M3 PREPUBLICATION COORDINATION
+# Acquire once through the selected source transport before binding the stage.
+update_m3_acquire_selected_source() {
+	[ "${UPDATE_M3_ACQUIRE_ATTEMPTED:-0}" = 0 ] || {
+		UPDATE_M3_ACQUIRE_READY=0
+		UPDATE_M3_PREPUBLICATION_READY=0
+		return 1
+	}
+	UPDATE_M3_ACQUIRE_ATTEMPTED=1
+	UPDATE_M3_ACQUIRE_READY=0
+	UPDATE_PRESERVE_TMP=1
+	update_m3_boot_controller_valid && update_m3_context_valid || return 1
+	[ "${DESTRUCTIVE_TOUCHED:-1}" = 0 ] && [ "${UPDATE_ACTIVATION_STARTED:-1}" = 0 ] &&
+	[ "${TEARDOWN_DONE:-1}" = 0 ] || return 1
+	[ ! -e "$ARCHIVE" ] && [ ! -L "$ARCHIVE" ] &&
+	[ ! -e "$ARCHIVE.part" ] && [ ! -L "$ARCHIVE.part" ] || return 1
+	case "${UPDATE_SOURCE:-}" in
+		local) acquire_local_update_archive "$UPDATE_LOCAL_ARCHIVE" "$ARCHIVE" || return 1 ;;
+		remote) download_update_archive "$GITHUB_URL" "$ARCHIVE" || return 1 ;;
+		*) return 1 ;;
+	esac
+	[ ! -L "$ARCHIVE" ] && [ -f "$ARCHIVE" ] && [ -s "$ARCHIVE" ] || return 1
+	UPDATE_M3_ACQUIRE_SHA256=$(update_m3_sha256 "$ARCHIVE") || return 1
+	UPDATE_M3_ACQUIRE_RUN=$UPDATE_RUN_ID
+	UPDATE_M3_ACQUIRE_ARCHIVE=$ARCHIVE
+	UPDATE_M3_ACQUIRE_READY=1
+}
+
+# Compare the filtered live tree and the Recovery-checked durable archive
+# with the RAM original. The reserved Recovery payload is retained separately
+# in this private workspace, not treated as part of the installed tree.
+update_m3_original_code_valid() {
+	local file original private
+	for private in "$_update_private_dir/parent" "$_update_private_dir/parent/settings" \
+		"$_update_private_dir/ssh-probe" "$_update_private_dir/ssh-probe/settings" \
+		"$TMP_BASE/m3-parent-libs"; do
+		update_m3_boot_private_dir "$private" || return 1
+	done
+	for file in var_settings.sh lib_identity.sh lib_owner_lock.sh lib_action_lock.sh log_settings.sh \
+		lib_json.sh lib_ssh_trust.sh lib_ssh.sh lib_backup_state.sh lib_radio.sh lib_mervqt.sh \
+		lib_update_state.sh lib_maintenance_recovery.sh; do
+		original=$UPDATE_ORIGINAL_DIR/settings/$file
+		private=$_update_private_dir/parent/settings/$file
+		[ ! -L "$original" ] && [ -f "$original" ] && [ ! -L "$private" ] && [ -f "$private" ] &&
+		cmp -s "$original" "$private" || return 1
+	done
+	for file in lib_node_jobs.sh mac_shield_snapshot.sh; do
+		original=$UPDATE_ORIGINAL_DIR/settings/$file
+		private=$TMP_BASE/m3-parent-libs/$file
+		[ ! -L "$original" ] && [ -f "$original" ] && [ ! -L "$private" ] && [ -f "$private" ] &&
+		cmp -s "$original" "$private" || return 1
+	done
+	for file in var_settings.sh lib_json.sh lib_identity.sh lib_ssh_trust.sh; do
+		original=$UPDATE_ORIGINAL_DIR/settings/$file
+		private=$_update_private_dir/ssh-probe/settings/$file
+		[ ! -L "$private" ] && [ -f "$private" ] && cmp -s "$original" "$private" || return 1
+	done
+	original=$UPDATE_ORIGINAL_DIR/functions/ssh_hostkey_probe.sh
+	private=$_update_private_dir/ssh-probe/probe.sh
+	[ ! -L "$original" ] && [ -f "$original" ] && [ ! -L "$private" ] && [ -f "$private" ] &&
+	cmp -s "$original" "$private" &&
+	[ "${MERV_SSH_HOSTKEY_PROBE_CMD:-}" = "$_update_private_dir/ssh-probe/launcher.sh" ] &&
+	[ ! -L "$MERV_SSH_HOSTKEY_PROBE_CMD" ] && [ -f "$MERV_SSH_HOSTKEY_PROBE_CMD" ]
+}
+
+update_m3_original_generation_valid() {
+	local livecheck backupcheck extracted state size original_size backup_hash meta_hash stats total available reserve listing members extra
+	update_m3_context_valid && update_tree_valid "$UPDATE_ORIGINAL_DIR" || return 1
+	[ "${UPDATE_BACKUP_ARCHIVE_OK:-0}" = 1 ] && [ "${BACKUP_READY:-0}" = 1 ] || return 1
+	[ "$UPDATE_BACKUP_FINAL" = "$MERVLAN_BACKUP_DIR/$UPDATE_BACKUP_ID" ] &&
+	[ ! -L "$UPDATE_BACKUP_FINAL" ] && [ -s "$UPDATE_BACKUP_FINAL" ] && [ -f "$UPDATE_BACKUP_FINAL" ] &&
+	[ ! -L "$UPDATE_BACKUP_FINAL.meta" ] && [ -f "$UPDATE_BACKUP_FINAL.meta" ] || return 1
+	backup_hash=$(update_m3_sha256 "$UPDATE_BACKUP_FINAL") &&
+	meta_hash=$(update_m3_sha256 "$UPDATE_BACKUP_FINAL.meta") &&
+	update_m3_recovery_target_valid "$MERVLAN_BACKUP_DIR/recover.sh" || return 1
+	for state in 'settings/lib_maintenance_recovery.sh:recovery_state.sh:-rw-------' \
+		'settings/lib_update_state.sh:update_state.sh:-rw-------'; do
+		local source installed mode
+		source=${state%%:*}; installed=${state#*:}; mode=${installed#*:}; installed=${installed%%:*}
+		[ ! -L "$UPDATE_ORIGINAL_DIR/$source" ] && [ -f "$UPDATE_ORIGINAL_DIR/$source" ] &&
+		[ ! -L "$MERVLAN_BACKUP_DIR/$installed" ] && [ -f "$MERVLAN_BACKUP_DIR/$installed" ] &&
+		[ "$(LC_ALL=C ls -ld "$MERVLAN_BACKUP_DIR/$installed" | cut -c1-10)" = "$mode" ] &&
+		cmp -s "$UPDATE_ORIGINAL_DIR/$source" "$MERVLAN_BACKUP_DIR/$installed" || return 1
+	done
+	MERVLAN_RECOVERY_BACKUP_ROOT="$MERVLAN_BACKUP_DIR" MERVLAN_RECOVERY_ACTIVE_ROOT="$MERV_BASE" \
+	MERVLAN_RECOVERY_TMP_ROOT="$TMP_BASE" MERVLAN_RECOVERY_STATE_ROOT="$MERV_STATE_ROOT" \
+		"$MERVLAN_BACKUP_DIR/recover.sh" check "$UPDATE_BACKUP_ID" >/dev/null 2>&1 || return 1
+	size=$(update_path_size_kb "$MERV_BASE") || return 1
+	case "$size" in ''|0|*[!0-9]*) return 1 ;; esac
+	[ "${#size}" -le 7 ] || return 1
+	original_size=$(update_path_size_kb "$UPDATE_ORIGINAL_DIR") || return 1
+	case "$original_size" in ''|0|*[!0-9]*) return 1 ;; esac
+	[ "${#original_size}" -le 7 ] || return 1
+	# Recovery has validated the archive. Measure the additional reserved-state
+	# payload from its tar listing, including a block per entry, and retain the
+	# listing as private evidence. The normal reserve also covers list scratch.
+	listing=$TMP_BASE/m3-backup-size-list
+	members=$TMP_BASE/m3-backup-member-list
+	(umask 077; set -C; : >"$listing" && : >"$members") 2>/dev/null || return 1
+	tar -tzf "$UPDATE_BACKUP_FINAL" >"$members" 2>/dev/null || return 1
+	tar -tvzf "$UPDATE_BACKUP_FINAL" >"$listing" 2>/dev/null || return 1
+	extra=$(awk -v root="${UPDATE_ORIGINAL_DIR##*/}/.backup_state/" '
+		BEGIN { stem = substr(root, 1, length(root) - 1) }
+		function allowed(p) {
+			return p == root || p == root "format" || p == root "ssh_trust/" || p == root "ssh_trust/known_hosts.v1" ||
+			    p == root "mac/" || p == root "mac/format" || p == root "mac/active.db"
+		}
+		FILENAME == ARGV[1] {
+			if (index($0, stem)) {
+				if (!allowed($0) || member[$0]++) bad = 1
+			}
+			next
+		}
+		index($0, stem) {
+			p = $NF
+			if (NF != 6 || !allowed(p) || !(p in member) || seen[p]++ ||
+			    length($1) != 10 || $1 !~ /^[-d][rwxStTs-]+$/ ||
+			    $2 !~ /^[^[:space:]\/]+\/[^[:space:]\/]+$/ ||
+			    $4 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ ||
+			    $5 !~ /^[0-9][0-9]:[0-9][0-9](:[0-9][0-9])?$/ ||
+			    $3 !~ /^[0-9]+$/ || length($3) > 9) { bad = 1; next }
+			if ((p == root || p == root "ssh_trust/" || p == root "mac/") ?
+			    (substr($1, 1, 1) != "d" || $3 != 0) :
+			    (substr($1, 1, 1) != "-" || ($3 == 0 && p != root "mac/active.db"))) { bad = 1; next }
+			sum += $3 + 4096
+		}
+		END {
+			if (!(root in member) || !(root "format" in member) ||
+			    !(root "mac/" in member) || !(root "mac/format" in member) ||
+			    ((root "ssh_trust/" in member) != (root "ssh_trust/known_hosts.v1" in member))) bad = 1
+			for (p in member) if (!(p in seen)) bad = 1
+			if (bad || sum <= 0 || sum > 999999999) exit 1
+			print int((sum + 1023) / 1024)
+		}
+	' "$members" "$listing") || return 1
+	case "$extra" in ''|*[!0-9]*) return 1 ;; esac
+	# The ordinary space helper calls fail_update, which can clear the active
+	# journal. After backup creation a failed check must retain that evidence.
+	stats=$(update_fs_stats_kb "$TMP_DIR") || return 1
+	total=${stats%%|*}; available=${stats#*|}
+	case "$total:$available" in *[!0-9:]*|:*|*:|0[0-9]*:*|*:0[0-9]*) return 1 ;; esac
+	[ "${#total}" -le 9 ] && [ "${#available}" -le 9 ] || return 1
+	reserve=$((total / 20))
+	[ "$reserve" -ge 2048 ] || reserve=2048
+	# Small state and scratch fit in the existing reserve. For a state payload
+	# larger than that reserve, budget both the payload and the full reserve.
+	[ "$extra" -le "$reserve" ] || reserve=$((reserve + extra))
+	[ "$available" -ge "$((size + original_size + reserve))" ] || return 1
+	livecheck=$TMP_BASE/m3-live-original-check
+	backupcheck=$TMP_BASE/m3-backup-original-check
+	[ ! -e "$livecheck" ] && [ ! -L "$livecheck" ] &&
+	[ ! -e "$backupcheck" ] && [ ! -L "$backupcheck" ] || return 1
+	cp -pR "$MERV_BASE" "$livecheck" && (update_filter_source_tree "$livecheck") || return 1
+	update_m3_trees_equal "$livecheck" "$UPDATE_ORIGINAL_DIR" || return 1
+	(umask 077; mkdir "$backupcheck") || return 1
+	tar -xzpf "$UPDATE_BACKUP_FINAL" -C "$backupcheck" 2>/dev/null || return 1
+	extracted=$backupcheck/${UPDATE_ORIGINAL_DIR##*/}
+	state=$extracted/.backup_state
+	[ ! -L "$state" ] && [ -d "$state" ] || return 1
+	mv "$state" "$backupcheck/recovery-state-evidence" || return 1
+	update_m3_trees_equal "$extracted" "$UPDATE_ORIGINAL_DIR" &&
+	[ "$(update_m3_sha256 "$UPDATE_BACKUP_FINAL")" = "$backup_hash" ] &&
+	[ "$(update_m3_sha256 "$UPDATE_BACKUP_FINAL.meta")" = "$meta_hash" ] || return 1
+	state=$backupcheck/recovery-state-evidence/mac/format
+	cmp -s "$TMP_BASE/m3-mac-before" "$state" &&
+	UPDATE_M3_ORIGINAL_MAC_RECORD_SHA256=$(update_m3_sha256 "$state") &&
+	update_m3_original_mac_matches || return 1
+	UPDATE_M3_ORIGINAL_BACKUP_SHA256=$backup_hash
+	UPDATE_M3_ORIGINAL_META_SHA256=$meta_hash
+	readonly UPDATE_M3_ORIGINAL_BACKUP_SHA256 UPDATE_M3_ORIGINAL_META_SHA256 UPDATE_M3_ORIGINAL_MAC_RECORD_SHA256
+	update_m3_persist_prepared_candidate
+}
+
+# Keep this admission contract in sync with the original Recovery runner.
+update_m3_hold_clear() {
+	local root=${MERV_DHCP_HOLD_STATE_ROOT:-} marker=${MERV_DHCP_HOLD_LEGACY_MARKER:-${LOCKDIR}/merv_dhcp_hold.active}
+	local dir parent entry field status dump
+	merv_dhcp_hold_state_root_valid &&
+	merv_dhcp_hold_valid_id "$MERV_DHCP_HOLD_CHAIN" || return 1
+	# Check the nearest existing parent even when volatile directories are
+	# missing after reboot. A symlink, obstruction or unreadable path is unknown.
+	for dir in "${marker%/*}" "$root" "$root/owners" "$root/failsafe" "$root/handoffs" "$root/intents"; do
+	  merv_owner_lock_path_chain_safe "$dir" || return 1
+	  parent=$dir
+	  until [ -d "$parent" ]; do
+	    [ ! -L "$parent" ] && [ ! -e "$parent" ] || return 1
+	    parent=${parent%/*}
+	    [ -n "$parent" ] || return 1
+	  done
+	  [ -r "$parent" ] && [ -x "$parent" ] && ls -a "$parent" >/dev/null 2>&1 || return 1
+	done
+	case "${marker##*/}" in ''|.|..) return 1 ;; esac
+	for entry in "$marker" "$root/state.lock" "$root/recovery.pending" "$root"/.recovery.pending.tmp.* \
+	    "$root"/owners/* "$root"/owners/.[!.]* "$root"/owners/..?* \
+	    "$root"/failsafe/* "$root"/failsafe/.[!.]* "$root"/failsafe/..?* \
+	    "$root"/intents/* "$root"/intents/.[!.]* "$root"/intents/..?*; do
+	  [ ! -L "$entry" ] && [ ! -e "$entry" ] || return 1
+	done
+	for entry in "$root"/handoffs/* "$root"/handoffs/.[!.]* "$root"/handoffs/..?*; do
+	  if [ ! -L "$entry" ] && [ ! -e "$entry" ]; then continue; fi
+	  [ ! -L "$entry" ] && [ -d "$entry" ] && [ -r "$entry" ] && [ -x "$entry" ] || return 1
+	  for field in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
+	    if [ ! -L "$field" ] && [ ! -e "$field" ]; then continue; fi
+	    [ ! -L "$field" ] && [ -f "$field" ] && [ -r "$field" ] || return 1
+	  done
+	  _merv_dhcp_handoff_load_locked "${entry##*/}" &&
+	  [ "$_MERV_DHCP_HANDOFF_STATE" = completed ] &&
+	  _merv_dhcp_handoff_ack_valid_locked "${entry##*/}" || return 1
+	done
+	status=$(merv_dhcp_hold_status) && merv_dhcp_hold_rules_absent || return 1
+	printf '%s\n' "$status" | awk '
+	  $0=="desired=clear" { desired++; next }
+	  $0=="pending_recovery=no" { pending++; next }
+	  $0=="observed=chain=no drop_exact=0 chain_rules=0 forward_exact=0 forward_target=0 input_exact=0 input_target=0" { observed++; next }
+	  /^handoff .* state=completed failure_reason=none$/ { next }
+	  { bad=1 }
+	  END { exit !(desired==1 && pending==1 && observed==1 && !bad) }
+	' || return 1
+	# A failed lookup of the named chain alone cannot prove its absence.
+	dump=$(_merv_dhcp_ebtables -t filter -L --Lx 2>/dev/null) && [ -n "$dump" ] ||
+	  dump=$(_merv_dhcp_ebtables -t filter -L 2>/dev/null) || return 1
+	printf '%s\n' "$dump" | awk -v hold="$MERV_DHCP_HOLD_CHAIN" '
+	  /^Bridge chain: FORWARD,/ || /^ebtables -t filter -P FORWARD / { forward++ }
+	  /^Bridge chain: INPUT,/ || /^ebtables -t filter -P INPUT / { input++ }
+	  { for (i=1; i<=NF; i++) { word=$i; sub(/,$/, "", word); if (word==hold) bad=1 } }
+	  END { exit !(forward==1 && input==1 && !bad) }
+	'
+}
+
+# Establishes evidence only: it does not delegate ownership or authorize a
+# child. Parent initialization must already have happened in the controller.
+update_m3_prepare_prepublication() {
+	local target_dev_tools
+	[ "${UPDATE_M3_PREPUBLICATION_ATTEMPTED:-0}" = 0 ] || { UPDATE_M3_PREPUBLICATION_READY=0; return 1; }
+	UPDATE_M3_PREPUBLICATION_ATTEMPTED=1
+	UPDATE_M3_PREPUBLICATION_READY=0
+	UPDATE_PRESERVE_TMP=1
+	update_m3_boot_controller_valid && update_m3_context_valid && update_m3_parent_late_valid || return 1
+	UPDATE_M3_PREPARATION_RUN=$UPDATE_RUN_ID
+	UPDATE_M3_PREPARATION_ENTERED=1
+	readonly UPDATE_M3_PREPARATION_RUN UPDATE_M3_PREPARATION_ENTERED
+	[ "${UPDATE_M3_ACQUIRE_READY:-0}" = 1 ] && [ "${UPDATE_M3_ACQUIRE_RUN:-}" = "$UPDATE_RUN_ID" ] &&
+	[ "${UPDATE_M3_ACQUIRE_ARCHIVE:-}" = "$ARCHIVE" ] &&
+	[ "$(update_m3_sha256 "$ARCHIVE")" = "${UPDATE_M3_ACQUIRE_SHA256:-}" ] || return 1
+	[ "${DESTRUCTIVE_TOUCHED:-1}" = 0 ] && [ "${UPDATE_ACTIVATION_STARTED:-1}" = 0 ] &&
+	[ "${TEARDOWN_DONE:-1}" = 0 ] && [ "${MAC_DB_BACKUP_PRESENT:-0}" = 0 ] &&
+	[ "${UPDATE_NODES_TOUCHED:-0}" = 0 ] && [ "${BACKUP_READY:-0}" = 0 ] &&
+	[ "${UPDATE_M3_SOURCE_READY:-0}" = 0 ] && [ "${UPDATE_M3_STAGE_READY:-0}" = 0 ] &&
+	[ "${UPDATE_M3_ORIGINAL_READY:-0}" = 0 ] && [ "${UPDATE_M3_PARENT_LATE_READY:-0}" = 0 ] &&
+	[ "${UPDATE_M3_PROBE_READY:-0}" = 0 ] && [ "${UPDATE_M3_BOOT_READY:-0}" = 0 ] || return 1
+	update_m3_freeze_source && [ "$UPDATE_M3_ARCHIVE_SHA256" = "$UPDATE_M3_ACQUIRE_SHA256" ] &&
+	update_m3_bind_stage && update_m3_parent_late_prepare && update_m3_probe_prepare || return 1
+	# The ordinary creator cleans this staging path; do not adopt or remove
+	# unexplained workspace evidence in the integrated preparation path.
+	[ ! -e "$TMP_BASE/preupdate-archive-source" ] &&
+	[ ! -L "$TMP_BASE/preupdate-archive-source" ] || return 1
+	# Filtering the original also changes this normal target-payload indicator.
+	target_dev_tools=$UPDATE_PAYLOAD_DEV_TOOLS
+	update_m3_hold_clear || return 1
+	if ! update_m3_prepare_original; then
+		UPDATE_PAYLOAD_DEV_TOOLS=$target_dev_tools
+		return 1
+	fi
+	UPDATE_PAYLOAD_DEV_TOOLS=$target_dev_tools
+	update_m3_boot_prepare && update_m3_original_code_valid && update_m3_original_generation_valid || return 1
+	update_m3_context_valid && update_m3_parent_late_valid &&
+	[ "${UPDATE_M3_SOURCE_READY:-0}" = 1 ] && [ "${UPDATE_M3_STAGE_READY:-0}" = 1 ] &&
+	[ "${UPDATE_M3_ORIGINAL_READY:-0}" = 1 ] && [ "${UPDATE_M3_PARENT_LATE_READY:-0}" = 1 ] &&
+	[ "${UPDATE_M3_PROBE_READY:-0}" = 1 ] && [ "${UPDATE_M3_BOOT_READY:-0}" = 1 ] &&
+	[ "$UPDATE_M3_BOOT_RUN" = "$UPDATE_RUN_ID" ] && [ "$UPDATE_M3_BOOT_LIVE" = "$MERV_BASE" ] &&
+	[ "${DESTRUCTIVE_TOUCHED:-1}" = 0 ] && [ "${UPDATE_ACTIVATION_STARTED:-1}" = 0 ] &&
+	[ "${TEARDOWN_DONE:-1}" = 0 ] && [ "${MAC_DB_BACKUP_PRESENT:-0}" = 0 ] &&
+	[ "${UPDATE_NODES_TOUCHED:-0}" = 0 ] && merv_update_journal_active &&
+	[ "$(merv_update_journal_get run_id '')" = "$UPDATE_RUN_ID" ] &&
+	[ "$(merv_update_journal_get phase '')" = backup ] &&
+	[ "$(merv_update_journal_get backup_ready '')" = 1 ] &&
+	[ "$(merv_update_journal_get quiesced '')" = 1 ] &&
+	[ "$(merv_update_journal_get activation_started '')" = 0 ] &&
+	[ "$(merv_update_journal_get archive_path '')" = "$ARCHIVE" ] &&
+	[ "$(merv_update_journal_get original_path '')" = "$UPDATE_ORIGINAL_DIR" ] &&
+	[ "$(merv_update_journal_get detail '')" = "$UPDATE_BACKUP_FINAL" ] || return 1
+	update_m3_archive_unchanged || return 1
+	if ! update_m3_trees_equal "$TMP_BASE/m3-source-check/$UPDATE_M3_ARCHIVE_ROOT" "$STAGE_DIR"; then
+		UPDATE_M3_STAGE_READY=0
+		return 1
+	fi
+	UPDATE_M3_PREPUBLICATION_RUN=$UPDATE_RUN_ID
+	UPDATE_M3_PREPUBLICATION_READY=1
+}
+
+# The selected archive must contain this exact reviewed M2 engine and its
+# embedded 58-file contract. This is preparation evidence, not delegation.
+update_m3_repair_input_context() {
+	update_m3_boot_controller_valid && update_m3_context_valid && update_m3_parent_late_valid &&
+	[ "${UPDATE_M3_PREPARATION_ENTERED:-0}" = 1 ] &&
+	[ "${UPDATE_M3_PREPARATION_RUN:-}" = "$UPDATE_RUN_ID" ] &&
+	[ "${UPDATE_M3_PREPUBLICATION_READY:-0}" = 1 ] &&
+	[ "${UPDATE_M3_PREPUBLICATION_RUN:-}" = "$UPDATE_RUN_ID" ] &&
+	[ "${UPDATE_M3_ACQUIRE_READY:-0}" = 1 ] && [ "${UPDATE_M3_ACQUIRE_RUN:-}" = "$UPDATE_RUN_ID" ] &&
+	[ "${UPDATE_M3_ACQUIRE_ARCHIVE:-}" = "$ARCHIVE" ] &&
+	[ "${UPDATE_M3_ACQUIRE_SHA256:-}" = "${UPDATE_M3_ARCHIVE_SHA256:-}" ] &&
+	[ "${UPDATE_M3_SOURCE_READY:-0}" = 1 ] && [ "${UPDATE_M3_STAGE_READY:-0}" = 1 ] &&
+	[ "${UPDATE_M3_ORIGINAL_READY:-0}" = 1 ] && [ "${BACKUP_READY:-0}" = 1 ] &&
+	[ "${UPDATE_M3_PARENT_LATE_READY:-0}" = 1 ] && [ "${UPDATE_M3_PROBE_READY:-0}" = 1 ] &&
+	[ "${UPDATE_M3_BOOT_READY:-0}" = 1 ] && [ "${UPDATE_M3_BOOT_RUN:-}" = "$UPDATE_RUN_ID" ] &&
+	[ "${UPDATE_M3_BOOT_LIVE:-}" = "$MERV_BASE" ] &&
+	[ "${DESTRUCTIVE_TOUCHED:-1}" = 0 ] && [ "${UPDATE_ACTIVATION_STARTED:-1}" = 0 ] &&
+	[ "${TEARDOWN_DONE:-1}" = 0 ] && [ "$STAGE_DIR" = "$TMP_BASE/stage" ] &&
+	[ "${UPDATE_BACKUP_FINAL:-}" = "$MERVLAN_BACKUP_DIR/${UPDATE_BACKUP_ID:-}" ] &&
+	[ ! -L "$UPDATE_BACKUP_FINAL" ] && [ -s "$UPDATE_BACKUP_FINAL" ] && [ -f "$UPDATE_BACKUP_FINAL" ] &&
+	[ ! -L "$UPDATE_BACKUP_FINAL.meta" ] && [ -s "$UPDATE_BACKUP_FINAL.meta" ] && [ -f "$UPDATE_BACKUP_FINAL.meta" ] || return 1
+	if [ -n "${1:-}" ]; then
+		case "$1" in prepared|publication-possible) ;; *) return 1 ;; esac
+		update_m3_publication_classify
+		[ "$UPDATE_M3_PUBLICATION_STATE" = "$1" ] || return 1
+	else
+		merv_update_journal_active && [ "$(merv_update_journal_get run_id '')" = "$UPDATE_RUN_ID" ] &&
+		[ "$(merv_update_journal_get phase '')" = backup ] &&
+		[ "$(merv_update_journal_get backup_ready '')" = 1 ] &&
+		[ "$(merv_update_journal_get quiesced '')" = 1 ] &&
+		[ "$(merv_update_journal_get activation_started '')" = 0 ] &&
+		[ "$(merv_update_journal_get archive_path '')" = "$ARCHIVE" ] &&
+		[ "$(merv_update_journal_get original_path '')" = "$UPDATE_ORIGINAL_DIR" ] &&
+		[ "$(merv_update_journal_get detail '')" = "$UPDATE_BACKUP_FINAL" ] || return 1
+	fi
+	case "${UPDATE_M3_ARCHIVE_ROOT:-}" in mervlan-[A-Za-z0-9._-]*) ;; *) return 1 ;; esac
+	case "$UPDATE_M3_ARCHIVE_ROOT" in *[!A-Za-z0-9._-]*|*..*) return 1 ;; esac
+}
+
+update_m3_repair_input_cohort_valid() {
+	local manifest mode rel extra count total bytes
+	manifest=$STAGE_DIR/functions/update_mervlan_repair.manifest
+	[ ! -L "$manifest" ] && [ -s "$manifest" ] && [ -f "$manifest" ] &&
+	[ "$(update_m3_sha256 "$manifest")" = 3475336656abe00c73d86526f7a385ff7b7328abd9c2a4d3b58f008e40d30c15 ] &&
+	[ "${UPDATE_M3_MANIFEST_SHA256:-}" = 3475336656abe00c73d86526f7a385ff7b7328abd9c2a4d3b58f008e40d30c15 ] &&
+	[ "${UPDATE_M3_ENGINE_SHA256:-}" = 9a9f90113223430ad28d32652c8d54027169621020889ab1918b578c4cb683fb ] &&
+	[ "$(update_m3_sha256 "$STAGE_DIR/functions/update_mervlan_repair.sh")" = "$UPDATE_M3_ENGINE_SHA256" ] || return 1
+	# The pinned manifest fixes the exact entries and their ordering; count,
+	# paths, regular files and syntax are nevertheless checked independently.
+	exec 7<"$manifest" || return 1
+	IFS= read -r mode <&7 && [ "$mode" = format=2 ] &&
+	IFS= read -r mode <&7 && [ "$mode" = cohort=control-plane ] || { exec 7<&-; return 1; }
+	count=0 total=0
+	while IFS=' ' read -r mode rel extra <&7; do
+		case "$mode:$rel:$extra" in 0644:*:|0755:*:) ;; *) exec 7<&-; return 1 ;; esac
+		case "$rel" in ''|/*|*..*|*//*|*[!A-Za-z0-9._/-]*) exec 7<&-; return 1 ;; esac
+		[ ! -L "$STAGE_DIR/$rel" ] && [ -f "$STAGE_DIR/$rel" ] && [ -s "$STAGE_DIR/$rel" ] || { exec 7<&-; return 1; }
+		bytes=$(wc -c <"$STAGE_DIR/$rel" 2>/dev/null | tr -d '[:space:]') || { exec 7<&-; return 1; }
+		case "$bytes" in ''|*[!0-9]*) exec 7<&-; return 1 ;; esac
+		[ "${#bytes}" -le 7 ] && [ "$bytes" -le 8388608 ] || { exec 7<&-; return 1; }
+		total=$((total + bytes)); count=$((count + 1))
+		[ "$total" -le 8388608 ] && [ "$count" -le 58 ] || { exec 7<&-; return 1; }
+		case "$rel" in *.sh) sh -n "$STAGE_DIR/$rel" >/dev/null 2>&1 || { exec 7<&-; return 1; } ;; esac
+	done
+	exec 7<&-
+	[ "$count" -eq 58 ]
+}
+
+update_m3_repair_input_check() {
+	local dir
+	dir=${_update_private_dir:-}/repair-input
+	if update_m3_repair_input_context "$@" &&
+	   [ "${UPDATE_M3_REPAIR_INPUT_RUN:-}" = "$UPDATE_RUN_ID" ] &&
+	   [ "${UPDATE_M3_REPAIR_INPUT_ARCHIVE_SHA256:-}" = "$UPDATE_M3_ARCHIVE_SHA256" ] &&
+	   update_m3_boot_private_dir "$dir" && update_m3_boot_private_dir "$dir/source" &&
+	   [ ! -L "$dir/repair.sh" ] && [ -f "$dir/repair.sh" ] &&
+	   [ "$(LC_ALL=C ls -ld "$dir/repair.sh" | cut -c1-10)" = -rwx------ ] &&
+	   [ ! -L "$dir/repair.manifest" ] && [ -f "$dir/repair.manifest" ] &&
+	   [ "$(LC_ALL=C ls -ld "$dir/repair.manifest" | cut -c1-10)" = -rw------- ] &&
+	   [ "$(update_m3_sha256 "$dir/repair.sh")" = 9a9f90113223430ad28d32652c8d54027169621020889ab1918b578c4cb683fb ] &&
+	   [ "$(update_m3_sha256 "$dir/repair.manifest")" = 3475336656abe00c73d86526f7a385ff7b7328abd9c2a4d3b58f008e40d30c15 ] &&
+	   cmp -s "$dir/repair.sh" "$STAGE_DIR/functions/update_mervlan_repair.sh" &&
+	   cmp -s "$dir/repair.manifest" "$STAGE_DIR/functions/update_mervlan_repair.manifest" &&
+	   [ ! -L "$dir/source/$UPDATE_M3_ARCHIVE_ROOT" ] &&
+	   [ -d "$dir/source/$UPDATE_M3_ARCHIVE_ROOT" ]; then return 0; fi
+	return 1
+}
+
+update_m3_repair_input_valid() {
+	if [ "${UPDATE_M3_REPAIR_INPUT_READY:-0}" = 1 ] && update_m3_repair_input_check "$@"; then return 0; fi
+	UPDATE_M3_REPAIR_INPUT_READY=0
+	return 1
+}
+
+# The freeze records the bounded tar-stream size and validated member count
+# against its digest. A one-byte private probe measures allocation on the
+# controller filesystem; each member gets that overhead in addition to the
+# entire expanded tar stream. The staged tree is an independent lower bound.
+update_m3_repair_input_capacity() {
+	local expanded logical count components probe block stage engine manifest required stats total available reserve
+	[ "${UPDATE_M3_ARCHIVE_MEASURED_SHA256:-}" = "$UPDATE_M3_ARCHIVE_SHA256" ] || return 1
+	expanded=${UPDATE_M3_ARCHIVE_EXPANDED_BYTES:-} logical=${UPDATE_M3_ARCHIVE_LOGICAL_BYTES:-} count=${UPDATE_M3_ARCHIVE_MEMBER_COUNT:-} components=${UPDATE_M3_ARCHIVE_COMPONENT_COUNT:-}
+	case "$expanded:$count" in *[!0-9:]*|:*|*:|0[0-9]*:*|*:0[0-9]*) return 1 ;; esac
+	[ "${#expanded}" -le 8 ] && [ "$expanded" -gt 0 ] && [ "$expanded" -le 16777216 ] &&
+	[ "${#count}" -le 4 ] && [ "$count" -gt 0 ] && [ "$count" -le 4096 ] || return 1
+	case "$logical" in ''|0|0[0-9]*|*[!0-9]*) return 1 ;; esac
+	[ "${#logical}" -le 8 ] && [ "$logical" -le 16777216 ] || return 1
+	case "$components" in ''|0|0[0-9]*|*[!0-9]*) return 1 ;; esac
+	[ "${#components}" -le 9 ] && [ "$components" -ge "$count" ] || return 1
+	[ ! -e "$_update_private_dir/repair-input" ] && [ ! -L "$_update_private_dir/repair-input" ] || return 1
+	probe=$_update_private_dir/.repair-capacity-probe
+	(umask 077; mkdir "$probe") 2>/dev/null || return 1
+	if ! (umask 077; printf x >"$probe/block") || [ -L "$probe/block" ] || [ ! -f "$probe/block" ]; then return 1; fi
+	block=$(update_path_size_kb "$probe") || return 1
+	rm -f "$probe/block" && rmdir "$probe" || return 1
+	case "$block" in ''|0|0[0-9]*|*[!0-9]*) return 1 ;; esac
+	[ "${#block}" -le 5 ] && [ "$block" -le 65536 ] || return 1
+	[ "$components" -le "$((1000000000 / block))" ] || return 1
+	stage=$(update_path_size_kb "$STAGE_DIR") || return 1
+	case "$stage" in ''|0|0[0-9]*|*[!0-9]*) return 1 ;; esac
+	[ "${#stage}" -le 7 ] || return 1
+	engine=$(wc -c <"$STAGE_DIR/functions/update_mervlan_repair.sh" | tr -d '[:space:]') || return 1
+	manifest=$(wc -c <"$STAGE_DIR/functions/update_mervlan_repair.manifest" | tr -d '[:space:]') || return 1
+	case "$engine:$manifest" in *[!0-9:]*|:*|*:|0[0-9]*:*|*:0[0-9]*) return 1 ;; esac
+	[ "${#engine}" -le 7 ] && [ "${#manifest}" -le 7 ] && [ "$engine" -gt 0 ] && [ "$manifest" -gt 0 ] || return 1
+	[ "$expanded" -ge "$logical" ] || expanded=$logical
+	required=$(((expanded + 1023) / 1024 + components * block))
+	[ "$required" -ge "$stage" ] || required=$stage
+	required=$((required + (engine + 1023) / 1024 + (manifest + 1023) / 1024 + 4 * block))
+	stats=$(update_fs_stats_kb "$_update_private_dir") || return 1
+	total=${stats%%|*} available=${stats#*|}
+	case "$total:$available" in *[!0-9:]*|:*|*:|0[0-9]*:*|*:0[0-9]*) return 1 ;; esac
+	[ "${#total}" -le 9 ] && [ "${#available}" -le 9 ] && [ "$total" -gt 0 ] && [ "$available" -le "$total" ] || return 1
+	reserve=$((total / 20)); [ "$reserve" -ge 2048 ] || reserve=2048
+	UPDATE_M3_REPAIR_CAPACITY_REQUIRED_KB=$required
+	UPDATE_M3_REPAIR_CAPACITY_RESERVE_KB=$reserve
+	[ "$available" -ge "$((required + reserve))" ] &&
+	update_m3_boot_controller_valid && update_m3_context_valid
+}
+
+update_m3_repair_input_prepare() {
+	local dir source
+	[ "${UPDATE_M3_REPAIR_INPUT_ATTEMPTED:-0}" = 0 ] || { UPDATE_M3_REPAIR_INPUT_READY=0; return 1; }
+	UPDATE_M3_REPAIR_INPUT_ATTEMPTED=1
+	UPDATE_M3_REPAIR_INPUT_READY=0
+	UPDATE_PRESERVE_TMP=1
+	update_m3_repair_input_context && update_m3_archive_unchanged && update_m3_repair_input_cohort_valid || return 1
+	update_m3_repair_input_capacity || return 1
+	dir=$_update_private_dir/repair-input
+	(umask 077; mkdir "$dir" && mkdir "$dir/source") 2>/dev/null || return 1
+	update_m3_boot_private_dir "$dir" && update_m3_boot_private_dir "$dir/source" || return 1
+	source=$dir/source/$UPDATE_M3_ARCHIVE_ROOT
+	cp -pR "$TMP_BASE/m3-source-check/$UPDATE_M3_ARCHIVE_ROOT" "$source" &&
+	update_m3_trees_equal "$source" "$STAGE_DIR" || return 1
+	cp "$STAGE_DIR/functions/update_mervlan_repair.sh" "$dir/repair.sh" &&
+	cp "$STAGE_DIR/functions/update_mervlan_repair.manifest" "$dir/repair.manifest" &&
+	chmod 700 "$dir/repair.sh" && chmod 600 "$dir/repair.manifest" || return 1
+	UPDATE_M3_REPAIR_INPUT_RUN=$UPDATE_RUN_ID
+	UPDATE_M3_REPAIR_INPUT_ARCHIVE_SHA256=$UPDATE_M3_ARCHIVE_SHA256
+	update_m3_repair_input_check || return 1
+	UPDATE_M3_REPAIR_INPUT_READY=1
+	readonly UPDATE_M3_REPAIR_INPUT_RUN UPDATE_M3_REPAIR_INPUT_ARCHIVE_SHA256
+}
+# END M3 PREPUBLICATION COORDINATION
+
+# BEGIN M3 REPAIR CHILD DELEGATION
+UPDATE_M3_VERIFY_BINDING=
+UPDATE_M3_VERIFY_JOURNAL=
+UPDATE_M3_VERIFY_MODE=
+
+update_m3_repair_barriers_valid() {
+	local path
+	[ "${UPDATE_RC3_MANAGER_BARRIER_OWNED:-0}" = 1 ] &&
+	[ "$UPDATE_RC3_MANAGER_BARRIER_PATH" = "$LOCKDIR/mervlan_manager.lock" ] &&
+	[ "$UPDATE_RC3_ACTION_BARRIER_PATH" = "$LOCKDIR/mervlan_action.lock" ] || return 1
+	case "$UPDATE_RC3_ACTION_BARRIER_MODE" in
+		self) UPDATE_M3_REPAIR_ACTION_PID=$$ ;;
+		parent) UPDATE_M3_REPAIR_ACTION_PID=${MERV_ACTION_LOCK_PARENT_PID:-} ;;
+		*) return 1 ;;
+	esac
+	for path in "$UPDATE_RC3_ACTION_BARRIER_PATH" "$UPDATE_RC3_MANAGER_BARRIER_PATH"; do
+		merv_owner_lock_path_chain_safe "$path" && [ -d "$path" ] &&
+		[ ! -L "$path/owner" ] && [ -f "$path/owner" ] || return 1
+	done
+	merv_owner_v2_matches "$UPDATE_RC3_ACTION_BARRIER_PATH" "$UPDATE_M3_REPAIR_ACTION_PID" \
+		"$UPDATE_RC3_ACTION_BARRIER_START" "$UPDATE_RC3_ACTION_BARRIER_NONCE" /proc &&
+	merv_owner_v2_matches "$UPDATE_RC3_MANAGER_BARRIER_PATH" "$$" \
+		"$MERV_UPDATE_OWNER_START" "$UPDATE_RC3_MANAGER_BARRIER_NONCE" /proc
+}
+
+update_m3_verify_binding() {
+	printf '%s\n' "$UPDATE_RUN_ID|$UPDATE_M3_ARCHIVE_SHA256|$UPDATE_M3_ENGINE_SHA256|$UPDATE_M3_VERIFY_MODE|$1|$$|$MERV_UPDATE_OWNER_START|$MERV_UPDATE_OWNER_NONCE|$UPDATE_M3_REPAIR_ACTION_PID|$UPDATE_RC3_ACTION_BARRIER_START|$UPDATE_RC3_ACTION_BARRIER_NONCE|$UPDATE_RC3_MANAGER_BARRIER_NONCE"
+}
+
+# One foreground verification child. Exit zero means admission only. This
+# path has no call site in the current Repair-enabled or ordinary CLI flows.
+update_m3_repair_delegate() {
+	local mode dir request journal_hash quiesce_hash rc
+	[ "$#" -eq 1 ] || return 2
+	case "$1" in adaptive|full) mode=$1 ;; *) return 2 ;; esac
+	[ "${UPDATE_M3_REPAIR_DELEGATION_ATTEMPTED:-0}" = 0 ] || return 2
+	UPDATE_M3_REPAIR_DELEGATION_ATTEMPTED=1
+	readonly UPDATE_M3_REPAIR_DELEGATION_ATTEMPTED
+
+	[ "${UPDATE_RC3_REPAIR_MODE:-0}" = 0 ] && [ "${UPDATE_RC3_REPAIR_CHILD_ACTIVE:-0}" = 0 ] &&
+	[ "${UPDATE_RC3_MANAGER_BARRIER_OWNED:-0}" = 0 ] && [ "${UPDATE_NODES_TOUCHED:-0}" = 0 ] &&
+	[ "$LOCKDIR" = /tmp/mervlan_tmp/locks ] &&
+	[ "$UPDATE_MAINTENANCE_LOCK" = "$LOCKDIR/mervlan_maintenance.lock" ] &&
+	[ "$(merv_update_maintenance_lock_path)" = "$UPDATE_MAINTENANCE_LOCK" ] &&
+	[ "${MERV_ACTION_LOCK_PATH:-$LOCKDIR/mervlan_action.lock}" = "$LOCKDIR/mervlan_action.lock" ] &&
+	[ "$MERV_STATE_ROOT" = /jffs/addons/mervlan_state ] &&
+	[ "$MERV_UPDATE_JOURNAL" = "$MERV_STATE_ROOT/update.journal" ] &&
+	[ "$MERV_UPDATE_QUIESCE_FILE" = "$MERV_STATE_ROOT/update.quiesce" ] &&
+	[ "$(update_m3_sha256 "$0")" = "${UPDATE_M3_BOOT_CONTROLLER_HASH:-}" ] &&
+	update_m3_repair_input_valid || return 2
+	journal_hash=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") &&
+	quiesce_hash=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") || return 2
+
+	# The existing helper owns any acquisition or partial-acquisition cleanup.
+	# Update retains both barriers on return under its existing lifecycle.
+	update_publication_barrier_acquire && update_m3_repair_barriers_valid &&
+	update_m3_context_valid || return 2
+	dir=$_update_private_dir/repair-input
+	request=$dir/delegation/request
+	(umask 077; mkdir "$dir/delegation" &&
+		printf '%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n' \
+			mervlan-update-repair-verify-v1 "$mode" "$UPDATE_RUN_ID" "$$" \
+			"$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_OWNER_NONCE" "$UPDATE_M3_REPAIR_ACTION_PID" \
+			"$UPDATE_RC3_ACTION_BARRIER_START" "$UPDATE_RC3_ACTION_BARRIER_NONCE" "$UPDATE_RC3_MANAGER_BARRIER_NONCE" \
+			"$ARCHIVE" "$UPDATE_M3_REPAIR_INPUT_ARCHIVE_SHA256" "$UPDATE_M3_ENGINE_SHA256" \
+			"$UPDATE_M3_ARCHIVE_ROOT" "$journal_hash" "$quiesce_hash" >"$request.tmp" &&
+		mv "$request.tmp" "$request") || return 2
+	[ "$(update_m3_sha256 "$dir/repair.sh")" = "$UPDATE_M3_ENGINE_SHA256" ] || return 2
+	if PATH=/sbin:/bin:/usr/sbin:/usr/bin env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin \
+		/bin/sh "$dir/repair.sh" --mervlan-update-verify "$mode" 8<"$request"; then
+		# A zero without the one-use admission claim is an invalid result.
+		update_m3_boot_private_dir "$dir/delegation/admitted" &&
+		update_m3_context_valid && update_m3_repair_barriers_valid &&
+		[ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$journal_hash" ] &&
+		[ "$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE")" = "$quiesce_hash" ] || return 2
+		UPDATE_M3_VERIFY_MODE=$mode
+		UPDATE_M3_VERIFY_BINDING=$(update_m3_verify_binding "$quiesce_hash") || return 2
+		UPDATE_M3_VERIFY_JOURNAL=$journal_hash
+		readonly UPDATE_M3_VERIFY_BINDING UPDATE_M3_VERIFY_JOURNAL UPDATE_M3_VERIFY_MODE
+	else
+		rc=$?
+		return "$rc"
+	fi
+}
+# END M3 REPAIR CHILD DELEGATION
+
+# BEGIN M3 PUBLICATION JOURNAL
+UPDATE_M3_PREPARED_CONFIRMED=0
+UPDATE_M3_PUBLICATION_PLAN=
+UPDATE_M3_INTENT_JOURNAL=
+UPDATE_M3_PUBLISH_ATTEMPTED=0
+UPDATE_M3_REPAIR_VERIFIED_JOURNAL=
+UPDATE_M3_REPAIR_COMPLETION=
+
+update_m3_prepared_legacy_valid() {
+	local journal_hash=$1 quiesce_hash=$2
+	update_m3_context_valid && merv_update_combined_owner_valid "$UPDATE_RUN_ID" &&
+	merv_update_journal_active && [ "$MERV_UPDATE_JOURNAL_FORMAT" = 1 ] &&
+	LC_ALL=C tr -d '\000' <"$MERV_UPDATE_JOURNAL" | cmp -s - "$MERV_UPDATE_JOURNAL" &&
+	LC_ALL=C awk 'NR == 1 && $0 != "format=1" {exit 1}
+		!($0 ~ "^[a-z_]+=[A-Za-z0-9._:/-]+$") {exit 1}
+		/^boot_enabled=/ && $0 !~ /^boot_enabled=[01]$/ {exit 1}
+		/^updated_epoch=/ && $0 !~ /^updated_epoch=[0-9]+$/ {exit 1}
+		END {if (NR != 19) exit 1}' "$MERV_UPDATE_JOURNAL" &&
+	[ "$(merv_update_journal_get phase ''):$(merv_update_journal_get backup_ready ''):$(merv_update_journal_get quiesced ''):$(merv_update_journal_get activation_started ''):$(merv_update_journal_get nodes_touched '')" = backup:1:1:0:0 ] &&
+	[ "$(merv_update_journal_get run_id '')" = "$UPDATE_RUN_ID" ] &&
+	[ "$(merv_update_journal_get tmp_base '')" = "$TMP_BASE" ] &&
+	[ "$(merv_update_journal_get archive_path '')" = "$ARCHIVE" ] &&
+	[ "$(merv_update_journal_get original_path '')" = "$UPDATE_ORIGINAL_DIR" ] &&
+	[ "$(merv_update_journal_get stage_path '')" = "$TMP_BASE/stage" ] &&
+	[ "$UPDATE_BACKUP_FINAL" = "$MERVLAN_BACKUP_DIR/$UPDATE_BACKUP_ID" ] &&
+	[ "$(merv_update_journal_get detail '')" = "$UPDATE_BACKUP_FINAL" ] &&
+	printf 'format=1\nrun_id=%s\ncreated_epoch=%s\n' "$UPDATE_RUN_ID" \
+		"$(sed -n 's/^created_epoch=//p' "$MERV_UPDATE_QUIESCE_FILE")" | cmp -s - "$MERV_UPDATE_QUIESCE_FILE" &&
+	[ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$journal_hash" ] &&
+	[ "$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE")" = "$quiesce_hash" ]
+}
+
+update_m3_prepared_candidate_valid() (
+	local binding="$UPDATE_RUN_ID|$TMP_BASE|$UPDATE_M3_ARCHIVE_SHA256|$UPDATE_BACKUP_ID|$UPDATE_M3_ORIGINAL_BACKUP_SHA256|$UPDATE_M3_ORIGINAL_META_SHA256|$$|$MERV_UPDATE_OWNER_START|$MERV_UPDATE_OWNER_NONCE"
+	merv_update_combined_read "$1" &&
+	[ "$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION" = prepared:0 ] &&
+	[ "$MERV_UPDATE_COMBINED_BINDING" = "$binding" ] &&
+	[ "$(LC_ALL=C ls -ld "$1" | cut -c1-10)" = -rw------- ]
+)
+
+# Seal a Recovery-only binding. The live Update still has a legacy journal.
+update_m3_persist_prepared_candidate() {
+	local journal_hash quiesce_hash candidate temp digest archived_trust live_trust
+	journal_hash=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") &&
+	quiesce_hash=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") &&
+	update_m3_prepared_legacy_valid "$journal_hash" "$quiesce_hash" || return 1
+	candidate="$MERV_STATE_ROOT/update.prepare.$journal_hash.$quiesce_hash"
+	update_path_absent_authoritative "$candidate" || return 1
+	temp=$(mktemp "$candidate.tmp.XXXXXX") || return 1
+	archived_trust="$TMP_BASE/m3-backup-original-check/recovery-state-evidence/ssh_trust/known_hosts.v1"
+	if ! { chmod 600 "$temp" &&
+		printf 'format=2\ncombined_run=%s\nstate=prepared\ntmp_base=%s\narchive_sha256=%s\nbackup_id=%s\nbackup_sha256=%s\nbackup_meta_sha256=%s\nowner_pid=%s\nowner_start=%s\nowner_nonce=%s\nactivation_started=0\n' \
+			"$UPDATE_RUN_ID" "$TMP_BASE" "$UPDATE_M3_ARCHIVE_SHA256" "$UPDATE_BACKUP_ID" \
+			"$UPDATE_M3_ORIGINAL_BACKUP_SHA256" "$UPDATE_M3_ORIGINAL_META_SHA256" \
+			"$$" "$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_OWNER_NONCE" >"$temp" &&
+		update_m3_prepared_candidate_valid "$temp" && digest=$(update_m3_sha256 "$temp") &&
+		update_m3_publication_recovery_ready &&
+		live_trust=$(update_m3_mac_identity "$MERV_SSH_TRUST_FILE") &&
+		[ "$(update_m3_mac_identity "$archived_trust")" = "$live_trust" ] &&
+		update_m3_original_mac_matches && update_m3_archive_unchanged && sync &&
+		update_m3_prepared_legacy_valid "$journal_hash" "$quiesce_hash" &&
+		[ "$(update_m3_sha256 "$temp")" = "$digest" ] &&
+		update_path_absent_authoritative "$candidate" && mv "$temp" "$candidate"; }; then
+		rm -f "$temp"
+		return 1
+	fi
+	sync && update_m3_prepared_candidate_valid "$candidate" &&
+	[ "$(update_m3_sha256 "$candidate")" = "$digest" ] &&
+	update_m3_prepared_legacy_valid "$journal_hash" "$quiesce_hash"
+}
+
+update_m3_publication_parent_valid() {
+	local profile digest area rel
+	profile=$(update_m3_parent_profile) || return 1
+	while IFS=' ' read -r digest area rel; do
+		[ "$(update_m3_sha256 "$_update_private_dir/$area/$rel")" = "$digest" ] || return 1
+	done <<M3_BOUNDARY_PARENT
+$profile
+M3_BOUNDARY_PARENT
+}
+
+update_m3_publication_target_valid() {
+	local source
+	case "${UPDATE_M3_ARCHIVE_ROOT:-}" in mervlan-[A-Za-z0-9._-]*) ;; *) return 1 ;; esac
+	case "$UPDATE_M3_ARCHIVE_ROOT" in *..*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+	source="$_update_private_dir/repair-input/source/$UPDATE_M3_ARCHIVE_ROOT"
+	merv_owner_lock_path_chain_safe "${source%/*}" &&
+	update_m3_trees_equal "$source" "$STAGE_DIR" &&
+	[ "$(update_m3_sha256 "$STAGE_DIR/functions/mervlan_boot_wrap.sh")" = eaa9504849390f5caf56edc172210ed59169cfc78919934dc0b2bd47e48ecb5c ] &&
+	update_m3_target_state_valid "$STAGE_DIR/settings/lib_update_state.sh" &&
+	update_m3_recovery_target_valid "$STAGE_DIR/functions/mervlan_recover.sh"
+}
+
+# Current target identities. Parent imports retain their frozen B0 pins.
+update_m3_target_state_valid() {
+	[ "$(update_m3_sha256 "$1")" = d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16 ]
+}
+
+update_m3_recovery_target_valid() {
+	[ "$(update_m3_sha256 "$1")" = 064885f510931bfdb374ee87f2d610835d49fb186c4b15fee80a50971601c991 ]
+}
+
+update_m3_recovery_upgrade() (
+	local root=$MERVLAN_BACKUP_DIR source dest prefix mode validate temp
+	case "${1:-recover}" in
+		recover) source="$STAGE_DIR/functions/mervlan_recover.sh"; dest=recover.sh
+			prefix=.m3-recover; mode=700; validate=update_m3_recovery_target_valid ;;
+		target-state) source="$MERV_BASE/settings/lib_update_state.sh"; dest=update_state.sh
+			prefix=.update_state.sh; mode=600; validate=update_m3_target_state_valid ;;
+		*) return 1 ;;
+	esac
+	update_m3_boot_controller_valid && update_m3_context_valid &&
+	merv_owner_lock_path_chain_safe "$root" && update_m3_boot_private_dir "$root" &&
+	"$validate" "$source" || return 1
+	temp=$(mktemp "$root/$prefix.XXXXXX") || return 1
+	trap 'rm -f "$temp"' EXIT
+	cp "$source" "$temp" && chmod "$mode" "$temp" &&
+	"$validate" "$temp" && sync &&
+	update_m3_context_valid && mv -f "$temp" "$root/$dest" && sync
+)
+
+update_m3_publication_recovery_ready() {
+	local root=$MERVLAN_BACKUP_DIR
+	update_m3_recovery_target_valid "$root/recover.sh" &&
+	[ "$(LC_ALL=C ls -ld "$root/recover.sh" | cut -c1-10)" = -rwx------ ] &&
+	[ "$(update_m3_sha256 "$root/update_state.sh")" = 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 ] &&
+	[ "$(LC_ALL=C ls -ld "$root/update_state.sh" | cut -c1-10)" = -rw------- ] &&
+	[ ! -L "$root/recovery_state.sh" ] && [ -f "$root/recovery_state.sh" ] &&
+	[ "$(LC_ALL=C ls -ld "$root/recovery_state.sh" | cut -c1-10)" = -rw------- ] &&
+	cmp -s "$UPDATE_ORIGINAL_DIR/settings/lib_maintenance_recovery.sh" "$root/recovery_state.sh"
+}
+
+# Preparation already refreshed the original readers and installed the
+# separately pinned MAC-aware Recovery executable from the frozen target.
+update_m3_publication_prepare_recovery() {
+	local root=$MERVLAN_BACKUP_DIR
+	[ "${UPDATE_M3_PUBLICATION_BLOCKED:-0}" = 0 ] &&
+	update_m3_boot_controller_valid && update_m3_context_valid && update_m3_repair_barriers_valid &&
+	[ "$(sed -n '1p' "$MERV_UPDATE_JOURNAL")" = format=1 ] &&
+	[ "$(merv_update_journal_get phase '')" = backup ] &&
+	[ "$(merv_update_journal_get run_id '')" = "$UPDATE_RUN_ID" ] &&
+	merv_owner_lock_path_chain_safe "$root" && update_m3_boot_private_dir "$root" &&
+	update_m3_publication_recovery_ready
+}
+
+update_m3_publication_classify() {
+	local binding
+	UPDATE_M3_PUBLICATION_STATE=unknown
+	merv_update_journal_active || return 0
+	if [ "${MERV_UPDATE_JOURNAL_FORMAT:-}" = 2 ]; then
+		binding="$UPDATE_RUN_ID|$TMP_BASE|$UPDATE_M3_ARCHIVE_SHA256|$UPDATE_BACKUP_ID|$UPDATE_M3_ORIGINAL_BACKUP_SHA256|$UPDATE_M3_ORIGINAL_META_SHA256|$$|$MERV_UPDATE_OWNER_START|$MERV_UPDATE_OWNER_NONCE"
+		[ "$MERV_UPDATE_COMBINED_BINDING" = "$binding" ] || return 0
+		case "$MERV_UPDATE_COMBINED_STATE" in
+			prepared|publication-possible|repair-verified|recovery-required) UPDATE_M3_PUBLICATION_STATE=$MERV_UPDATE_COMBINED_STATE ;;
+			activation-started)
+				[ "$MERV_UPDATE_JOURNAL_ACTIVATION" != 1 ] || UPDATE_M3_PUBLICATION_STATE=activation-started ;;
+		esac
+	elif [ "$(sed -n '1p' "$MERV_UPDATE_JOURNAL")" = format=1 ] &&
+	     [ "$(merv_update_journal_get phase '')" = backup ] &&
+	     [ "$(merv_update_journal_get run_id '')" = "$UPDATE_RUN_ID" ] &&
+	     [ "$(merv_update_journal_get original_path '')" = "$UPDATE_ORIGINAL_DIR" ] &&
+	     [ "$(merv_update_journal_get archive_path '')" = "$ARCHIVE" ] &&
+	     [ "$(merv_update_journal_get detail '')" = "$UPDATE_BACKUP_FINAL" ] &&
+	     [ "$(merv_update_journal_get backup_ready ''):$(merv_update_journal_get quiesced ''):$(merv_update_journal_get activation_started '')" = 1:1:0 ]; then
+		UPDATE_M3_PUBLICATION_STATE=format-1-backup
+	fi
+}
+
+update_m3_publication_refuse() {
+	update_m3_publication_classify
+	UPDATE_M3_PUBLICATION_BLOCKED=1
+	readonly UPDATE_M3_PUBLICATION_BLOCKED
+	update_mark_recovery_required
+	warn -c cli,vlan "Combined Update stopped at journal state $UPDATE_M3_PUBLICATION_STATE; evidence retained"
+	return 1
+}
+
+# Ordered cohort shared by Adaptive (a filtered subsequence) and Full.
+# This is a private controller value, with no separate durable state.
+update_m3_publication_plan() {
+	local manifest="$STAGE_DIR/functions/update_mervlan_repair.manifest"
+	[ "$(update_m3_sha256 "$manifest")" = 3475336656abe00c73d86526f7a385ff7b7328abd9c2a4d3b58f008e40d30c15 ] || return 1
+	awk '
+		BEGIN {
+			rank["functions/mervlan_boot_wrap.sh"] = 1
+			rank["settings/lib_update_state.sh"] = 2
+			rank["functions/update_mervlan_repair.sh"] = 3
+			rank["functions/mervlan_recover.sh"] = 4
+		}
+		NR > 2 {
+			if ($2 in rank) first[rank[$2]] = $0
+			else remaining[++count] = $0
+		}
+		END {
+			if (count != 54) exit 1
+			for (i = 1; i <= 4; i++) {
+				if (!(i in first)) exit 1
+				print first[i]
+			}
+			for (i = 1; i <= count; i++) print remaining[i]
+		}
+	' "$manifest"
+}
+
+update_m3_publication_readback() {
+	local expected=$1 root=$MERVLAN_BACKUP_DIR reported
+	reported=$(MERVLAN_RECOVERY_BACKUP_ROOT="$root" MERVLAN_RECOVERY_ACTIVE_ROOT="$MERV_BASE" \
+		MERVLAN_RECOVERY_STATE_ROOT="$MERV_STATE_ROOT" "$root/recover.sh" update-status) || return 1
+	update_m3_publication_classify
+	[ "$UPDATE_M3_PUBLICATION_STATE" = "$expected" ] &&
+	[ "$reported" = "$(printf 'combined_state=%s\nbackup_id=%s\n' "$expected" "$UPDATE_BACKUP_ID")" ] &&
+	merv_update_combined_owner_valid "$UPDATE_RUN_ID" && update_m3_repair_barriers_valid
+}
+
+update_m3_record_publication_boundary() {
+	local next="${1:-}" root=$MERVLAN_BACKUP_DIR plan previous input_state quiesce_hash journal_hash
+	local candidate candidate_hash
+	case "$next" in
+		prepared) previous=format-1-backup; input_state= ;;
+		publication-possible) previous=prepared; input_state=prepared ;;
+		*) return 1 ;;
+	esac
+	[ "${UPDATE_M3_PUBLICATION_BLOCKED:-0}" = 0 ] &&
+	update_m3_boot_controller_valid && update_m3_context_valid &&
+	[ "$(update_m3_sha256 "$0")" = "${UPDATE_M3_BOOT_CONTROLLER_HASH:-}" ] &&
+	[ "$(merv_update_maintenance_lock_path)" = "$UPDATE_MAINTENANCE_LOCK" ] &&
+	merv_update_combined_owner_valid "$UPDATE_RUN_ID" && update_m3_repair_barriers_valid &&
+	[ "${DESTRUCTIVE_TOUCHED:-1}:${UPDATE_ACTIVATION_STARTED:-1}:${TEARDOWN_DONE:-1}:${UPDATE_NODES_TOUCHED:-0}" = 0:0:0:0 ] &&
+	[ "${UPDATE_RC3_REPAIR_CHILD_ACTIVE:-0}:${UPDATE_RC3_REPAIR_MODE:-0}" = 0:0 ] &&
+	quiesce_hash=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") &&
+	[ -n "${UPDATE_M3_VERIFY_BINDING:-}" ] &&
+	[ "$UPDATE_M3_VERIFY_BINDING" = "$(update_m3_verify_binding "$quiesce_hash")" ] &&
+	update_m3_boot_private_dir "$_update_private_dir/repair-input/delegation/admitted" || return 1
+	update_m3_publication_classify
+	[ "$UPDATE_M3_PUBLICATION_STATE" = "$previous" ] || return 1
+	case "$next" in
+		prepared)
+			[ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$UPDATE_M3_VERIFY_JOURNAL" ] &&
+			update_m3_publication_prepare_recovery || return 1 ;;
+		publication-possible)
+			[ "${UPDATE_M3_PREPARED_CONFIRMED:-0}" = 1 ] || return 1 ;;
+	esac
+	merv_owner_lock_path_chain_safe "$root" && update_m3_boot_private_dir "$root" &&
+	update_m3_publication_recovery_ready &&
+	update_m3_repair_input_valid "$input_state" &&
+	plan=$(update_m3_publication_plan) || return 1
+	if [ "$next" = publication-possible ]; then
+		[ "$plan" = "$UPDATE_M3_PUBLICATION_PLAN" ] || return 1
+	fi
+	update_m3_repair_barriers_valid && update_m3_hold_clear || return 1
+	if [ "$next" = prepared ]; then
+		candidate="$MERV_STATE_ROOT/update.prepare.$UPDATE_M3_VERIFY_JOURNAL.$quiesce_hash"
+		update_m3_prepared_legacy_valid "$UPDATE_M3_VERIFY_JOURNAL" "$quiesce_hash" &&
+		candidate_hash=$(update_m3_sha256 "$candidate") && update_m3_prepared_candidate_valid "$candidate" &&
+		[ "$(update_m3_sha256 "$candidate")" = "$candidate_hash" ] || return 1
+	fi
+	update_m3_publication_parent_valid && update_m3_original_code_valid &&
+	update_m3_publication_original_valid && update_m3_publication_target_valid &&
+	update_m3_original_mac_matches || return 1
+	if ! merv_update_combined_transition "$next" "$UPDATE_RUN_ID" "$TMP_BASE" "$UPDATE_M3_ARCHIVE_SHA256" \
+		"$UPDATE_BACKUP_ID" "$UPDATE_M3_ORIGINAL_BACKUP_SHA256" "$UPDATE_M3_ORIGINAL_META_SHA256"; then
+		update_m3_publication_refuse; return 1
+	fi
+	if ! journal_hash=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") ||
+	   ! update_m3_publication_readback "$next" ||
+	   [ "$journal_hash" != "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" ]; then
+		update_m3_publication_refuse; return 1
+	fi
+	if [ "$next" = prepared ]; then
+		if ! { [ "$journal_hash" = "$candidate_hash" ] &&
+		       [ "$(update_m3_sha256 "$candidate")" = "$candidate_hash" ] &&
+		       [ "$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE")" = "$quiesce_hash" ] &&
+		       merv_update_combined_owner_valid "$UPDATE_RUN_ID" && update_m3_repair_barriers_valid &&
+		       rm -f "$candidate" && sync && update_path_absent_authoritative "$candidate" &&
+		       [ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$journal_hash" ] &&
+		       [ "$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE")" = "$quiesce_hash" ] &&
+		       merv_update_combined_owner_valid "$UPDATE_RUN_ID" && update_m3_repair_barriers_valid; }; then
+			update_m3_publication_refuse; return 1
+		fi
+		UPDATE_M3_PUBLICATION_PLAN=$plan
+		UPDATE_M3_PREPARED_CONFIRMED=1
+		readonly UPDATE_M3_PUBLICATION_PLAN UPDATE_M3_PREPARED_CONFIRMED
+	else
+		UPDATE_M3_INTENT_JOURNAL=$journal_hash
+		readonly UPDATE_M3_INTENT_JOURNAL
+	fi
+}
+# END M3 PUBLICATION JOURNAL
+
+# BEGIN M3 UPDATE-OWNED PUBLICATION
+update_m3_publication_authority() {
+	local quiesce
+	[ "${UPDATE_M3_PUBLICATION_BLOCKED:-0}" = 0 ] &&
+	[ -n "$UPDATE_M3_INTENT_JOURNAL" ] &&
+	[ "$UPDATE_M3_INTENT_JOURNAL" = "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" ] &&
+	merv_update_combined_owner_valid "$UPDATE_RUN_ID" && update_m3_repair_barriers_valid &&
+	quiesce=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") &&
+	[ "$UPDATE_M3_VERIFY_BINDING" = "$(update_m3_verify_binding "$quiesce")" ]
+}
+
+update_m3_publication_backup_valid() {
+	update_m3_boot_private_dir "$MERVLAN_BACKUP_DIR" &&
+	merv_owner_lock_path_chain_safe "$MERVLAN_BACKUP_DIR" &&
+	update_m3_publication_recovery_ready &&
+	[ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/recovery_state.sh")" = fc67fb7001d5823ffd413d9e60bd96853d819cf8f8ac9144cc06a64381a0ded4 ] &&
+	[ "$(update_m3_sha256 "$UPDATE_BACKUP_FINAL")" = "$UPDATE_M3_ORIGINAL_BACKUP_SHA256" ] &&
+	[ "$(update_m3_sha256 "$UPDATE_BACKUP_FINAL.meta")" = "$UPDATE_M3_ORIGINAL_META_SHA256" ]
+}
+
+update_m3_publication_child() {
+	local op=$1 dir=$_update_private_dir/repair-input request quiesce
+	request=$dir/$op/request
+	update_m3_publication_authority &&
+	quiesce=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") &&
+	[ "$UPDATE_M3_VERIFY_BINDING" = "$(update_m3_verify_binding "$quiesce")" ] &&
+	[ "$(update_m3_sha256 "$dir/repair.sh")" = "$UPDATE_M3_ENGINE_SHA256" ] &&
+	(umask 077; mkdir "$dir/$op" &&
+		printf '%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n%s %s %s\n' \
+			"mervlan-update-repair-$op-v1" "$UPDATE_M3_VERIFY_MODE" "$UPDATE_RUN_ID" "$$" \
+			"$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_OWNER_NONCE" "$UPDATE_M3_REPAIR_ACTION_PID" \
+			"$UPDATE_RC3_ACTION_BARRIER_START" "$UPDATE_RC3_ACTION_BARRIER_NONCE" "$UPDATE_RC3_MANAGER_BARRIER_NONCE" \
+			"$ARCHIVE" "$UPDATE_M3_ARCHIVE_SHA256" "$UPDATE_M3_ENGINE_SHA256" "$UPDATE_M3_ARCHIVE_ROOT" \
+			"$UPDATE_M3_INTENT_JOURNAL" "$quiesce" "$2" "$3" "$4" >"$request") || return 1
+	PATH=/sbin:/bin:/usr/sbin:/usr/bin env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin \
+		/bin/sh "$dir/repair.sh" "--mervlan-update-$op" "$UPDATE_M3_VERIFY_MODE" 8<"$request" &&
+	update_m3_boot_private_dir "$dir/$op/admitted" && update_m3_publication_authority
+}
+
+update_m3_published_protected_valid() {
+	local digest perms rel destination count=0
+	while IFS=' ' read -r digest perms rel; do
+		case "$rel" in ''|/*|*..*|*//*|*[!A-Za-z0-9._/-]*) return 1 ;; esac
+		destination=$MERV_BASE/$rel
+		merv_owner_lock_path_chain_safe "${destination%/*}" || return 1
+		if [ "$digest:$perms" = -:- ]; then
+			update_path_absent_authoritative "$destination" || return 1
+		else
+			[ "$(update_m3_sha256 "$destination")" = "$digest" ] &&
+			[ "$(LC_ALL=C ls -ld "$destination" | cut -c1-10)" = "$perms" ] || return 1
+		fi
+		count=$((count+1))
+	done <"$1"
+	[ "$count" -eq 8 ]
+}
+
+update_m3_published_cohort_valid() {
+	local mode rel kind oldmode size original target path selected destination count=0
+	while IFS=' ' read -r mode rel; do
+		IFS='|' read -r kind oldmode size original target path selected <&6 || return 1
+		[ "$rel" = "$path" ] || return 1
+		destination=$MERV_BASE/$rel
+		merv_owner_lock_path_chain_safe "${destination%/*}" &&
+		[ "$(update_m3_sha256 "$destination")" = "$target" ] || return 1
+		case "$mode:$(LC_ALL=C ls -ld "$destination" | cut -c1-10)" in
+			0644:-rw-r--r--|0755:-rwxr-xr-x) ;;
+			*) return 1 ;;
+		esac
+		count=$((count+1))
+	done <"$1" 6<"$2"
+	[ "$count" -eq 58 ]
+}
+
+# Private controller call only. No Repair-enabled CLI callsite.
+update_m3_publish_repair() {
+	[ "$#" -eq 1 ] && [ "$1" = "$UPDATE_M3_VERIFY_MODE" ] &&
+	[ "$UPDATE_M3_PUBLISH_ATTEMPTED" = 0 ] &&
+	[ "${UPDATE_M3_PUBLICATION_BLOCKED:-0}" = 0 ] && [ -n "$UPDATE_M3_INTENT_JOURNAL" ] || return 1
+	UPDATE_M3_PUBLISH_ATTEMPTED=1
+	readonly UPDATE_M3_PUBLISH_ATTEMPTED
+	if ! update_m3_publication_authority || ! update_m3_publish_repair_once; then
+		update_m3_publication_refuse
+		return 1
+	fi
+}
+
+update_m3_publish_repair_once() {
+	local dir=$_update_private_dir/repair-input cohort plan protected expected_count result result_hash journal
+	update_m3_boot_controller_valid && update_m3_context_valid && update_m3_hold_clear &&
+	[ "$(update_m3_sha256 "$0")" = "${UPDATE_M3_BOOT_CONTROLLER_HASH:-}" ] &&
+	[ "${DESTRUCTIVE_TOUCHED:-1}:${UPDATE_ACTIVATION_STARTED:-1}:${TEARDOWN_DONE:-1}:${UPDATE_NODES_TOUCHED:-0}" = 0:0:0:0 ] &&
+	update_m3_publication_parent_valid && update_m3_original_code_valid &&
+	update_m3_publication_original_valid && update_m3_publication_recovery_ready &&
+	update_m3_publication_target_valid && update_m3_original_mac_matches &&
+	update_m3_repair_input_valid publication-possible &&
+	[ "$(update_m3_publication_plan)" = "$UPDATE_M3_PUBLICATION_PLAN" ] &&
+	(umask 077; set -C; printf '%s\n' "$UPDATE_M3_PUBLICATION_PLAN" >"$dir/ordered.cohort") &&
+	cohort=$(update_m3_sha256 "$dir/ordered.cohort") &&
+	update_m3_publication_child plan "$cohort" - - || return 1
+	plan=$(update_m3_sha256 "$dir/plan/work/classified") &&
+	protected=$(update_m3_sha256 "$dir/plan/work/protected.proof") &&
+	expected_count=$(awk -F'|' '
+		NF != 7 || $7 !~ /^[01]$/ { bad=1 }
+		{ count += $7 }
+		END { if (bad || NR != 58) exit 1; print count+0 }
+	' "$dir/plan/work/classified") &&
+	{ [ "$UPDATE_M3_VERIFY_MODE" != full ] || [ "$expected_count" = 58 ]; } &&
+	update_m3_published_protected_valid "$dir/plan/work/protected.proof" &&
+	update_m3_hold_clear &&
+	update_m3_publication_child publish "$cohort" "$plan" "$protected" || return 1
+	result=$dir/publish/work/result
+	[ ! -L "$result" ] && [ -f "$result" ] &&
+	printf 'mervlan-update-repair-result-v1 %s %s %s %s %s\n' \
+		"$UPDATE_RUN_ID" "$UPDATE_M3_VERIFY_MODE" "$plan" "$expected_count" "$UPDATE_M3_INTENT_JOURNAL" |
+		cmp -s - "$result" || return 1
+	result_hash=$(update_m3_sha256 "$result") &&
+	[ "$(update_m3_sha256 "$dir/ordered.cohort")" = "$cohort" ] &&
+	[ "$(update_m3_sha256 "$dir/plan/work/classified")" = "$plan" ] &&
+	[ "$(update_m3_sha256 "$dir/plan/work/protected.proof")" = "$protected" ] &&
+	update_m3_published_cohort_valid "$dir/ordered.cohort" "$dir/plan/work/classified" &&
+	update_m3_published_protected_valid "$dir/plan/work/protected.proof" &&
+	update_m3_publication_authority &&
+	merv_update_combined_transition repair-verified "$UPDATE_RUN_ID" "$TMP_BASE" "$UPDATE_M3_ARCHIVE_SHA256" \
+		"$UPDATE_BACKUP_ID" "$UPDATE_M3_ORIGINAL_BACKUP_SHA256" "$UPDATE_M3_ORIGINAL_META_SHA256" &&
+	journal=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") &&
+	update_m3_publication_readback repair-verified &&
+	[ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$journal" ] &&
+	[ "$(update_m3_sha256 "$dir/plan/work/classified")" = "$plan" ] &&
+	[ "$(update_m3_sha256 "$result")" = "$result_hash" ] || return 1
+	UPDATE_M3_REPAIR_COMPLETION=$(update_m3_repair_completion_binding "$journal") || return 1
+	UPDATE_M3_REPAIR_VERIFIED_JOURNAL=$journal
+	readonly UPDATE_M3_REPAIR_VERIFIED_JOURNAL UPDATE_M3_REPAIR_COMPLETION
+}
+
+update_m3_repair_completion_binding() {
+	local dir=$_update_private_dir/repair-input plan result
+	plan=$(update_m3_sha256 "$dir/plan/work/classified") &&
+	result=$(update_m3_sha256 "$dir/publish/work/result") || return 1
+	printf '%s\n' "$1|$UPDATE_M3_VERIFY_BINDING|$plan|$result|$UPDATE_M3_BOOT_LAUNCHER_HASH"
+}
+# END M3 UPDATE-OWNED PUBLICATION
+
+# backup_main_mac_db_for_update
+# Save the main router's MAC shield DB to RAM before teardown.
+# Uses -f (not -s) so an empty DB (no clients locked) is still preserved.
+# The user-file backup may already contain a JFFS copy at the destination;
+# replace it only after the selected live database is copied and compared.
+backup_main_mac_db_for_update() {
+    MAC_DB_BACKUP_PRESENT=0
+    [ ! -L "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ] &&
+        [ ! -L "$BACKUP_DIR/tmp" ] || return 1
+    if [ ! -d "$BACKUP_DIR/tmp" ]; then
+        mkdir "$BACKUP_DIR/tmp" 2>/dev/null || return 1
+    fi
+    [ ! -L "$BACKUP_DIR/tmp" ] && [ -d "$BACKUP_DIR/tmp" ] || return 1
+
+    _msrc=""
+    for _mdb_candidate in "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS"; do
+        [ -n "$_mdb_candidate" ] && [ ! -L "$_mdb_candidate" ] || return 1
+        if [ -f "$_mdb_candidate" ]; then
+            _msrc="$_mdb_candidate"
+            break
+        fi
+        update_path_absent_authoritative "$_mdb_candidate" || return 1
+    done
+
+    if [ -z "$_msrc" ]; then
+        info -c cli,vlan "MERV_MAC: no existing MAC shield db found; restore will be skipped"
+        return 0
+    fi
+
+    _mdb_parent=${_msrc%/*}
+    _mdb_dest="$BACKUP_DIR/tmp/mac_shield.db"
+    [ ! -L "$_mdb_parent" ] && [ -d "$_mdb_parent" ] && [ -r "$_msrc" ] &&
+        [ ! -L "$_mdb_dest" ] || return 1
+    if [ -e "$_mdb_dest" ] && [ ! -f "$_mdb_dest" ]; then return 1; fi
+    : "${MERV_UPDATE_MAC_BACKUP_SEQ:=0}"
+    case "$MERV_UPDATE_MAC_BACKUP_SEQ" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+    [ "${#MERV_UPDATE_MAC_BACKUP_SEQ}" -le 6 ] || return 1
+    MERV_UPDATE_MAC_BACKUP_SEQ=$((MERV_UPDATE_MAC_BACKUP_SEQ + 1))
+    _mdb_tmp="$BACKUP_DIR/tmp/.mac_shield.preupdate.$$.${MERV_UPDATE_MAC_BACKUP_SEQ}"
+    (umask 077; set -C; : > "$_mdb_tmp") 2>/dev/null || return 1
+    if ! cp -p "$_msrc" "$_mdb_tmp" 2>/dev/null ||
+       [ -L "$_mdb_tmp" ] || [ ! -f "$_mdb_tmp" ] ||
+       [ -L "$_msrc" ] || [ ! -f "$_msrc" ] ||
+       ! cmp -s "$_msrc" "$_mdb_tmp"; then
+        warn -c cli,vlan "MERV_MAC: failed to preserve pre-update db"
+        return 1
+    fi
+    [ ! -L "$_mdb_dest" ] || return 1
+    if [ -e "$_mdb_dest" ] && [ ! -f "$_mdb_dest" ]; then return 1; fi
+    mv -f "$_mdb_tmp" "$_mdb_dest" 2>/dev/null || return 1
+    [ ! -L "$_mdb_dest" ] && [ -f "$_mdb_dest" ] &&
+        [ ! -L "$_msrc" ] && [ -f "$_msrc" ] && cmp -s "$_msrc" "$_mdb_dest" || return 1
+    MAC_DB_BACKUP_PRESENT=1
+    _mcount=$(awk 'NF==4' "$_mdb_dest" 2>/dev/null | wc -l | tr -d ' ')
+    info -c cli,vlan "MERV_MAC: preserved pre-update db (${_mcount:-0} entries)"
+    return 0
+}
+
+# BEGIN M3 ORIGINAL TEARDOWN
+UPDATE_M3_TEARDOWN_ATTEMPTED=0
+UPDATE_M3_TEARDOWN_RUNNING=0
+UPDATE_M3_TEARDOWN_COMPLETION=
+
+update_main_teardown_action() {
+	local action=$1
+	shift
+	run_update_step "pre-update main $action" "$@" "$action"
+}
+
+update_main_teardown_dhcp() {
+	local status
+	status=$(merv_dhcp_hold_status 2>/dev/null) || return 1
+	if printf '%s\n' "$status" | grep -qx 'desired=hold'; then return 2; fi
+	merv_dhcp_hold_release || return 3
+	merv_dhcp_hold_rules_absent || return 4
+}
+
+update_m3_teardown_authority() {
+	local quiesce journal=${UPDATE_M3_REPAIR_VERIFIED_JOURNAL:-}
+	[ "${UPDATE_M3_PUBLICATION_BLOCKED:-0}" = 0 ] && [ -n "$journal" ] &&
+	update_m3_boot_controller_valid && update_m3_context_valid &&
+	[ "${UPDATE_ACTIVATION_STARTED:-1}:${DESTRUCTIVE_TOUCHED:-1}:${UPDATE_NODES_TOUCHED:-0}" = 0:0:0 ] &&
+	[ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$journal" ] &&
+	merv_update_combined_owner_valid "$UPDATE_RUN_ID" && update_m3_repair_barriers_valid &&
+	quiesce=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") &&
+	[ "$UPDATE_M3_VERIFY_BINDING" = "$(update_m3_verify_binding "$quiesce")" ]
+}
+
+update_m3_teardown_inputs_valid() {
+	update_m3_teardown_authority &&
+	[ "$MERV_QT_CHAIN:$MERV_MAC_CHAIN:$MERV_DHCP_HOLD_CHAIN" = MERV_QT:MERV_MAC:MERV_DHCP_HOLD ] &&
+	[ "$(update_m3_sha256 "$0")" = "$UPDATE_M3_BOOT_CONTROLLER_HASH" ] &&
+	[ "$UPDATE_M3_REPAIR_COMPLETION" = "$(update_m3_repair_completion_binding "$UPDATE_M3_REPAIR_VERIFIED_JOURNAL")" ] &&
+	[ "$(update_m3_sha256 "$_update_private_dir/repair-input/repair.sh")" = "$UPDATE_M3_ENGINE_SHA256" ] &&
+	[ "$(update_m3_sha256 "$_update_private_dir/boot/launcher.sh")" = "$UPDATE_M3_BOOT_LAUNCHER_HASH" ] &&
+	update_m3_publication_parent_valid && update_m3_original_code_valid &&
+	update_m3_publication_backup_valid
+}
+
+update_m3_teardown_mac_prepare() {
+	update_m3_original_mac_matches &&
+	backup_main_mac_db_for_update &&
+	update_m3_teardown_mac_saved_valid &&
+	update_m3_original_mac_matches
+}
+
+# The ordinary activation scratch copy stays active-first. The archive
+# separately authenticates both original locations for future rollback.
+update_m3_teardown_mac_saved_valid() {
+	local record="$TMP_BASE/m3-backup-original-check/recovery-state-evidence/mac/format" digest
+	[ "$(update_m3_sha256 "$record")" = "$UPDATE_M3_ORIGINAL_MAC_RECORD_SHA256" ] || return 1
+	digest=$(sed -n 's/^active=//p' "$record") || return 1
+	if [ "$digest" = absent ]; then
+		digest=$(sed -n 's/^checkpoint=//p' "$record") || return 1
+	fi
+	if [ "$digest" = absent ]; then
+		[ "$MAC_DB_BACKUP_PRESENT" = 0 ] &&
+		update_path_absent_authoritative "$BACKUP_DIR/tmp/mac_shield.db"
+	else
+		[ "$MAC_DB_BACKUP_PRESENT" = 1 ] &&
+		[ "$(update_m3_sha256 "$BACKUP_DIR/tmp/mac_shield.db")" = "$digest" ]
+	fi
+}
+
+update_m3_teardown_markers_absent() {
+	local file=$1 rc
+	shift
+	merv_owner_lock_path_chain_safe "${file%/*}" || return 1
+	if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+		update_path_absent_authoritative "$file"
+		return $?
+	fi
+	[ ! -L "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 1
+	# Look for both halves, including an orphaned end marker.
+	while [ "$#" -gt 0 ]; do
+		rc=0
+		LC_ALL=C grep -Fq -e "### >>> MERVLAN START: ${file##*/} [tpl=$1.v" \
+			-e "### <<< MERVLAN END: ${file##*/} [tpl=$1.v" "$file" || rc=$?
+		[ "$rc" = 1 ] || return 1
+		shift
+	done
+}
+
+update_m3_teardown_postconditions() {
+	local expected=$_update_private_dir/teardown.settings cron listing dump db
+	[ ! -L "$SETTINGS_FILE" ] && [ -f "$SETTINGS_FILE" ] &&
+	cmp -s "$expected" "$SETTINGS_FILE" && [ -f "$PUBLIC_SETTINGS_FILE" ] &&
+	cmp -s "$expected" "$PUBLIC_SETTINGS_FILE" || return 1
+	[ ! -L "$PUBLIC_SETTINGS_FILE" ] || [ "$PUBLIC_SETTINGS_FILE" -ef "$SETTINGS_FILE" ] || return 1
+	update_m3_teardown_markers_absent "$SERVICES_START" "$TEMPLATE_SERVICES" "$TEMPLATE_SERVICES_ADDON" &&
+	update_m3_teardown_markers_absent "$SERVICE_EVENT_WRAPPER" "$TEMPLATE_SERVICE_EVENT" || return 1
+	cron=$(merv_cmd cru) || cron=/usr/sbin/cru
+	listing=$("$cron" l 2>/dev/null) || return 1
+	printf '%s\n' "$listing" | awk '
+		/(^|[[:space:]#])mervlan_health([[:space:]#]|$)|\/functions\/heal_event\.sh[[:space:]]+cron/ { bad=1 }
+		END { exit bad }
+	' || return 1
+	update_m3_hold_clear || return 1
+	dump=$(_merv_ebtables_get_dump) || return 1
+	printf '%s\n' "$dump" | awk -v qt="$MERV_QT_CHAIN" -v mac="$MERV_MAC_CHAIN" '
+		/^Bridge table: filter([[:space:]]|$)/ { table=1 }
+		/^ebtables -t filter -[PA] (INPUT|FORWARD|OUTPUT) / { table=1 }
+		{ for (i=1; i<=NF; i++) {
+			word=$i; sub(/,$/, "", word)
+			if (word==qt || word==mac) residual=1
+		} }
+		END { exit !(table && !residual) }
+	' || return 1
+	for db in "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS"; do
+		merv_owner_lock_path_chain_safe "${db%/*}" &&
+		update_path_absent_authoritative "$db" || return 1
+	done
+	update_m3_teardown_mac_saved_valid
+}
+
+update_m3_teardown_binding() {
+	local settings mac=none
+	settings=$(update_m3_sha256 "$_update_private_dir/teardown.settings") || return 1
+	if [ "$MAC_DB_BACKUP_PRESENT" = 1 ]; then
+		mac=$(update_m3_sha256 "$BACKUP_DIR/tmp/mac_shield.db") || return 1
+	fi
+	printf '%s\n' "$UPDATE_M3_REPAIR_COMPLETION|$settings|$mac"
+}
+
+# The existing journal remains unresolved through teardown. Only this live
+# controller can consume completion. Restarted controllers require Recovery.
+update_m3_teardown_ready() {
+	[ -n "$UPDATE_M3_TEARDOWN_COMPLETION" ] && [ "$TEARDOWN_DONE" = 1 ] &&
+	[ "$UPDATE_M3_TEARDOWN_COMPLETION" = "$(update_m3_teardown_binding)" ] &&
+	update_m3_teardown_authority && update_m3_teardown_postconditions
+}
+
+# Status 2 means an admitted boot action failed without establishing completion.
+# Other failures are eligible for the existing rollback authority check.
+update_m3_teardown_original() {
+	local status=0
+	[ -n "$UPDATE_M3_REPAIR_COMPLETION" ] &&
+	[ "$UPDATE_M3_TEARDOWN_ATTEMPTED:${TEARDOWN_DONE:-1}:${UPDATE_M3_PUBLICATION_BLOCKED:-0}" = 0:0:0 ] || return 1
+	UPDATE_M3_TEARDOWN_ATTEMPTED=1
+	readonly UPDATE_M3_TEARDOWN_ATTEMPTED
+	update_m3_teardown_execute || status=$?
+	if [ "$status" = 0 ] && UPDATE_M3_TEARDOWN_COMPLETION=$(update_m3_teardown_binding); then
+		readonly UPDATE_M3_TEARDOWN_COMPLETION
+		return 0
+	fi
+	if [ "$TEARDOWN_DONE" = 1 ] && update_m3_teardown_authority; then
+		merv_update_combined_transition recovery-required "$UPDATE_RUN_ID" "$TMP_BASE" "$UPDATE_M3_ARCHIVE_SHA256" \
+			"$UPDATE_BACKUP_ID" "$UPDATE_M3_ORIGINAL_BACKUP_SHA256" "$UPDATE_M3_ORIGINAL_META_SHA256" || :
+	fi
+	update_m3_publication_refuse || :
+	[ "$status" != 2 ] || return 2
+	return 1
+}
+
+update_m3_teardown_execute() {
+	local UPDATE_M3_TEARDOWN_RUNNING=1 expected=$_update_private_dir/teardown.settings
+	update_m3_teardown_inputs_valid &&
+	[ "$BACKUP_DIR" = "$TMP_BASE/backup" ] &&
+	merv_owner_lock_path_chain_safe "$BACKUP_DIR" &&
+	(umask 077; set -C; mkdir -p "$BACKUP_DIR" && cat "$UPDATE_ORIGINAL_DIR/settings/settings.json" >"$expected") &&
+	cmp -s "$expected" "$TMP_BASE/m3-backup-original-check/original/settings/settings.json" &&
+	[ ! -L "$SETTINGS_FILE" ] && [ -f "$SETTINGS_FILE" ] && cmp -s "$expected" "$SETTINGS_FILE" &&
+	json_set_flag BOOT_ENABLED 0 "$expected" &&
+	[ "$(json_get_flag BOOT_ENABLED '' "$expected")" = 0 ] &&
+	update_m3_teardown_mac_prepare && update_m3_teardown_authority && update_m3_hold_clear || return 1
+
+	TEARDOWN_DONE=1
+	update_main_teardown_action disable update_m3_boot_run || return 2
+	update_m3_hold_clear || return 1
+	update_main_teardown_action setupdisable update_m3_boot_run || return 2
+	update_m3_teardown_authority &&
+	update_m3_teardown_postconditions && sync &&
+	update_m3_teardown_authority || return 1
+}
+# END M3 ORIGINAL TEARDOWN
+
+update_normalize_script_permissions() {
+	local _update_permission_root="$1" f depth target
+	[ -d "$_update_permission_root" ] || return 1
+
+	# Default: runtime shell entry points are executable (755).
+	for depth in "" "*/" "*/*/"; do
+		for f in "$_update_permission_root"/${depth}*.sh; do
+			[ -f "$f" ] 2>/dev/null || continue
+			chmod 755 "$f" 2>/dev/null || return 1
+		done
+	done
+
+	# Every settings library is source-only data and must remain non-executable.
+	for target in "$_update_permission_root"/settings/lib_*.sh; do
+		[ -f "$target" ] || continue
+		chmod 644 "$target" 2>/dev/null || return 1
+	done
+
+	for target in \
+		"$_update_permission_root/settings/var_settings.sh" \
+		"$_update_permission_root/settings/log_settings.sh" \
+		"$_update_permission_root/settings/mac_shield_snapshot.sh" \
+		"$_update_permission_root/templates/mervlan_templates.sh"
+	do
+		[ -f "$target" ] || continue
+		chmod 644 "$target" 2>/dev/null || return 1
+	done
+}
+
+# BEGIN M3 VERIFIED TARGET ASSEMBLY
+UPDATE_M3_TARGET_TREE_SEAL=
+
+update_m3_target_inventory() (
+	LC_ALL=C
+	export LC_ALL
+	update_m3_target_entries_valid "$1" && cd "$1" || return 1
+	paths=$(find . -print) && paths=$(printf '%s\n' "$paths" | sort) || return 1
+	overlays="
+${2:-}
+"
+	while IFS= read -r path; do
+		entry=$(ls -ld "$path") || return 1
+		IFS=' ' read -r mode links rest <<M3_TARGET_MODE
+$entry
+M3_TARGET_MODE
+		case "$mode" in
+			d?????????) digest=- ;;
+			-?????????)
+				[ "$links" = 1 ] || return 1
+				case "$overlays" in *"
+${path#./}
+"*) continue ;; esac
+				digest=$(update_m3_sha256 "$path") || return 1
+				;;
+			*) return 1 ;;
+		esac
+		printf '%s %s %s\n' "$path" "$mode" "$digest" || return 1
+	done <<M3_TARGET_PATHS
+$paths
+M3_TARGET_PATHS
+	# A streaming comparison also requires this successful end of traversal.
+	printf 'end\n'
+)
+
+update_m3_target_inputs_valid() {
+	update_m3_teardown_ready &&
+	[ "${UPDATE_M3_PARENT_LATE_READY:-0}:${UPDATE_M3_PROBE_READY:-0}" = 1:1 ] &&
+	[ -z "${MERV_SSH_TEST_PROBE_FILE:-}" ] &&
+	[ -n "${UPDATE_M3_PROBE_LAUNCHER_SHA256:-}" ] &&
+	[ "$(update_m3_sha256 "$MERV_SSH_HOSTKEY_PROBE_CMD")" = "$UPDATE_M3_PROBE_LAUNCHER_SHA256" ] &&
+	type merv_settings_merge_preserved >/dev/null 2>&1 &&
+	[ "$STAGE_DIR" = "$TMP_BASE/stage" ] &&
+	update_m3_publication_target_valid &&
+	update_m3_trees_equal "$TMP_BASE/m3-backup-original-check/original" "$UPDATE_ORIGINAL_DIR" &&
+	merv_owner_lock_path_chain_safe "$BACKUP_DIR/tmp" &&
+	update_m3_teardown_mac_saved_valid &&
+	update_m3_teardown_authority
+}
+
+update_m3_target_capacity() {
+	local stage original mac=0 stats total available reserve
+	stage=$(update_path_size_kb "$STAGE_DIR") &&
+	original=$(update_path_size_kb "$UPDATE_ORIGINAL_DIR") || return 1
+	if [ "$MAC_DB_BACKUP_PRESENT" = 1 ]; then
+		mac=$(update_path_size_kb "$BACKUP_DIR/tmp/mac_shield.db") || return 1
+	fi
+	# The original tree bounds preserved-file and merge scratch allocation.
+	case "$stage:$original:$mac" in *[!0-9:]*|:*|*::*|*:|0:*|*:0:*|0[0-9]*:*|*:0[0-9]*:*|*:0[0-9]*) return 1 ;; esac
+	[ "${#stage}" -le 7 ] && [ "${#original}" -le 7 ] && [ "${#mac}" -le 7 ] || return 1
+	# Use the ordinary RAM reserve without fail_update's lifecycle effects.
+	stats=$(update_fs_stats_kb "$TMP_BASE") || return 1
+	total=${stats%%|*}; available=${stats#*|}
+	case "$total:$available" in *[!0-9:]*|:*|*:|0[0-9]*:*|*:0[0-9]*) return 1 ;; esac
+	[ "${#total}" -le 9 ] && [ "${#available}" -le 9 ] &&
+	[ "$total" -gt 0 ] && [ "$available" -le "$total" ] || return 1
+	reserve=$((total / 20))
+	[ "$reserve" -ge 2048 ] || reserve=2048
+	[ "$available" -ge "$((stage + original + mac + reserve))" ]
+}
+
+update_m3_target_user_data() {
+	local tree=$1 pass=$2 rel source target mode
+	while IFS= read -r rel; do
+		case "$rel" in ''|/*|*/|.|./*|*/./*|*/.|*..*|*//*|*[!A-Za-z0-9._/-]*) return 1 ;; esac
+		source=$UPDATE_ORIGINAL_DIR/$rel
+		target=$tree/$rel
+		mode=
+		case "$rel" in
+			settings/settings.json|tmp/mac_shield_override.db|tmp/client_name_override.db)
+				[ "$rel" != "$SSH_KEY_RELATIVE" ] && [ "$rel" != "$SSH_PUBKEY_RELATIVE" ] || return 1 ;;
+			tmp/mac_shield.db)
+				[ "$rel" != "$SSH_KEY_RELATIVE" ] && [ "$rel" != "$SSH_PUBKEY_RELATIVE" ] || return 1
+				source=$BACKUP_DIR/$rel ;;
+			*.sh) return 1 ;;
+			"$SSH_KEY_RELATIVE") [ "$rel" != "$SSH_PUBKEY_RELATIVE" ] || return 1; mode=600 ;;
+			"$SSH_PUBKEY_RELATIVE") mode=644 ;;
+			*) return 1 ;;
+		esac
+		merv_owner_lock_path_chain_safe "${source%/*}" &&
+		merv_owner_lock_path_chain_safe "${target%/*}" &&
+		[ ! -L "$source" ] && [ ! -L "$target" ] || return 1
+		if [ -e "$target" ]; then
+			[ -f "$target" ] || return 1
+			case "$rel" in
+				"$SSH_KEY_RELATIVE"|"$SSH_PUBKEY_RELATIVE")
+					case "$rel" in .ssh/*) ;; *) [ ! -x "$target" ] || return 1 ;; esac ;;
+			esac
+		fi
+		if [ -f "$source" ]; then
+			[ -r "$source" ] || return 1
+			if [ "$pass" = prepare ]; then
+				(umask 077; mkdir -p "${target%/*}") || return 1
+			elif [ "$rel" = settings/settings.json ]; then
+				merge_settings_json "$source" "$target" || return 1
+			else
+				cp -p "$source" "$target" && cmp -s "$source" "$target" || return 1
+				[ -z "$mode" ] || chmod "$mode" "$target" || return 1
+			fi
+		else
+			update_path_absent_authoritative "$source" || return 1
+			[ "$rel" != settings/settings.json ] || return 1
+			if [ "$pass" = apply ] && { [ "$rel" = tmp/mac_shield.db ] || [ -n "$mode" ]; }; then
+				# An absent original must not inherit a bundled database or key.
+				if [ -f "$target" ]; then rm -f "$target" || return 1; fi
+				update_path_absent_authoritative "$target" || return 1
+			fi
+		fi
+	done <<M3_TARGET_USER_FILES
+$BACKUP_LIST
+M3_TARGET_USER_FILES
+}
+
+update_m3_target_trust_identity() {
+	local archived="$TMP_BASE/m3-backup-original-check/recovery-state-evidence/ssh_trust/known_hosts.v1"
+	local identity
+	identity=$(update_m3_mac_identity "$MERV_SSH_TRUST_FILE") &&
+	[ "$(update_m3_mac_identity "$archived")" = "$identity" ] || return 1
+	printf '%s\n' "$identity"
+}
+
+update_m3_target_preflight() (
+	umask 077
+	trust=$(update_m3_target_trust_identity) || return 1
+	live_trust=$MERV_SSH_TRUST_FILE
+	MERV_M3_PROBE_TARGET_TREE=$1
+	MERV_STATE_ROOT=$2
+	MERV_SSH_TRUST_ROOT=$2/ssh_trust
+	MERV_SSH_TRUST_FILE=$MERV_SSH_TRUST_ROOT/known_hosts.v1
+	MERV_SSH_TRUST_PENDING_ROOT=$MERV_SSH_TRUST_ROOT/pending
+	MERV_SSH_TRUST_REQUESTS_ROOT=$MERV_SSH_TRUST_ROOT/requests
+	MERV_SSH_TRUST_STAGING_ROOT=$MERV_SSH_TRUST_ROOT/staging
+	MERV_SSH_TRUST_QUARANTINE_ROOT=$MERV_SSH_TRUST_ROOT/quarantine
+	MERV_SSH_TRUST_LOCK_PATH=$MERV_SSH_TRUST_ROOT/state.lock
+	MERV_SSH_TRUST_TEST_MODE=0
+	MERV_SSH_PREFLIGHT_ENDPOINT_MAP=
+	export MERV_M3_PROBE_TARGET_TREE
+	update_path_absent_authoritative "$MERV_SSH_TRUST_ROOT" &&
+	mkdir "$MERV_SSH_TRUST_ROOT" || return 1
+	if [ "$trust" != absent ]; then
+		cp "$live_trust" "$MERV_SSH_TRUST_FILE" &&
+		[ "$(update_m3_sha256 "$MERV_SSH_TRUST_FILE")" = "$trust" ] || return 1
+	fi
+	local nodes
+	nodes=$(merv_node_list "$1/settings/settings.json") &&
+	[ "$nodes" = "${UPDATE_M3_NODES:-}" ] &&
+	merv_ssh_preflight_settings_file "$1/settings/settings.json"
+)
+
+update_m3_target_binding() {
+	local inventory journal trust
+	inventory=$(update_m3_sha256 "$1") &&
+	journal=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") &&
+	trust=$(update_m3_target_trust_identity) || return 1
+	printf '%s\n' "$UPDATE_RUN_ID|$UPDATE_M3_ARCHIVE_SHA256|$UPDATE_BACKUP_ID|$UPDATE_M3_ORIGINAL_BACKUP_SHA256|$UPDATE_M3_ORIGINAL_META_SHA256|$UPDATE_M3_TEARDOWN_COMPLETION|$journal|$trust|$inventory"
+}
+
+update_m3_target_tree_valid() {
+	update_m3_boot_private_dir "$1" &&
+	update_stage_core_valid "$1" && update_tree_valid "$1" &&
+	[ -x "$1/install.sh" ] && [ -x "$1/functions/mervlan_boot.sh" ]
+}
+
+# A failed admission invalidates the in-memory seal. The evidence stays in RAM.
+update_m3_target_tree_ready() {
+	local tree="$TMP_BASE/updated_tree" proof="$TMP_BASE/m3-target-proof" binding
+	if [ -n "$UPDATE_M3_TARGET_TREE_SEAL" ] &&
+	   update_m3_teardown_authority && update_m3_boot_private_dir "$proof" &&
+	   update_m3_target_tree_valid "$tree" &&
+	   binding=$(update_m3_target_binding "$proof/inventory") &&
+	   [ "$binding" = "$UPDATE_M3_TARGET_TREE_SEAL" ] &&
+	   ( update_m3_target_inventory "$tree" | cmp -s - "$proof/inventory" ) &&
+	   update_m3_teardown_authority && update_m3_hold_clear; then
+		return 0
+	fi
+	UPDATE_M3_TARGET_TREE_SEAL=
+	return 1
+}
+
+update_m3_build_target_tree() {
+	local tree="$TMP_BASE/updated_tree" proof="$TMP_BASE/m3-target-proof" seal boot
+	UPDATE_M3_TARGET_TREE_SEAL=
+	UPDATE_PRESERVE_TMP=1
+	update_m3_target_inputs_valid && update_m3_target_capacity &&
+	update_path_absent_authoritative "$tree" && update_path_absent_authoritative "$proof" &&
+	(umask 077; mkdir "$tree" "$proof") &&
+	cp -a "$STAGE_DIR"/. "$tree"/ && chmod 700 "$tree" &&
+	update_m3_trees_equal "$STAGE_DIR" "$tree" &&
+	update_normalize_script_permissions "$tree" &&
+	update_m3_target_user_data "$tree" prepare || return 1
+	# Check every non-overlay entry against the normalized, verified copy.
+	(umask 077; set -C; update_m3_target_inventory "$tree" "$BACKUP_LIST" >"$proof/payload") &&
+	update_m3_target_user_data "$tree" apply &&
+	boot=$(json_get_section_value General BOOT_ENABLED "$UPDATE_ORIGINAL_DIR/settings/settings.json") || return 1
+	case "$boot" in 0|1) ;; *) return 1 ;; esac
+	[ "$(json_get_section_value General BOOT_ENABLED "$tree/settings/settings.json")" = "$boot" ] &&
+	update_m3_target_tree_valid "$tree" &&
+	(umask 077; set -C; update_m3_target_inventory "$tree" >"$proof/inventory") &&
+	awk -v overlays="$BACKUP_LIST" '
+		BEGIN { n=split(overlays,list,"\n"); for (i=1; i<=n; i++) skip["./" list[i]]=1 }
+		$2 !~ /^-/ || !($1 in skip)
+	' "$proof/inventory" | cmp -s - "$proof/payload" &&
+	seal=$(update_m3_target_binding "$proof/inventory") &&
+	update_m3_teardown_authority && update_m3_hold_clear &&
+	[ "$(update_m3_sha256 "$MERV_SSH_HOSTKEY_PROBE_CMD")" = "$UPDATE_M3_PROBE_LAUNCHER_SHA256" ] &&
+	update_m3_target_preflight "$tree" "$proof" || return 1
+	UPDATE_M3_TARGET_TREE_SEAL=$seal
+	MERVLAN_UPDATED_TREE_DIR=$tree
+	PRE_BOOT_ENABLED=$boot
+}
+# END M3 VERIFIED TARGET ASSEMBLY
+
+# BEGIN M3 PERSISTENT ACTIVATION
+UPDATE_M3_ACTIVATION_ATTEMPTED=0
+UPDATE_M3_ACTIVATION_COMPLETE=0
+
+update_m3_activation_paths_valid() {
+	case "$MERV_BASE" in */|/jffs|/jffs/addons|/tmp|'') return 1 ;; esac
+	[ "$MERVLAN_BACKUP_DIR" = "${MERV_BASE%/*}/mervlan_backups" ] &&
+	[ "$MERVLAN_BACKUP_DIR" != "$MERV_BASE" ] &&
+	[ "$UPDATE_JFFS_STAGE" = "$MERVLAN_BACKUP_DIR/.mervlan.new.$$" ] &&
+	[ "$UPDATE_JFFS_OLD" = "$MERVLAN_BACKUP_DIR/.mervlan.old.$$" ] &&
+	[ "$MERV_MAINTENANCE_RECOVERY_ROOT" = "$MERVLAN_BACKUP_DIR" ] &&
+	[ "$MERV_MAINTENANCE_RECOVERY_MARKER" = "$MERVLAN_BACKUP_DIR/.mervlan.recovery" ] &&
+	merv_owner_lock_path_chain_safe "$MERV_BASE" &&
+	merv_owner_lock_path_chain_safe "$MERVLAN_BACKUP_DIR" &&
+	[ -d "${MERV_BASE%/*}" ] && [ -d "$MERVLAN_BACKUP_DIR" ] &&
+	[ -r "$MERVLAN_BACKUP_DIR" ] && [ -x "$MERVLAN_BACKUP_DIR" ] &&
+	update_path_absent_authoritative "$MERV_MAINTENANCE_RECOVERY_MARKER"
+}
+
+update_m3_activation_same_fs() {
+	local path fs backup_fs
+	backup_fs=$(df -Pk "$MERVLAN_BACKUP_DIR" | awk 'NR==2 && NF==6 {print $1, $6}') || return 1
+	[ -n "$backup_fs" ] || return 1
+	for path in "${MERV_BASE%/*}" "$@"; do
+		fs=$(df -Pk "$path" | awk 'NR==2 && NF==6 {print $1, $6}') &&
+		[ "$fs" = "$backup_fs" ] || return 1
+	done
+}
+
+update_m3_activation_capacity() {
+	local target original evidence stats total available reserve
+	target=$(update_path_size_kb "$TMP_BASE/updated_tree") &&
+	original=$(update_path_size_kb "$UPDATE_ORIGINAL_DIR") &&
+	evidence=$(update_path_size_kb "$TMP_BASE/m3-backup-original-check/recovery-state-evidence") &&
+	stats=$(update_fs_stats_kb "$MERVLAN_BACKUP_DIR") || return 1
+	total=${stats%%|*}; available=${stats#*|}
+	case "$target:$original:$evidence:$total:$available:$UPDATE_JFFS_RESERVE_KB" in
+		*[!0-9:]*|:*|*::*|*:|0*:*|*:0[0-9]*:*|*:0[0-9]*) return 1 ;;
+	esac
+	[ "${#target}" -le 7 ] && [ "${#original}" -le 7 ] && [ "${#evidence}" -le 7 ] &&
+	[ "${#total}" -le 9 ] && [ "${#available}" -le 9 ] && [ "${#UPDATE_JFFS_RESERVE_KB}" -le 9 ] &&
+	[ "$original" -gt 0 ] && [ "$evidence" -gt 0 ] &&
+	[ "$total" -gt 0 ] && [ "$available" -le "$total" ] || return 1
+	# Recovery needs room for an independent original copy while both
+	# forward slots are still on flash.
+	reserve=$((total / 20))
+	[ "$reserve" -ge 2048 ] || reserve=2048
+	[ "$reserve" -ge "$UPDATE_JFFS_RESERVE_KB" ] || reserve=$UPDATE_JFFS_RESERVE_KB
+	[ "$available" -ge "$((target + original + evidence + reserve))" ]
+}
+
+update_m3_activation_inode() {
+	local entry
+	[ ! -L "$1" ] && [ -d "$1" ] && entry=$(LC_ALL=C ls -di "$1") || return 1
+	entry=${entry%% *}
+	case "$entry" in ''|*[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$entry"
+}
+
+update_m3_activation_inventory_matches() {
+	local proof="$TMP_BASE/m3-target-proof/inventory"
+	[ "$(update_m3_sha256 "$proof")" = "$UPDATE_M3_ACTIVATION_INVENTORY" ] &&
+	( update_m3_target_inventory "$1" | cmp -s - "$proof" )
+}
+
+# Only the canonical controller can advance the two forward renames. This
+# predicate remains valid with the installation displaced.
+update_m3_activation_authority() {
+	local quiesce stat
+	[ "${UPDATE_M3_PUBLICATION_BLOCKED:-0}:${UPDATE_NODES_TOUCHED:-0}" = 0:0 ] &&
+	IFS= read -r stat </proc/self/stat && [ "${stat%% *}" = "$$" ] &&
+	update_m3_boot_controller_valid && update_m3_context_valid &&
+	[ "$(update_m3_sha256 "$0")" = "$UPDATE_M3_BOOT_CONTROLLER_HASH" ] &&
+	[ "$(merv_update_maintenance_lock_path)" = "$UPDATE_MAINTENANCE_LOCK" ] &&
+	update_m3_repair_barriers_valid &&
+	quiesce=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") &&
+	[ "$quiesce" = "${1-$quiesce}" ] &&
+	[ "$UPDATE_M3_VERIFY_BINDING" = "$(update_m3_verify_binding "$quiesce")" ] &&
+	[ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$UPDATE_M3_ACTIVATION_JOURNAL" ] || return 1
+	update_m3_publication_classify
+	[ "$UPDATE_M3_PUBLICATION_STATE:$MERV_UPDATE_COMBINED_BINDING" = "activation-started:$UPDATE_M3_ACTIVATION_BINDING" ] &&
+	update_m3_activation_paths_valid && update_m3_hold_clear
+}
+
+update_m3_activation_installed_valid() {
+	update_path_absent_authoritative "$UPDATE_JFFS_STAGE" &&
+	update_m3_activation_same_fs "$MERV_BASE" "$UPDATE_JFFS_OLD" &&
+	[ "$(update_m3_activation_inode "$UPDATE_JFFS_OLD")" = "$UPDATE_M3_ACTIVATION_ORIGINAL_INODE" ] &&
+	[ "$(update_m3_activation_inode "$MERV_BASE")" = "$UPDATE_M3_ACTIVATION_STAGE_INODE" ]
+}
+
+# Private handoff for the next milestone. The journal still fences runtime.
+update_m3_activation_ready() {
+	[ "$UPDATE_M3_ACTIVATION_COMPLETE" = 1 ] &&
+	update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
+	update_m3_publication_backup_valid && update_m3_activation_installed_valid &&
+	update_m3_activation_inventory_matches "$MERV_BASE" && update_m3_activation_authority
+}
+
+update_m3_activate_target() {
+	local tree="$TMP_BASE/updated_tree" journal
+	[ "$UPDATE_M3_ACTIVATION_ATTEMPTED" = 0 ] || return 1
+	UPDATE_M3_ACTIVATION_ATTEMPTED=1
+	readonly UPDATE_M3_ACTIVATION_ATTEMPTED
+	update_mark_recovery_required
+	update_m3_target_tree_ready &&
+	[ "${UPDATE_ACTIVATION_STARTED:-1}:${DESTRUCTIVE_TOUCHED:-1}:${UPDATE_NODES_TOUCHED:-0}" = 0:0:0 ] &&
+	[ "${BACKUP_READY:-0}:${UPDATE_BACKUP_ARCHIVE_OK:-0}" = 1:1 ] &&
+	[ "$UPDATE_BACKUP_FINAL" = "$MERVLAN_BACKUP_DIR/$UPDATE_BACKUP_ID" ] &&
+	update_m3_activation_paths_valid && merv_maintenance_recovery_direct_gate &&
+	update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
+	update_path_absent_authoritative "$UPDATE_JFFS_STAGE" &&
+	update_path_absent_authoritative "$UPDATE_JFFS_OLD" &&
+	update_m3_activation_same_fs "$MERV_BASE" && update_m3_activation_capacity &&
+	UPDATE_M3_ACTIVATION_ORIGINAL_INODE=$(update_m3_activation_inode "$MERV_BASE") || return 1
+	update_m3_publication_classify
+	[ "$UPDATE_M3_PUBLICATION_STATE" = repair-verified ] || return 1
+	UPDATE_M3_ACTIVATION_BINDING=$MERV_UPDATE_COMBINED_BINDING
+	UPDATE_M3_ACTIVATION_INVENTORY=${UPDATE_M3_TARGET_TREE_SEAL##*|}
+	readonly UPDATE_M3_ACTIVATION_BINDING UPDATE_M3_ACTIVATION_INVENTORY UPDATE_M3_ACTIVATION_ORIGINAL_INODE
+	update_m3_teardown_authority && update_m3_hold_clear &&
+	merv_update_combined_transition activation-started "$UPDATE_RUN_ID" "$TMP_BASE" "$UPDATE_M3_ARCHIVE_SHA256" \
+		"$UPDATE_BACKUP_ID" "$UPDATE_M3_ORIGINAL_BACKUP_SHA256" "$UPDATE_M3_ORIGINAL_META_SHA256" &&
+	journal=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") &&
+	update_m3_publication_recovery_ready && update_m3_publication_readback activation-started &&
+	[ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$journal" ] || return 1
+	UPDATE_M3_ACTIVATION_JOURNAL=$journal
+	readonly UPDATE_M3_ACTIVATION_JOURNAL
+	UPDATE_ACTIVATION_STARTED=1
+
+	update_m3_activation_authority && merv_maintenance_recovery_direct_gate &&
+	update_path_absent_authoritative "$UPDATE_JFFS_STAGE" &&
+	update_path_absent_authoritative "$UPDATE_JFFS_OLD" &&
+	(umask 077; mkdir "$UPDATE_JFFS_STAGE") &&
+	cp -a "$tree"/. "$UPDATE_JFFS_STAGE"/ &&
+	UPDATE_M3_ACTIVATION_STAGE_INODE=$(update_m3_activation_inode "$UPDATE_JFFS_STAGE") &&
+	update_m3_activation_inventory_matches "$UPDATE_JFFS_STAGE" &&
+	sync && update_m3_publication_backup_valid &&
+	update_m3_activation_same_fs "$MERV_BASE" "$UPDATE_JFFS_STAGE" &&
+	[ "$(update_m3_activation_inode "$MERV_BASE")" = "$UPDATE_M3_ACTIVATION_ORIGINAL_INODE" ] &&
+	[ "$(update_m3_activation_inode "$UPDATE_JFFS_STAGE")" = "$UPDATE_M3_ACTIVATION_STAGE_INODE" ] &&
+	update_path_absent_authoritative "$UPDATE_JFFS_OLD" &&
+	update_m3_activation_authority &&
+	update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
+	mv "$MERV_BASE" "$UPDATE_JFFS_OLD" || return 1
+	readonly UPDATE_M3_ACTIVATION_STAGE_INODE
+	DESTRUCTIVE_TOUCHED=1
+
+	sync && update_path_absent_authoritative "$MERV_BASE" &&
+	[ "$(update_m3_activation_inode "$UPDATE_JFFS_OLD")" = "$UPDATE_M3_ACTIVATION_ORIGINAL_INODE" ] &&
+	update_m3_activation_same_fs "$UPDATE_JFFS_OLD" "$UPDATE_JFFS_STAGE" &&
+	[ "$(update_m3_activation_inode "$UPDATE_JFFS_STAGE")" = "$UPDATE_M3_ACTIVATION_STAGE_INODE" ] &&
+	update_m3_activation_inventory_matches "$UPDATE_JFFS_STAGE" &&
+	update_path_absent_authoritative "$MERV_BASE" &&
+	update_m3_activation_authority &&
+	update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
+	mv "$UPDATE_JFFS_STAGE" "$MERV_BASE" &&
+	sync && update_m3_activation_installed_valid &&
+	update_m3_activation_inventory_matches "$MERV_BASE" &&
+	update_m3_activation_authority || return 1
+	UPDATE_M3_ACTIVATION_COMPLETE=1
+	readonly UPDATE_M3_ACTIVATION_COMPLETE
+}
+# END M3 PERSISTENT ACTIVATION
+
+# BEGIN M3 TARGET RUNTIME
+UPDATE_M3_RUNTIME_COMPLETE=
+unset _m3_live_rollback
+
+# Verify the source used by the final readback, including the installed
+# assets that the public projection is compared against.
+update_m3_runtime_code_valid() {
+	local path digest file dir=$_update_private_dir/target-runtime
+	update_m3_boot_private_dir "$dir" &&
+	[ "$(update_m3_sha256 "$dir/code")" = "$UPDATE_M3_RUNTIME_CODE" ] || return 1
+	while IFS=' ' read -r digest path; do
+		file=$MERV_BASE/$path
+		merv_owner_lock_path_chain_safe "${file%/*}" &&
+		[ "$(update_m3_sha256 "$file")" = "$digest" ] || return 1
+	done <"$dir/code"
+}
+
+update_m3_runtime_authority() {
+	update_m3_activation_authority "$UPDATE_M3_RUNTIME_QUIESCE" &&
+	update_path_absent_authoritative "$UPDATE_JFFS_STAGE" &&
+	[ "$(update_m3_activation_inode "$MERV_BASE")" = "$UPDATE_M3_ACTIVATION_STAGE_INODE" ] &&
+	[ "$(update_m3_activation_inode "$UPDATE_JFFS_OLD")" = "$UPDATE_M3_ACTIVATION_ORIGINAL_INODE" ] &&
+	[ "$(update_m3_target_trust_identity)" = "$UPDATE_M3_RUNTIME_TRUST" ] &&
+	merv_owner_v2_matches "$LOCKDIR/vlan_event.lock" "$$" "$MERV_UPDATE_OWNER_START" "$UPDATE_M3_RUNTIME_HEAL" /proc &&
+	update_m3_runtime_fence_matches
+}
+
+update_m3_runtime_fence_matches() {
+	local fence="$MERV_STATE_ROOT/target-runtime.started"
+	[ -n "${UPDATE_M3_RUNTIME_BOOT_ID:-}" ] && [ ! -L "$fence" ] &&
+	[ -d "$fence" ] && [ ! -L "$fence/boot" ] && [ -f "$fence/boot" ] &&
+	printf '%s|%s\n' "$UPDATE_M3_RUNTIME_BOOT_ID" "$UPDATE_M3_ACTIVATION_BINDING" |
+		cmp -s - "$fence/boot"
+}
+
+update_m3_runtime_fence_identity() {
+	local fence="$MERV_STATE_ROOT/target-runtime.started" inode digest
+	if update_path_absent_authoritative "$fence"; then
+		printf '%s\n' absent
+	else
+		update_m3_runtime_fence_matches &&
+		inode=$(update_m3_activation_inode "$fence") &&
+		digest=$(update_m3_sha256 "$fence/boot") || return 1
+		printf '%s|%s\n' "$inode" "$digest"
+	fi
+}
+
+update_m3_runtime_fence_publish() (
+	local fence="$MERV_STATE_ROOT/target-runtime.started" stage
+	umask 077
+	stage=$(mktemp -d "$fence.new.XXXXXX") || return 1
+	trap 'rm -f "$stage/boot"; rmdir "$stage" 2>/dev/null || :' EXIT
+	printf '%s|%s\n' "$UPDATE_M3_RUNTIME_BOOT_ID" "$UPDATE_M3_ACTIVATION_BINDING" >"$stage/boot" &&
+	update_path_absent_authoritative "$fence" && mv "$stage" "$fence" && sync &&
+	update_m3_runtime_fence_matches
+)
+
+update_m3_runtime_child() {
+	local entry=$1 arg=$2 pid start grant_rc=0 wait_rc=0 hash probe quiesce
+	local dir=$_update_private_dir/target-runtime previous=${_m3_runtime_workers:-uncertain} grant
+	grant="$dir/${entry##*/}.$arg"
+	update_m3_runtime_authority || return 1
+	if ! update_path_absent_authoritative "$grant"; then
+		_m3_runtime_workers=uncertain
+		return 1
+	fi
+	[ "$(update_m3_sha256 "$dir/code")" = "$UPDATE_M3_RUNTIME_CODE" ] || return 1
+	hash=$(awk -v entry="$entry" '$2==entry {print $1}' "$dir/code") &&
+	probe=$(awk '$2=="functions/hw_probe.sh" {print $1}' "$dir/code") &&
+	[ -n "$hash" ] && [ -n "$probe" ] || return 1
+	quiesce=$UPDATE_M3_RUNTIME_QUIESCE
+	_m3_runtime_workers=uncertain
+	env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin \
+		MERV_BASE="$MERV_BASE" MERV_SKIP_NODE_SYNC=1 MERV_STATE_ROOT="$MERV_STATE_ROOT" \
+		MERV_STATE_ROOT_OVERRIDE="$MERV_STATE_ROOT" MERVLAN_RUNTIME_TMP_OVERRIDE="$TMP_DIR" \
+		MERV_UPDATE_OWNER=1 MERV_UPDATE_OWNER_PID="$$" MERV_UPDATE_OWNER_START="$MERV_UPDATE_OWNER_START" \
+		MERV_UPDATE_OWNER_NONCE="$MERV_UPDATE_OWNER_NONCE" MERVLAN_MAINTENANCE_LOCK_OVERRIDE="$UPDATE_MAINTENANCE_LOCK" \
+		MERV_MAC_DB_ACTIVE="$MERV_MAC_DB_ACTIVE" MERV_MAC_DB_JFFS="$MERV_MAC_DB_JFFS" \
+		MERV_DHCP_HOLD_STATE_ROOT="$MERV_DHCP_HOLD_STATE_ROOT" MERV_DHCP_HOLD_LEGACY_MARKER="$MERV_DHCP_HOLD_LEGACY_MARKER" \
+		MERV_M3_RT_DIR="$dir" MERV_M3_RT_CONTROLLER="$_update_private_dir" \
+		MERV_M3_RT_CONTROLLER_HASH="$UPDATE_M3_BOOT_CONTROLLER_HASH" MERV_M3_RT_CODE="$UPDATE_M3_RUNTIME_CODE" \
+		MERV_M3_RT_RUN="$UPDATE_RUN_ID" MERV_M3_RT_BINDING="$UPDATE_M3_ACTIVATION_BINDING" \
+		MERV_M3_RT_JOURNAL="$UPDATE_M3_ACTIVATION_JOURNAL" MERV_M3_RT_QUIESCE="$quiesce" \
+		MERV_M3_RT_BOOT="$UPDATE_M3_RUNTIME_BOOT" MERV_M3_RT_ENTRY_HASH="$hash" MERV_M3_RT_PROBE_HASH="$probe" \
+		MERV_M3_RT_SHA256_PROVIDER="$UPDATE_M3_SHA256_PROVIDER" \
+		MERV_M3_RT_ACTION_PID="$UPDATE_M3_REPAIR_ACTION_PID" MERV_M3_RT_ACTION_START="$UPDATE_RC3_ACTION_BARRIER_START" \
+		MERV_M3_RT_ACTION_NONCE="$UPDATE_RC3_ACTION_BARRIER_NONCE" MERV_M3_RT_MANAGER_NONCE="$UPDATE_RC3_MANAGER_BARRIER_NONCE" \
+		MERV_M3_RT_HEAL_NONCE="$UPDATE_M3_RUNTIME_HEAL" \
+		/bin/sh -c '
+			entry=$1 arg=$2
+			case "$entry:$arg" in
+				uninstall.sh:reinstall|install.sh:reinstall|functions/mervlan_boot.sh:setupenable) ;;
+				functions/mervlan_boot.sh:enable) [ "$MERV_M3_RT_BOOT" = 1 ] || exit 1 ;;
+				functions/mervlan_boot.sh:disable) [ "$MERV_M3_RT_BOOT" = 0 ] || exit 1 ;;
+				*) exit 1 ;;
+			esac
+			grant="$MERV_M3_RT_DIR/${entry##*/}.$arg"
+			attempt=0
+			while [ "$attempt" -lt 30 ]; do
+				[ ! -L "$grant" ] && [ -f "$grant" ] && break
+				kill -0 "$MERV_UPDATE_OWNER_PID" 2>/dev/null || exit 1
+				sleep 1
+				attempt=$((attempt + 1))
+			done
+			{
+				IFS= read -r pid && IFS= read -r MERV_M3_RT_CHILD_START &&
+				[ "$pid" = "$$" ]
+			} <"$grant" || exit 1
+			# Authenticate code before the entrypoint can source it. Only
+			# reinstall publishes the public asset inputs.
+			hash_file() {
+				local line
+				[ ! -L "$1" ] && [ -f "$1" ] || return 1
+				case "$MERV_M3_RT_SHA256_PROVIDER" in
+					sum) line=$(sha256sum "$1") && printf "%s\n" "${line%% *}" ;;
+					openssl) line=$(openssl dgst -sha256 "$1") && printf "%s\n" "${line##* }" ;;
+					*) return 1 ;;
+				esac
+			}
+			[ "$(hash_file "$MERV_M3_RT_DIR/code")" = "$MERV_M3_RT_CODE" ] &&
+			[ -x "$MERV_BASE/$entry" ] && [ -x "$MERV_BASE/functions/hw_probe.sh" ] || exit 1
+			for path in functions settings templates; do
+				[ ! -L "$MERV_BASE/$path" ] && [ -d "$MERV_BASE/$path" ] || exit 1
+			done
+			# Detect added optional shell inputs as well as missing ones.
+			paths=$(cd "$MERV_BASE" && find functions settings templates ! -type d -name "*.sh" -print) &&
+			paths=$(printf "%s\n" "$paths" | LC_ALL=C sort) &&
+			expected=$(awk "\$2 ~ /^(functions|settings|templates)\// && \$2 ~ /[.]sh\$/ { print \$2 }" "$MERV_M3_RT_DIR/code") &&
+			[ "$paths" = "$expected" ] || exit 1
+			while IFS=" " read -r digest path; do
+				case "$path" in
+					www/*|docs/*|mervlan.asp|changelog.txt) [ "$entry" = install.sh ] || continue ;;
+				esac
+				parent=${path%/*}
+				while [ "$parent" != "$path" ]; do
+					[ ! -L "$MERV_BASE/$parent" ] && [ -d "$MERV_BASE/$parent" ] || exit 1
+					path_parent=${parent%/*}
+					[ "$path_parent" != "$parent" ] || break
+					parent=$path_parent
+				done
+				[ "$(hash_file "$MERV_BASE/$path")" = "$digest" ] || exit 1
+			done <"$MERV_M3_RT_DIR/code"
+			MERV_M3_RT_CHILD_PID=$pid
+			export MERV_M3_RT_CHILD_PID MERV_M3_RT_CHILD_START
+			exec /bin/sh "$MERV_BASE/$entry" "$arg"
+		' m3-target-launch "$entry" "$arg" </dev/null &
+	pid=$!
+	if start=$(merv_identity_proc_start "$pid") &&
+	   merv_update_combined_owner_valid "$UPDATE_RUN_ID" && update_m3_repair_barriers_valid; then
+		(umask 077; set -C
+		 printf '%s\n' "$pid" "$start" "$entry" "$arg" "$hash" "$probe" \
+			"$UPDATE_M3_RUNTIME_CODE" "$UPDATE_M3_RUNTIME_BOOT" "$UPDATE_M3_ACTIVATION_JOURNAL" "$quiesce" "$UPDATE_M3_ACTIVATION_BINDING" \
+			"$UPDATE_MAINTENANCE_LOCK" "$$" "$MERV_UPDATE_OWNER_START" "$MERV_UPDATE_OWNER_NONCE" \
+			"$UPDATE_M3_REPAIR_ACTION_PID" "$UPDATE_RC3_ACTION_BARRIER_START" "$UPDATE_RC3_ACTION_BARRIER_NONCE" \
+			"$UPDATE_RC3_MANAGER_BARRIER_NONCE" "$UPDATE_M3_RUNTIME_HEAL" "$UPDATE_M3_BOOT_CONTROLLER_HASH" \
+			>"$dir/grant.new" &&
+		 mv -f "$dir/grant.new" "$grant") || grant_rc=$?
+	else
+		grant_rc=1
+	fi
+	wait "$pid" || wait_rc=$?
+	# Only the pinned installer distinguishes preflight or settled readback
+	# failure (1 or 5) from failures during its mutation span. Local boot
+	# and uninstall helpers can flatten nested failures into status 1.
+	case "$grant_rc:$entry:$wait_rc" in
+		0:*:0|0:install.sh:1|0:install.sh:5) _m3_runtime_workers=settled ;;
+		0:*) return "$wait_rc" ;;
+		*:1)
+			if update_path_absent_authoritative "$grant"; then
+				_m3_runtime_workers=$previous
+			fi ;;
+		*:0) ;;
+		*) return "$wait_rc" ;;
+	esac
+	[ "$grant_rc" = 0 ] || return "$grant_rc"
+	[ "$wait_rc" = 0 ] || return "$wait_rc"
+	update_m3_runtime_authority
+}
+
+update_m3_runtime_mac_valid() {
+	[ "$(update_m3_mac_identity "$MERV_MAC_DB_ACTIVE")" = "$UPDATE_M3_RUNTIME_MAC" ] &&
+	[ "$(update_m3_mac_identity "$MERV_MAC_DB_JFFS")" = "$UPDATE_M3_RUNTIME_MAC" ]
+}
+
+update_m3_runtime_restore_mac() {
+	local db current temp src=$BACKUP_DIR/tmp/mac_shield.db
+	update_m3_teardown_mac_saved_valid || return 1
+	for db in "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS"; do
+		update_m3_runtime_authority && current=$(update_m3_mac_identity "$db") || return 1
+		[ "$current" = "$UPDATE_M3_RUNTIME_MAC" ] && continue
+		if [ "$UPDATE_M3_RUNTIME_MAC" = absent ]; then
+			rm -f "$db" || return 1
+		else
+			merv_owner_lock_path_chain_safe "${db%/*}" && mkdir -p "${db%/*}" &&
+			temp=$(mktemp "${db%/*}/.mervlan-target-mac.XXXXXX") || return 1
+			if ! { cp -p "$src" "$temp" && [ "$(update_m3_sha256 "$temp")" = "$UPDATE_M3_RUNTIME_MAC" ] &&
+				update_m3_runtime_authority && mv -f "$temp" "$db"; }; then
+				rm -f "$temp"
+				return 1
+			fi
+		fi
+	done
+	sync && update_m3_runtime_mac_valid
+}
+
+# Reuse the read side of R3B projection and hook verification in a clean
+# shell. Extract definitions from the pinned cached executable, never from
+# its output or from an unverified installed library.
+update_m3_runtime_verify() {
+	local dir=$_update_private_dir/target-runtime cached="$MERVLAN_BACKUP_DIR/recover.sh"
+	update_m3_runtime_authority && update_m3_runtime_code_valid && update_m3_runtime_mac_valid &&
+	update_m3_publication_recovery_ready &&
+	[ "$(update_m3_sha256 "$dir/hardware.identity")" = "$UPDATE_M3_RUNTIME_HARDWARE" ] || return 1
+	env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin MERV_BASE="$MERV_BASE" MERV_STATE_ROOT="$MERV_STATE_ROOT" \
+		MERV_MAC_DB_ACTIVE="$MERV_MAC_DB_ACTIVE" MERV_MAC_DB_JFFS="$MERV_MAC_DB_JFFS" \
+		/bin/sh -s "$dir" "$cached" "$UPDATE_M3_RUNTIME_BOOT" <<'M3_TARGET_VERIFY' || return 1
+_rr_work=$1 _rr_enabled=$3 _rr_tree=$MERV_BASE _rr_live=$MERV_BASE
+_rr_fail() { printf '[MerVLAN Update] Target runtime verification failed: %s\n' "$1" >&2; exit 1; }
+_rr_authority() { return 1; } # Disallow all publication paths in this reader.
+sed -n '/^_rr_file_equal() {$/,/^_rr_hold_clear() {$/ { /^_rr_hold_clear() {$/!p; };
+	/^_rr_hook() {$/,/^}$/p' "$2" >"$_rr_work/readback.sh" &&
+. "$_rr_work/readback.sh" || _rr_fail 'Recovery verifier'
+for lib in var_settings log_settings lib_owner_lock lib_json lib_radio lib_ssh lib_mervqt lib_ssid_filter lib_br0_guard mac_shield_snapshot; do
+	. "$MERV_BASE/settings/$lib.sh" || _rr_fail "$lib"
+done
+. "$MERV_BASE/templates/mervlan_templates.sh" &&
+. /usr/sbin/helper.sh || _rr_fail 'templates or Merlin helpers'
+sed -n '/^install_path_present() {$/,/^}$/p;
+	/^install_path_chain_safe() {$/,/^}$/p;
+	/^install_external_webui_root_validate() {$/,/^}$/p' "$MERV_BASE/install.sh" >"$_rr_work/webroot.sh" &&
+. "$_rr_work/webroot.sh" || _rr_fail 'public root verifier'
+_rr_menu_generated=/tmp/menuTree.js
+_rr_menu_effective=/www/require/modules/menuTree.js
+# Run only the pure catalog generator against scratch output. Reinstall
+# already ran the hardware probe and published the live catalog.
+sed -n '/^merv_generate_public_hardware_profiles() {$/,/^}$/p' "$MERV_BASE/functions/hw_probe.sh" >"$_rr_work/catalog.sh" &&
+/bin/sh -c 'MERV_BASE=$1 PUBLIC_SETTINGS_DIR=$2; . "$2/catalog.sh" && merv_generate_public_hardware_profiles' \
+	m3-target-catalog "$MERV_BASE" "$_rr_work" || _rr_fail catalog
+{
+	IFS= read -r raw && IFS= read -r model
+} <"$_rr_work/hardware.identity" || _rr_fail hardware
+printf '%s\n' "$raw" "$model" | cmp -s - "$_rr_work/hardware.identity" || _rr_fail hardware
+[ -n "$model" ] && [ -n "$raw" ] && [ "$(nvram get productid)" = "$raw" ] &&
+[ ! -L "$SETTINGS_FILE" ] && [ -f "$SETTINGS_FILE" ] &&
+[ "$(json_get_flag MODEL '' "$SETTINGS_FILE")" = "$model" ] &&
+[ "$(json_get_flag PRODUCTID '' "$SETTINGS_FILE")" = "$model" ] &&
+[ "$(json_get_section_value General BOOT_ENABLED "$SETTINGS_FILE")" = "$_rr_enabled" ] &&
+[ "$(json_get_flag IS_NODE '' "$SETTINGS_FILE")" = 0 ] &&
+[ ! -e "$MERV_BASE/.is_node" ] && [ ! -L "$MERV_BASE/.is_node" ] || _rr_fail 'hardware identity, boot setting or MAIN role'
+_rr_public_projection || _rr_fail 'public projection'
+_rr_hook "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" 1 &&
+_rr_hook "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" 1 &&
+_rr_hook "$TEMPLATE_SERVICES" "$SERVICES_START" "$_rr_enabled" || _rr_fail hooks
+_rr_cru=$(merv_cmd cru) && _rr_cron=$("$_rr_cru" l) || _rr_fail cron
+printf '%s\n' "$_rr_cron" | awk -v enabled="$_rr_enabled" -v path="$_rr_live/functions/heal_event.sh" '
+	/mervlan_health/ || index($0, path " cron") {
+		seen++
+		if ($1=="*/5" && $2=="*" && $3=="*" && $4=="*" && $5=="*" && $6==path &&
+		    $7=="cron" && $8=="#mervlan_health#" && NF==8) exact++
+	}
+	END { exit !(enabled==1 ? seen==1 && exact==1 : seen==0) }
+' || _rr_fail cron
+_rr_pairs=$(merv_qt_expected_iface_vid_list) &&
+_rr_dump=$(_merv_ebtables_get_dump) || _rr_fail 'rule inventory'
+for chain in FORWARD INPUT; do
+	printf '%s\n' "$_rr_dump" | awk -v chain="$chain" '
+		$0 ~ "^Bridge chain: " chain "," || $0 ~ "^ebtables -t filter -P " chain " " { n++ }
+		END { exit !(n==1) }
+	' || _rr_fail 'rule inventory'
+done
+_rr_chain_absent() {
+	printf '%s\n' "$_rr_dump" | awk -v chain="$1" '
+		{ for (i=1; i<=NF; i++) { word=$i; sub(/,$/, "", word); if (word==chain) bad=1 } }
+		END { exit bad }'
+}
+if [ -n "$_rr_pairs" ] || ! _rr_chain_absent "$MERV_QT_CHAIN"; then
+	merv_qt_verify_exact "$_rr_dump" || _rr_fail quarantine
+fi
+if [ "$_rr_enabled" = 1 ]; then
+	merv_mac_shield_verify_exact "$_rr_dump" || _rr_fail 'MAC Shield'
+else
+	_rr_chain_absent "$MERV_MAC_CHAIN" || _rr_fail 'MAC Shield'
+fi
+M3_TARGET_VERIFY
+	update_m3_runtime_authority
+}
+
+update_m3_runtime_target_once() {
+	local dir=$_update_private_dir/target-runtime inventory="$TMP_BASE/m3-target-proof/inventory" action=disable
+	[ "$MERV_BASE" = /jffs/addons/mervlan ] &&
+	[ "$UPDATE_MAINTENANCE_LOCK" = "$LOCKDIR/mervlan_maintenance.lock" ] &&
+	[ "$MERV_MAC_DB_JFFS" = "$MERV_BASE/tmp/mac_shield.db" ] &&
+	[ "$MERV_MAC_DB_ACTIVE" != "$MERV_MAC_DB_JFFS" ] &&
+	[ ! -L "$SETTINGS_FILE" ] && [ "$(json_get_flag IS_NODE '' "$SETTINGS_FILE")" = 0 ] &&
+	update_path_absent_authoritative "$MERV_BASE/.is_node" &&
+	update_m3_teardown_mac_saved_valid &&
+	cmp -s "$UPDATE_ORIGINAL_DIR/settings/settings.json" "$TMP_BASE/m3-backup-original-check/original/settings/settings.json" &&
+	UPDATE_M3_RUNTIME_MAC=$(update_m3_mac_identity "$BACKUP_DIR/tmp/mac_shield.db") &&
+	UPDATE_M3_RUNTIME_TRUST=$(update_m3_target_trust_identity) &&
+	UPDATE_M3_RUNTIME_QUIESCE=$(update_m3_sha256 "$MERV_UPDATE_QUIESCE_FILE") &&
+	UPDATE_M3_RUNTIME_BOOT=$(json_get_section_value General BOOT_ENABLED "$UPDATE_ORIGINAL_DIR/settings/settings.json") &&
+	[ "$UPDATE_M3_RUNTIME_BOOT" = "$PRE_BOOT_ENABLED" ] &&
+	[ "$UPDATE_M3_RUNTIME_BOOT" = "$(json_get_section_value General BOOT_ENABLED "$MERV_BASE/settings/settings.json")" ] || return 1
+	case "$UPDATE_M3_RUNTIME_BOOT" in 1) action=enable ;; 0) ;; *) return 1 ;; esac
+	[ "$(update_m3_sha256 "$inventory")" = "$UPDATE_M3_ACTIVATION_INVENTORY" ] &&
+	(umask 077; set -C
+	 mkdir "$dir" &&
+	 cat "/proc/$$/cmdline" >"$dir/controller.argv" &&
+	 LC_ALL=C awk '
+		$1 ~ /^\.\/(functions|settings|templates)\/.*[.]sh$/ ||
+		$1 ~ /^\.\/(www|docs)\// ||
+		$1 ~ /^\.\/(install\.sh|uninstall\.sh|mervlan\.asp|changelog\.txt)$/ {
+			if ($2 ~ /^-/ && NF==3) { sub(/^\.\//, "", $1); print $3, $1 }
+		}' "$inventory" >"$dir/code") &&
+	update_m3_target_state_valid "$MERV_BASE/settings/lib_update_state.sh" &&
+	# The completion contract covers only these reviewed synchronous paths,
+	# including the probe sourced by reinstall and the atomic boot lifecycle.
+	grep -Fxq 'b73c9103c9cbb44f831476d94618cfba3b08d13dc5a443d69f9afc7f0236345e uninstall.sh' "$dir/code" &&
+	grep -Fxq 'c85d69bfb60653302dd6d10a5e903041541a39a434dd1dcbabb4678b95a78103 install.sh' "$dir/code" &&
+	grep -Fxq '0e40a6a8b504a640ae9cace1595b8418043470dce2bbde28ab9d8c426ab55351 functions/hw_probe.sh' "$dir/code" &&
+	grep -Fxq '05942236773c0275f30f81c60d458c3defe7c6eb162912dc742974f9cbf2287d functions/mervlan_boot.sh' "$dir/code" &&
+	UPDATE_M3_RUNTIME_CODE=$(update_m3_sha256 "$dir/code") &&
+	update_m3_activation_ready &&
+	IFS= read -r UPDATE_M3_RUNTIME_BOOT_ID </proc/sys/kernel/random/boot_id &&
+	printf '%s\n' "$UPDATE_M3_RUNTIME_BOOT_ID" |
+		LC_ALL=C grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
+	readonly UPDATE_M3_RUNTIME_MAC UPDATE_M3_RUNTIME_TRUST UPDATE_M3_RUNTIME_QUIESCE \
+		UPDATE_M3_RUNTIME_BOOT UPDATE_M3_RUNTIME_CODE UPDATE_M3_RUNTIME_BOOT_ID
+
+	# Record the boot before admitting any target mutator. A failed publish
+	# can leave a visible fence that still needs a flush and exact readback.
+	merv_owner_v2_matches "$LOCKDIR/vlan_event.lock" "$$" "$MERV_UPDATE_OWNER_START" "$UPDATE_M3_RUNTIME_HEAL" /proc &&
+	update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" || return 1
+	_m3_runtime_fence=publishing
+	update_m3_runtime_fence_publish || return $?
+	_m3_runtime_fence=published
+	update_m3_runtime_child uninstall.sh reinstall &&
+	update_m3_runtime_child install.sh reinstall &&
+	UPDATE_M3_RUNTIME_HARDWARE=$(update_m3_sha256 "$dir/hardware.identity") &&
+	update_m3_runtime_restore_mac &&
+	update_m3_runtime_child functions/mervlan_boot.sh setupenable &&
+	update_m3_runtime_child functions/mervlan_boot.sh "$action" &&
+	sync && update_m3_runtime_verify || return $?
+	readonly UPDATE_M3_RUNTIME_HARDWARE
+}
+
+# Return 1 for restored, 2 for incomplete Recovery, and 3 for deferred
+# Recovery. A restored original is still a failed Update.
+update_m3_runtime_fail() {
+	local status=$1 fence journal _m3_live_rollback=
+	case "${_m3_runtime_workers:-uncertain}:$heal_clear" in
+		none:1|settled:1) ;;
+		*)
+			error -c cli,vlan "Update failed (status $status). Worker quiescence is unconfirmed. Recovery is deferred until manual reboot."
+			return 3 ;;
+	esac
+	if merv_update_combined_owner_valid "$UPDATE_RUN_ID" &&
+	   [ "$UPDATE_MAINTENANCE_LOCK" = "$LOCKDIR/mervlan_maintenance.lock" ] &&
+	   [ "$(update_m3_sha256 "$0")" = "$UPDATE_M3_BOOT_CONTROLLER_HASH" ] &&
+	   update_m3_rollback_authority finalize &&
+	   journal=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") &&
+	   [ "$journal" = "$UPDATE_M3_ACTIVATION_JOURNAL" ] &&
+	   fence=$(update_m3_runtime_fence_identity) &&
+	   { case "$fence:$_m3_runtime_fence:$_m3_runtime_workers" in
+		   absent:none:none|absent:publishing:none) true ;;
+		   absent:*) false ;;
+		   *:publishing:none|*:published:none|*:published:settled)
+			   sync && [ "$(update_m3_runtime_fence_identity)" = "$fence" ] ;;
+		   *) false ;;
+	     esac; } &&
+	   update_path_absent_authoritative "$LOCKDIR/vlan_event.lock"; then
+		# One execution-local handoff. Never export this value or reuse it
+		# after original Recovery starts, even if Recovery is interrupted.
+		_m3_live_rollback="$$|$MERV_UPDATE_OWNER_START|$MERV_UPDATE_OWNER_NONCE|$UPDATE_RUN_ID|$journal|$fence"
+		_m3_runtime_workers=uncertain
+		if update_m3_rollback_original finalize; then
+			error -c cli,vlan "Update failed (status $status). Original MerVLAN was restored."
+			return 1
+		fi
+	fi
+	error -c cli,vlan "Update failed (status $status). Original Recovery is incomplete."
+	return 2
+}
+
+update_m3_runtime_target() {
+	[ "${UPDATE_M3_RUNTIME_ATTEMPTED:-0}" = 0 ] || return 2
+	UPDATE_M3_RUNTIME_ATTEMPTED=1
+	readonly UPDATE_M3_RUNTIME_ATTEMPTED
+	UPDATE_M3_RUNTIME_COMPLETE=
+	update_mark_recovery_required
+	local rc=1 lock="$LOCKDIR/vlan_event.lock" UPDATE_M3_RUNTIME_HEAL heal_clear=0
+	local _m3_runtime_workers=none _m3_runtime_fence=none
+	if [ "$UPDATE_M3_ACTIVATION_COMPLETE" = 1 ] && update_m3_activation_authority &&
+	   merv_owner_lock_acquire "$lock" 0 0 vlan_event; then
+		UPDATE_M3_RUNTIME_HEAL=$MERV_LOCK_NONCE
+		rc=0
+		update_m3_runtime_target_once || rc=$?
+		if merv_owner_lock_release "$lock" "$UPDATE_M3_RUNTIME_HEAL" &&
+		   update_path_absent_authoritative "$lock"; then
+			heal_clear=1
+		fi
+	elif update_path_absent_authoritative "$lock"; then
+		heal_clear=1
+	fi
+	if [ "$rc" = 0 ]; then
+		[ "$heal_clear" = 1 ] && update_m3_activation_authority || rc=$?
+	fi
+	if [ "$rc" != 0 ]; then
+		update_m3_runtime_fail "$rc"
+		return $?
+	fi
+	UPDATE_M3_RUNTIME_COMPLETE="$UPDATE_M3_ACTIVATION_BINDING|$UPDATE_M3_ACTIVATION_JOURNAL|$UPDATE_M3_RUNTIME_CODE|$UPDATE_M3_RUNTIME_HARDWARE|$UPDATE_M3_RUNTIME_BOOT"
+}
+
+update_m3_target_runtime_ready() {
+	[ -n "${UPDATE_M3_RUNTIME_COMPLETE:-}" ] || return 1
+	# Heal remains fenced by the maintenance journal and owner after the
+	# runtime lock is released. Verify the current handoff, not the projection
+	# already verified under that lock.
+	if [ "$UPDATE_M3_RUNTIME_COMPLETE" = "$UPDATE_M3_ACTIVATION_BINDING|$UPDATE_M3_ACTIVATION_JOURNAL|$UPDATE_M3_RUNTIME_CODE|$UPDATE_M3_RUNTIME_HARDWARE|$UPDATE_M3_RUNTIME_BOOT" ] &&
+	   update_m3_activation_installed_valid &&
+	   update_m3_runtime_fence_matches &&
+	   [ "$(update_m3_target_trust_identity)" = "$UPDATE_M3_RUNTIME_TRUST" ] &&
+	   [ "$(update_m3_sha256 "$_update_private_dir/target-runtime/hardware.identity")" = "$UPDATE_M3_RUNTIME_HARDWARE" ] &&
+	   update_m3_runtime_mac_valid && update_m3_activation_authority; then
+		return 0
+	fi
+	UPDATE_M3_RUNTIME_COMPLETE=
+	return 1
+}
+# END M3 TARGET RUNTIME
+
+# BEGIN M3 TARGET FINALIZATION
+# Only the canonical Update process can publish the target commit.
+# The cached reader must survive both sides of the rename.
+update_m3_finalize_target() {
+	local root=$MERVLAN_BACKUP_DIR journal LIB_UPDATE_STATE_LOADED
+	[ "$UPDATE_M3_RUNTIME_ATTEMPTED" = 1 ] &&
+	[ -n "${UPDATE_M3_RUNTIME_COMPLETE:-}" ] || return 2
+	update_mark_recovery_required
+	! update_pool_state_unresolved || return 2
+	if ! { update_m3_target_runtime_ready &&
+	       update_path_absent_authoritative "$LOCKDIR/vlan_event.lock" &&
+	       update_m3_publication_recovery_ready &&
+	       update_m3_recovery_upgrade target-state &&
+	       update_m3_target_state_valid "$root/update_state.sh" &&
+	       LIB_UPDATE_STATE_LOADED= &&
+	       . "$root/update_state.sh" &&
+	       update_m3_activation_authority "$UPDATE_M3_RUNTIME_QUIESCE" &&
+	       merv_update_combined_transition target-committed "$UPDATE_RUN_ID" "$TMP_BASE" "$UPDATE_M3_ARCHIVE_SHA256" \
+		       "$UPDATE_BACKUP_ID" "$UPDATE_M3_ORIGINAL_BACKUP_SHA256" "$UPDATE_M3_ORIGINAL_META_SHA256"; }; then
+		# A failed flush or readback can leave a visible commit. Only the
+		# exact unchanged activation journal permits automatic rollback.
+		UPDATE_M3_RUNTIME_COMPLETE=
+		if [ "$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")" = "$UPDATE_M3_ACTIVATION_JOURNAL" ]; then
+			local _m3_runtime_workers=settled _m3_runtime_fence=published heal_clear=1
+			update_m3_runtime_fail 1
+			return $?
+		fi
+		error -c cli,vlan "Target commit could not be confirmed. Retain transaction evidence and inspect the journal before retrying."
+		return 2
+	fi
+	UPDATE_M3_RUNTIME_COMPLETE=
+	if ! { journal=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL") &&
+	       update_m3_recovery_target_valid "$root/recover.sh" &&
+	       (
+		       MERVLAN_RECOVERY_SOURCE_ONLY=1
+		       MERVLAN_RECOVERY_ACTIVE_ROOT=$MERV_BASE
+		       MERVLAN_RECOVERY_BACKUP_ROOT=$root
+		       MERVLAN_RECOVERY_STATE_ROOT=$MERV_STATE_ROOT
+		       unset MERVLAN_RECOVERY_UPDATE_STATE_HELPER
+		       . "$root/recover.sh" && recovery_retire_target live "$journal"
+	       ); }; then
+		error -c cli,vlan "Target committed. Transaction retirement is incomplete."
+		return 2
+	fi
+	# Retirement proves durable absence. Keep the owner, barriers and RAM
+	# workspace until its authenticated Sync child has completed.
+	UPDATE_M3_TARGET_RETIRED=1 UPDATE_RECOVERY_REQUIRED=0 UPDATE_PRESERVE_TMP=0 UPDATE_QUIESCE_ACTIVE=0
+}
+# END M3 TARGET FINALIZATION
+
+# BEGIN M3 ORIGINAL ROLLBACK
+update_m3_rollback_authority() {
+	update_m3_boot_controller_valid && update_m3_context_valid &&
+	merv_update_owner_context_valid && update_m3_repair_barriers_valid &&
+	[ "${UPDATE_NODES_TOUCHED:-0}" = 0 ] || return 1
+	update_m3_publication_classify
+	case "$UPDATE_M3_PUBLICATION_STATE:${MERV_UPDATE_JOURNAL_ACTIVATION:-}:${1:-files}" in
+		prepared:0:*|publication-possible:0:*|repair-verified:0:*|recovery-required:0:*)
+			[ "${UPDATE_ACTIVATION_STARTED:-1}" = 0 ] ;;
+		activation-started:1:finalize|recovery-required:1:finalize) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# The controller retains its maintenance owner and both barriers
+# even when publication or teardown has fenced further Update work.
+update_m3_rollback_original() {
+	local mode=${1:-files}
+	update_mark_recovery_required
+	(
+		update_m3_publication_parent_valid &&
+		[ "$MERV_MAC_DB_JFFS" = "$MERV_BASE/tmp/mac_shield.db" ] || exit 1
+		case "$mode" in
+			finalize)
+				update_m3_boot_controller_valid && merv_update_owner_context_valid &&
+				merv_owner_lock_path_chain_safe "$MERVLAN_BACKUP_DIR" &&
+				update_m3_recovery_target_valid "$MERVLAN_BACKUP_DIR/recover.sh" &&
+				[ "$(LC_ALL=C ls -ld "$MERVLAN_BACKUP_DIR/recover.sh" | cut -c1-10)" = -rwx------ ] || exit 1 ;;
+			*)
+				update_m3_rollback_authority && update_m3_publication_recovery_ready || exit 1 ;;
+		esac
+		MERVLAN_RECOVERY_SOURCE_ONLY=1
+		MERVLAN_RECOVERY_ACTIVE_ROOT=$MERV_BASE
+		MERVLAN_RECOVERY_BACKUP_ROOT=$MERVLAN_BACKUP_DIR
+		MERVLAN_RECOVERY_STATE_ROOT=$MERV_STATE_ROOT
+		MERVLAN_RECOVERY_TMP_ROOT="$TMP_BASE/m3-restore"
+		unset MERVLAN_RECOVERY_STATE_HELPER MERVLAN_RECOVERY_UPDATE_STATE_HELPER
+		. "$MERVLAN_RECOVERY_BACKUP_ROOT/recover.sh" || exit 1
+		recovery_combined_restore live "$MERV_MAC_DB_ACTIVE" "$mode"
+	)
+}
+# END M3 ORIGINAL ROLLBACK
+
+update_m3_note_original_restored() {
+	UPDATE_M3_ORIGINAL_RESTORED=1 UPDATE_RECOVERY_REQUIRED=0 UPDATE_PRESERVE_TMP=0 UPDATE_QUIESCE_ACTIVE=0
+}
+
+update_m3_abort_forward() {
+	# After verified Repair and before target runtime, Recovery can still
+	# reconcile teardown or a partial activation from the genuine original.
+	error -c cli,vlan "Combined Update failed before target runtime during $1"
+	if update_m3_rollback_authority finalize && update_m3_rollback_original finalize; then
+		update_m3_note_original_restored
+		error -c cli,vlan "Original MerVLAN was restored and its Recovery transaction retired"
+	else
+		update_mark_recovery_required
+	fi
+	return 1
+}
+
+# The existing Sync child owns both pools and their cancellation. Foreground
+# execution keeps this controller's owner live through child EXIT cleanup.
+update_m3_run_fleet() {
+	local rc=0 nodes
+	[ -n "${UPDATE_M3_NODES:-}" ] || return 0
+	UPDATE_M3_FLEET=partial
+	if ! { [ "$UPDATE_M3_TARGET_RETIRED" = 1 ] &&
+	       update_m3_repair_barriers_valid &&
+	       update_path_absent_authoritative "$MERV_UPDATE_JOURNAL" &&
+	       update_path_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE" &&
+	       update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
+	       update_m3_runtime_code_valid && update_m3_runtime_mac_valid &&
+	       update_m3_fleet_code_valid "$MERV_BASE" &&
+	       [ -x "$SYNC_SCRIPT" ] &&
+	       nodes=$(merv_node_list "$SETTINGS_FILE") && [ "$nodes" = "$UPDATE_M3_NODES" ] &&
+	       merv_action_lock_export_child_context; }; then
+		warn -c cli,vlan "Configured Nodes were not synchronized: post-commit fleet admission failed"
+		return 0
+	fi
+	info -c cli,vlan "Synchronizing configured Nodes with staged per-Node activation"
+	UPDATE_M3_FLEET=active
+	env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin MERV_BASE="$MERV_BASE" \
+		MERV_UPDATE_OWNER=1 MERV_MAINTENANCE_SYNC=1 MERV_MAINTENANCE_DELEGATION_KIND=update \
+		MERV_UPDATE_OWNER_PID="$$" MERV_UPDATE_OWNER_START="$MERV_UPDATE_OWNER_START" \
+		MERV_UPDATE_OWNER_NONCE="$MERV_UPDATE_OWNER_NONCE" \
+		MERV_ACTION_LOCK_PARENT_HELD=1 MERV_ACTION_LOCK_PARENT_PID="$MERV_ACTION_LOCK_PARENT_PID" \
+		MERV_ACTION_LOCK_PARENT_START="$MERV_ACTION_LOCK_PARENT_START" \
+		MERV_ACTION_LOCK_PARENT_NONCE="$MERV_ACTION_LOCK_PARENT_NONCE" \
+		MERV_COMBINED_SYNC_MANAGER_NONCE="$UPDATE_RC3_MANAGER_BARRIER_NONCE" \
+		MERV_COMBINED_SYNC_MAC="$UPDATE_M3_RUNTIME_MAC" \
+		/bin/sh "$SYNC_SCRIPT" </dev/null || rc=$?
+	if ! update_path_absent_authoritative "$LOCKDIR/sync_nodes.lock"; then
+		rc=10
+	fi
+	case "$rc" in
+		0) UPDATE_M3_FLEET=ok ;;
+		1|75)
+			UPDATE_M3_FLEET=partial
+			warn -c cli,vlan "Configured Node synchronization or MAC Shield distribution completed with failures. Review the named Sync Nodes warnings."
+			;;
+		*) UPDATE_M3_FLEET=unconfirmed; return 1 ;;
+	esac
+}
+
+update_m3_run_combined() {
+	local status=0 nodes
+	update_m3_admit_local_settings
+	nodes=$(merv_node_list "$SETTINGS_FILE") && [ "$nodes" = "$UPDATE_M3_NODES" ] ||
+		fail_update preflight "The configured Node set changed during admission"
+	update_m3_acquire_selected_source || fail_update acquiring "Could not acquire the selected archive"
+	update_m3_prepare_prepublication || fail_update preparing "Could not verify the source and prepare the original rollback"
+	update_m3_repair_input_prepare || fail_update repair_input "Could not prepare the authenticated Repair input"
+	update_cleanup_tree "$TMP_BASE/m3-source-check" || :
+	update_cleanup_tree "$TMP_BASE/m3-live-original-check" || :
+	update_m3_repair_delegate "$_update_repair_mode" || fail_update repair_verify "Delegated Repair verification failed"
+	update_m3_record_publication_boundary prepared || fail_update prepared "Could not confirm the prepared boundary"
+	update_m3_record_publication_boundary publication-possible ||
+		fail_update publication_intent "Could not confirm Repair publication intent"
+	update_m3_publish_repair "$_update_repair_mode" || fail_update repair_publish "Repair publication could not be verified"
+
+	update_m3_teardown_original || {
+		if [ "$?" = 1 ]; then
+			update_m3_abort_forward teardown
+		else
+			error -c cli,vlan "Original teardown worker completion is unconfirmed. Reboot manually before the dedicated combined Recovery procedure. Inspect the retained state with $MERVLAN_BACKUP_DIR/recover.sh update-status."
+		fi
+		return 1
+	}
+	update_m3_build_target_tree || { update_m3_abort_forward 'target assembly'; return 1; }
+	update_m3_activate_target || { update_m3_abort_forward activation; return 1; }
+	update_cleanup_tree "$STAGE_DIR" || :
+	update_cleanup_tree "$TMP_BASE/updated_tree" || :
+
+	# Runtime and finalization already own any automatic rollback attempt.
+	# A retired target is outside the original rollback policy.
+	update_m3_runtime_target || status=$?
+	if [ "$status" = 0 ]; then
+		update_m3_finalize_target || status=$?
+	fi
+	case "$status:$UPDATE_M3_TARGET_RETIRED" in
+		1:0) update_m3_note_original_restored ;;
+		0:1) update_m3_run_fleet || status=$? ;;
+		*:1) ;;
+		*) update_mark_recovery_required ;;
+	esac
+	return "$status"
+}
+
 if [ "$UPDATE_RC3_REPAIR_MODE" = "1" ]; then
 	GITHUB_REF="$UPDATE_RC3_REPAIR_REF"
 	GITHUB_URL=""
@@ -2279,8 +5693,14 @@ if ! ( umask 077; mkdir "$TMP_BASE" ) 2>/dev/null; then
 	UPDATE_PRESERVE_TMP="1"
 	fail_update workspace "Could not exclusively allocate Update workspace at $TMP_BASE; any existing path was preserved"
 fi
-mkdir "$STAGE_DIR" "$BACKUP_DIR" 2>/dev/null || \
-	fail_update workspace "Failed to prepare stage and backup directories under $TMP_BASE"
+if [ "$_update_private_handoff" = 1 ]; then
+	UPDATE_PRESERVE_TMP=0
+	mkdir "$BACKUP_DIR" 2>/dev/null || fail_update workspace "Failed to prepare the backup workspace"
+	UPDATE_M3_LIFECYCLE_STARTED=1
+else
+	mkdir "$STAGE_DIR" "$BACKUP_DIR" 2>/dev/null || \
+		fail_update workspace "Failed to prepare stage and backup directories under $TMP_BASE"
+fi
 update_record_phase workspace || fail_update journal "Could not persist the workspace Update journal"
 
 # Freeze new MerVLAN mutations before the long download/extraction window. The
@@ -2296,6 +5716,11 @@ if ! update_wait_for_runtime_idle; then
 	fail_update quiescing "Active MerVLAN runtime work did not reach a safe idle state"
 fi
 update_record_phase quiesced || fail_update journal "Could not persist the quiesced Update journal"
+
+if [ "$_update_private_handoff" = 1 ]; then
+	update_m3_run_combined
+	exit $?
+fi
 
 if [ "$UPDATE_RC3_REPAIR_MODE" = "1" ]; then
 	update_run_rc3_repair_candidate
@@ -2410,33 +5835,8 @@ EOF
 }
 
 # ========================================================================== #
-# MAIN MAC DB PRESERVE / RESTORE (PRE- AND POST-UPDATE)                     #
+# MAIN MAC DB RESTORE (POST-UPDATE)                                         #
 # ========================================================================== #
-
-# backup_main_mac_db_for_update
-# Save the main router's MAC shield DB to RAM before teardown.
-# Uses -f (not -s) so an empty DB (no clients locked) is still preserved.
-backup_main_mac_db_for_update() {
-    MAC_DB_BACKUP_PRESENT=0
-    mkdir -p "$BACKUP_DIR/tmp" 2>/dev/null || return 1
-
-    _msrc=""
-    [ -f "$MERV_MAC_DB_ACTIVE" ] && _msrc="$MERV_MAC_DB_ACTIVE"
-    [ -z "$_msrc" ] && [ -f "$MERV_MAC_DB_JFFS" ] && _msrc="$MERV_MAC_DB_JFFS"
-
-    if [ -z "$_msrc" ]; then
-        info -c cli,vlan "MERV_MAC: no existing MAC shield db found; restore will be skipped"
-        return 0
-    fi
-
-    if cp -p "$_msrc" "$BACKUP_DIR/tmp/mac_shield.db" 2>/dev/null; then
-        MAC_DB_BACKUP_PRESENT=1
-        _mcount=$(awk 'NF==4' "$BACKUP_DIR/tmp/mac_shield.db" 2>/dev/null | wc -l | tr -d ' ')
-        info -c cli,vlan "MERV_MAC: preserved pre-update db (${_mcount:-0} entries)"
-    else
-        warn -c cli,vlan "MERV_MAC: failed to preserve pre-update db"
-    fi
-}
 
 # restore_main_mac_db_after_update
 # Copy the preserved MAC shield DB back into the active and JFFS locations.
@@ -2646,27 +6046,22 @@ if [ -x "$BOOT_SCRIPT" ]; then
 
 	# Stop active manager/cron behavior on the main router only. Nodes remain on
 	# their working installation until their replacement has been transferred.
-	if ! run_update_step "pre-update main disable" env MERV_UPDATE_OWNER=1 MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" disable; then
+	if ! update_main_teardown_action disable env MERV_UPDATE_OWNER=1 MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT"; then
 		fail_update teardown "Could not disable MerVLAN hooks before update activation"
 	fi
 	# Remove the main service/addon injections without a second implicit node
 	# sweep; nodedisable below owns node template teardown explicitly.
-	if ! run_update_step "pre-update main setupdisable" env MERV_UPDATE_OWNER=1 MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" setupdisable; then
+	if ! update_main_teardown_action setupdisable env MERV_UPDATE_OWNER=1 MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT"; then
 		fail_update teardown "Could not remove MerVLAN hooks before update activation"
 	fi
-		_update_dhcp_status=$(merv_dhcp_hold_status 2>/dev/null)
-		_update_dhcp_status_rc=$?
-		[ "$_update_dhcp_status_rc" -eq 0 ] ||
-			fail_update teardown "DHCP Hold state could not be verified after hook teardown"
-		if printf '%s\n' "$_update_dhcp_status" | grep -q '^desired=hold$'; then
-			fail_update teardown "DHCP Hold ownership remained active after runtime quiesce"
-		fi
-		if ! merv_dhcp_hold_release; then
-			fail_update teardown "Could not reconcile DHCP Hold after runtime quiesce"
-		fi
-		if ! merv_dhcp_hold_rules_absent; then
-		fail_update teardown "DHCP Hold rules remained active after runtime quiesce"
-	fi
+	_update_dhcp_status_rc=0
+	update_main_teardown_dhcp || _update_dhcp_status_rc=$?
+	case "$_update_dhcp_status_rc" in
+		1) fail_update teardown "DHCP Hold state could not be verified after hook teardown" ;;
+		2) fail_update teardown "DHCP Hold ownership remained active after runtime quiesce" ;;
+		3) fail_update teardown "Could not reconcile DHCP Hold after runtime quiesce" ;;
+		4) fail_update teardown "DHCP Hold rules remained active after runtime quiesce" ;;
+	esac
 	update_record_phase quiesced-guards-released || fail_update journal "Could not persist the released-guard Update journal"
 
 	info -c cli,vlan "Configured nodes remain active until staged replacement begins"
@@ -2701,35 +6096,6 @@ if ! update_cleanup_tree "$STAGE_DIR"; then
 	UPDATE_PRESERVE_TMP="1"
 	fail_update building_tree "Validated staging copy could not be removed from RAM"
 fi
-
-update_normalize_script_permissions() {
-	local _update_permission_root="$1" f depth target
-	[ -d "$_update_permission_root" ] || return 1
-
-	# Default: runtime shell entry points are executable (755).
-	for depth in "" "*/" "*/*/"; do
-		for f in "$_update_permission_root"/${depth}*.sh; do
-			[ -f "$f" ] 2>/dev/null || continue
-			chmod 755 "$f" 2>/dev/null || return 1
-		done
-	done
-
-	# Every settings library is source-only data and must remain non-executable.
-	for target in "$_update_permission_root"/settings/lib_*.sh; do
-		[ -f "$target" ] || continue
-		chmod 644 "$target" 2>/dev/null || return 1
-	done
-
-	for target in \
-		"$_update_permission_root/settings/var_settings.sh" \
-		"$_update_permission_root/settings/log_settings.sh" \
-		"$_update_permission_root/settings/mac_shield_snapshot.sh" \
-		"$_update_permission_root/templates/mervlan_templates.sh"
-	do
-		[ -f "$target" ] || continue
-		chmod 644 "$target" 2>/dev/null || return 1
-	done
-}
 
 # CHMOD: normalize script permissions in new tree
 info -c cli,vlan "Normalizing script permissions in new tree"

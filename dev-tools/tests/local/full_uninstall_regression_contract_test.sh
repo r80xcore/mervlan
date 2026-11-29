@@ -51,6 +51,8 @@ extract_function "$UNINSTALL" uninstall_maintenance_release "$RELEASE_FN" ||
   fail 'uninstall release extraction'
 extract_function "$UNINSTALL" uninstall_maintenance_exit_handler "$EXIT_FN" ||
   fail 'uninstall exit-handler extraction'
+extract_function "$BOOT" boot_delete_cron "$TEST_ROOT/delete-cron.sh" ||
+  fail 'cron deletion helper extraction'
 extract_function "$BOOT" disable_cron_now "$CRON_FN" ||
   fail 'cron helper extraction'
 awk '
@@ -196,6 +198,8 @@ CRON_NAME=mervlan_health
 INJ_BASE="$TEST_ROOT/node/addon"
 warn() { :; }
 info() { :; }
+_boot_target_runtime=0
+. "$TEST_ROOT/delete-cron.sh" || fail 'cron deletion helper load'
 . "$CRON_FN" || fail 'cron helper load'
 
 "$FAKE_CRU" a "$CRON_NAME" "*/5 * * * * $INJ_BASE/functions/heal_event.sh cron"
@@ -323,6 +327,8 @@ remove_template_block() {
 }
 merv_qt_teardown() { rm -f "$NODE_ROOT/qt.state"; }
 ebt_mac_shield_teardown() { rm -f "$NODE_ROOT/mac.state"; }
+_boot_target_runtime=0
+. "$TEST_ROOT/delete-cron.sh"
 . "$CRON_FN"
 $(cat "$NODE_BODY")
 EOF

@@ -83,6 +83,7 @@ run_execute() {
 }
 
 run_sync() {
+    SYNC_COMBINED=0
     SYNC_LOCK_ACQUIRED=1; SYNC_ACTION_LOCK_ACQUIRED=1
     SYNC_LOCK="$TEST_ROOT/sync.lock"
     _sync_action_lock_path="$TEST_ROOT/action.lock"; _sync_action_lock_nonce=nonce; _sync_action_lock_start=1; _sync_action_lock_mode=self

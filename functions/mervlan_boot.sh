@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: mervlan_boot.sh || version="0.72.2"                  #
+#              - File: mervlan_boot.sh || version="0.72.6"                  #
 # ============================================================================ #
 # - Purpose:    Manage MerVLAN Manager auto-start, service-event helper, and   #
 #               SSH propagation to nodes for fully automated VLAN management.  #
@@ -26,8 +26,13 @@ if { [ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -z "${LOG_SETTINGS_LOADED:-}" ]; } |
 fi
 [ -n "${VAR_SETTINGS_LOADED:-}" ] || . "$MERV_BASE/settings/var_settings.sh"
 [ -n "${LOG_SETTINGS_LOADED:-}" ] || . "$MERV_BASE/settings/log_settings.sh"
-[ -f "$TEMPLATE_LIB" ] || { error -c vlan,cli "Missing template library: $TEMPLATE_LIB"; exit 1; }
-. "$TEMPLATE_LIB"
+if [ -z "${MERV_TEMPLATE_LIB_LOADED:-}" ]; then
+  [ -f "$TEMPLATE_LIB" ] || { error -c vlan,cli "Missing template library: $TEMPLATE_LIB"; exit 1; }
+  . "$TEMPLATE_LIB"
+elif ! type tpl_path >/dev/null 2>&1; then
+  error -c vlan,cli "Preloaded template library is unavailable"
+  exit 1
+fi
 [ -n "${LIB_JSON_LOADED:-}" ] || . "$MERV_BASE/settings/lib_json.sh"
 [ -n "${LIB_SSH_LOADED:-}" ] || . "$MERV_BASE/settings/lib_ssh.sh"
 [ -n "${LIB_OWNER_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_owner_lock.sh" 2>/dev/null || {
@@ -59,6 +64,7 @@ ACTION_REQUEST_TOKEN="$2"
 # the manager before it acquires its own lease.
 case "$ACTION" in
   status|report)
+    [ -z "${MERV_M3_RT_DIR:-}" ] || exit 75
     if type merv_dhcp_hold_reconcile >/dev/null 2>&1; then
       merv_dhcp_hold_reconcile status-start >/dev/null 2>&1 ||
         warn -c vlan,cli "DHCP hold reconciliation could not complete before status"
@@ -167,16 +173,23 @@ process_pending_node_reconcile() {
   return "$_pnr_rc"
 }
 
-case "$ACTION" in
-  enable|disable|setupenable|setupdisable|nodeenable|nodedisable)
-    if type merv_update_mutation_blocked >/dev/null 2>&1 &&
-       merv_update_mutation_blocked; then
-      boot_action_ack_error "Boot action blocked: Update maintenance is active" '{}' "UPDATE_MAINTENANCE_ACTIVE"
-      error -c vlan,cli "Boot action '$ACTION' refused while Update maintenance is active"
-      exit 75
-    fi
-    ;;
-esac
+_boot_target_runtime=0
+if [ -n "${MERV_M3_RT_DIR:-}" ]; then
+  [ -z "$ACTION_REQUEST_TOKEN" ] && [ "${MERV_SKIP_NODE_SYNC:-0}" = 1 ] &&
+  merv_update_m3_target_context_valid functions/mervlan_boot.sh "$ACTION" || exit 75
+  _boot_target_runtime=1
+else
+  case "$ACTION" in
+    enable|disable|setupenable|setupdisable|nodeenable|nodedisable)
+      if type merv_update_mutation_blocked >/dev/null 2>&1 &&
+         merv_update_mutation_blocked; then
+        boot_action_ack_error "Boot action blocked: Update maintenance is active" '{}' "UPDATE_MAINTENANCE_ACTIVE"
+        error -c vlan,cli "Boot action '$ACTION' refused while Update maintenance is active"
+        exit 75
+      fi
+      ;;
+  esac
+fi
 
 persist_boot_enabled_state() {
   _pbes_value="$1"
@@ -194,6 +207,7 @@ persist_boot_enabled_state() {
       }
     else
       warn -c vlan,cli "Failed to refresh the public settings copy after changing BOOT_ENABLED"
+      [ "$_boot_target_runtime" = 0 ] || return 1
     fi
   fi
   return 0
@@ -456,7 +470,13 @@ copy_inject() {
         last_char=$(tail -c 1 "$dest" 2>/dev/null | tr '\n' '_')
         [ "$last_char" = "_" ] || printf '\n' >> "$dest"
       fi
-      cat "$block_file" >> "$dest" || return 1
+      if [ "$_boot_target_runtime" = 1 ]; then
+        # Leave the live hook intact if the block write is interrupted.
+        cp -p "$dest" "$tmp_new" && cat "$block_file" >> "$tmp_new" &&
+          mv -f "$tmp_new" "$dest" || return 1
+      else
+        cat "$block_file" >> "$dest" || return 1
+      fi
     fi
 
     while :; do
@@ -514,7 +534,10 @@ copy_inject() {
   fi
 
   if [ ! -x "$dest" ] && head -n 1 "$dest" 2>/dev/null | grep -q '^#!'; then
-    chmod 755 "$dest" 2>/dev/null || warn -c vlan,cli "Could not set chmod on $dest"
+    chmod 755 "$dest" 2>/dev/null || {
+      warn -c vlan,cli "Could not set chmod on $dest"
+      [ "$_boot_target_runtime" = 0 ] || return 1
+    }
   fi
 
   cleanup_boot_temp_files "$block_file" "$tmp_new" || return 1
@@ -734,6 +757,17 @@ check_mac_shield_state() {
   fi
 }
 
+boot_delete_cron() {
+  local entries
+  if [ "$_boot_target_runtime" = 1 ]; then
+    entries=$("$CRU_BIN" l 2>/dev/null) || return 1
+    case "$entries" in *"#$CRON_NAME#"*) ;; *) return 0 ;; esac
+    "$CRU_BIN" d "$CRON_NAME" 2>/dev/null
+  else
+    "$CRU_BIN" d "$CRON_NAME" 2>/dev/null || :
+  fi
+}
+
 enable_cron_now() {
   if [ -z "$CRU_BIN" ]; then
     warn -c vlan,cli "Cron enable skipped: cru command not available"
@@ -741,7 +775,7 @@ enable_cron_now() {
   fi
 
   info -c vlan,cli "Enabling cron: $CRON_NAME (*/5) -> $INJ_BASE/functions/heal_event.sh cron"
-  "$CRU_BIN" d "$CRON_NAME" 2>/dev/null
+  boot_delete_cron || return 1
 
   if "$CRU_BIN" a "$CRON_NAME" "*/5 * * * * $INJ_BASE/functions/heal_event.sh cron"; then
     info -c vlan,cli "Cron job $CRON_NAME added"
@@ -763,7 +797,7 @@ disable_cron_now() {
     return 1
   fi
 
-  "$CRU_BIN" d "$CRON_NAME" 2>/dev/null
+  boot_delete_cron || return 1
 
   _dcn_cron_list=$("$CRU_BIN" l 2>/dev/null)
   _dcn_cron_list_rc=$?
@@ -873,6 +907,7 @@ case "$ACTION" in
       _boot_warnings='["Boot enable succeeded locally; one or more nodes could not be reached"]'
     fi
     if [ "$_boot_partial" = "1" ]; then
+      [ "$_boot_target_runtime" = 0 ] || exit 1
       boot_action_ack_complete partial 1 "Boot service enabled with warnings" "$_boot_warnings"
     else
       boot_action_ack_complete ok 1 "Boot service enabled"
@@ -924,6 +959,7 @@ case "$ACTION" in
       _boot_warnings='["Boot disable succeeded locally; one or more nodes could not be reached"]'
     fi
     if [ "$_boot_partial" = "1" ]; then
+      [ "$_boot_target_runtime" = 0 ] || exit 1
       boot_action_ack_complete partial 0 "Boot service disabled with warnings" "$_boot_warnings"
     else
       boot_action_ack_complete ok 0 "Boot service disabled"
@@ -969,6 +1005,18 @@ case "$ACTION" in
     inject_template "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || { error -c vlan,cli "Failed to install addon boot entry"; exit 1; }
     marker_present "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || { error -c vlan,cli "services-start injection verification failed"; exit 1; }
     info -c vlan,cli "Installed service-event with MERV_BASE=$MERV_BASE (setup-only)"
+    if [ "$_boot_target_runtime" = 1 ]; then
+      # Combined teardown removed quarantine. Restore the mapped local rules
+      # before exposing the target boot state, using the same helper as Recovery.
+      . "$MERV_BASE/settings/lib_radio.sh" &&
+      . "$MERV_BASE/settings/lib_ssid_filter.sh" &&
+      . "$MERV_BASE/settings/lib_br0_guard.sh" &&
+      . "$MERV_BASE/settings/mac_shield_snapshot.sh" &&
+      _boot_qt_pairs=$(merv_qt_expected_iface_vid_list) || exit 1
+      if [ -n "$_boot_qt_pairs" ]; then
+        merv_qt_ensure_expected_rules || exit 1
+      fi
+    fi
     # Propagate setupenable to all configured nodes via SSH
     handle_nodes_via_ssh "setupenable"
     ;;

@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_recover.sh || version="0.1"                  #
+#                - File: mervlan_recover.sh || version="0.13"                 #
 # ============================================================================ #
 # Standalone emergency recovery from a validated persistent MerVLAN backup.    #
 # This file must remain usable when /jffs/addons/mervlan is missing or broken.  #
@@ -14,6 +14,7 @@
 : "${MERVLAN_RECOVERY_TEST_MODE:=0}"
 
 RECOVERY_WORK="$MERVLAN_RECOVERY_TMP_ROOT/restore.$$"
+RECOVERY_WORK_OWNED=0
 RECOVERY_STAGE="$RECOVERY_WORK/stage"
 RECOVERY_ORIGINAL="$RECOVERY_WORK/original"
 RECOVERY_TREE=""
@@ -221,7 +222,7 @@ recovery_lock_read() {
 
 recovery_lock_owner_state() {
   recovery_lock_read || { printf 'malformed'; return 0; }
-  recovery_actual_start=$(recovery_proc_start "$RECOVERY_OWNER_PID" 2>/dev/null)
+  recovery_actual_start=$(recovery_proc_start "$RECOVERY_OWNER_PID" 2>/dev/null) || recovery_actual_start=
   if recovery_positive_uint "$recovery_actual_start"; then
     [ "$recovery_actual_start" = "$RECOVERY_OWNER_START" ] || { printf 'reused'; return 0; }
     kill -0 "$RECOVERY_OWNER_PID" 2>/dev/null && { printf 'live'; return 0; }
@@ -476,6 +477,7 @@ recovery_workspace_prepare() {
   recovery_path_parent_prepare "$RECOVERY_WORK" || return 1
   recovery_path_absent_authoritative "$RECOVERY_WORK" || return 1
   mkdir "$RECOVERY_WORK" 2>/dev/null || return 1
+  RECOVERY_WORK_OWNED=1
   [ ! -L "$RECOVERY_WORK" ] && [ -d "$RECOVERY_WORK" ] || return 1
   chmod 700 "$RECOVERY_WORK" 2>/dev/null || return 1
 }
@@ -489,26 +491,74 @@ recovery_load_durable_state() {
 
 # Recovery may run after the active tree was damaged, so use the atomically
 # published copy beside the backup archive rather than trusting that tree.
+recovery_update_digest() {
+  local value
+  [ ! -L "$1" ] && [ -f "$1" ] || return 1
+  if type sha256sum >/dev/null 2>&1; then
+    value=$(sha256sum "$1") || return 1
+    printf '%s\n' "${value%% *}"
+  else
+    value=$(openssl dgst -sha256 "$1" 2>/dev/null) || return 1
+    printf '%s\n' "${value##* }"
+  fi
+}
+
 recovery_load_update_state() {
+  local header digest
   MERV_STATE_ROOT="$MERVLAN_RECOVERY_STATE_ROOT"
   MERV_UPDATE_JOURNAL="$MERV_STATE_ROOT/update.journal"
   MERV_UPDATE_QUIESCE_FILE="$MERV_STATE_ROOT/update.quiesce"
   [ -r "$RECOVERY_UPDATE_STATE_HELPER" ] || return 1
+  if [ -e "$MERV_UPDATE_JOURNAL" ] || [ -L "$MERV_UPDATE_JOURNAL" ]; then
+    [ ! -L "$MERV_UPDATE_JOURNAL" ] && [ -f "$MERV_UPDATE_JOURNAL" ] &&
+    IFS= read -r header <"$MERV_UPDATE_JOURNAL" || return 1
+    if [ "$header" != format=2 ] && grep -q '^combined_run=' "$MERV_UPDATE_JOURNAL"; then return 1; fi
+    if [ "${1:-}:$header" = combined-independent:format=1 ] ||
+       { [ "$header" != format=1 ] &&
+         { [ "$(grep -c '^format=' "$MERV_UPDATE_JOURNAL")" != 1 ] || ! grep -qx 'format=1' "$MERV_UPDATE_JOURNAL"; }; }; then
+      { [ "$header" = format=2 ] || [ "${1:-}:$header" = combined-independent:format=1 ]; } &&
+      { [ -z "${LIB_UPDATE_STATE_LOADED:-}" ] || [ "${1:-}" = combined-live ]; } &&
+      digest=$(recovery_update_digest "$RECOVERY_UPDATE_STATE_HELPER") || return 1
+      case "$digest" in
+        6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284|\
+        d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16) ;;
+        *) return 1 ;;
+      esac
+      # The standalone reader needs no owner library for classification.
+      # In particular, never let its optional import reach the damaged tree.
+      local MERV_BASE=/dev/null
+    fi
+  else
+    case "${1:-}" in combined-live|combined-independent) return 1 ;; esac
+    [ ! -e "$MERV_UPDATE_QUIESCE_FILE" ] && [ ! -L "$MERV_UPDATE_QUIESCE_FILE" ] || return 1
+  fi
   [ -n "${LIB_UPDATE_STATE_LOADED:-}" ] || . "$RECOVERY_UPDATE_STATE_HELPER" || return 1
 }
 
-# Return 0 for a valid unresolved Update, 1 for no Update recovery requirement,
+# Return 0 for a valid pending Update recovery or retirement, 1 for no requirement,
 # and 2 for malformed durable Update state.  The latter must never be guessed
 # away by an emergency Recovery invocation.
 recovery_update_recovery_status() {
-  merv_update_quiesce_state
+  merv_update_journal_state || :
+  [ "${MERV_UPDATE_JOURNAL_STATE:-unknown}" != malformed ] || return 2
+  merv_update_quiesce_state || :
+  if [ "${MERV_UPDATE_JOURNAL_FORMAT:-}" = 2 ]; then
+    [ "${MERV_UPDATE_QUIESCE_STATE:-unknown}" != malformed ] || return 2
+    if [ "$MERV_UPDATE_QUIESCE_STATE" = active ]; then
+      [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$MERV_UPDATE_COMBINED_RUN" ] || return 2
+    fi
+    local original="$MERVLAN_RECOVERY_BACKUP_ROOT/$MERV_UPDATE_COMBINED_BACKUP_ID"
+    [ "$(recovery_update_digest "$original")" = "$MERV_UPDATE_COMBINED_BACKUP_SHA256" ] &&
+    [ "$(recovery_update_digest "$original.meta")" = "$MERV_UPDATE_COMBINED_META_SHA256" ] || return 2
+    return 0
+  fi
   case "${MERV_UPDATE_QUIESCE_STATE:-absent}" in
     malformed) return 2 ;;
-    active) return 0 ;;
+    active)
+      [ "${MERV_UPDATE_JOURNAL_STATE:-absent}" != absent ] || return 2
+      return 0 ;;
   esac
-  merv_update_journal_state
   case "${MERV_UPDATE_JOURNAL_STATE:-absent}" in
-    malformed) return 2 ;;
     active)
       if merv_update_journal_requires_safe_boot; then return 0; fi
       ;;
@@ -713,6 +763,41 @@ recovery_tree_valid() {
   recovery_settings_valid "$recovery_root/settings/settings.json"
 }
 
+recovery_mac_identity() {
+  local db=$1 parent
+  parent=${db%/*}
+  recovery_path_chain_safe "$parent" || return 1
+  if recovery_path_present "$db"; then
+    [ -r "$db" ] && recovery_update_digest "$db"
+  elif recovery_path_absent_authoritative "$db" ||
+       recovery_path_absent_authoritative "$parent"; then
+    printf '%s\n' absent
+  else
+    return 1
+  fi
+}
+
+recovery_validate_mac_payload() {
+  local mac="$RECOVERY_TREE/.backup_state/mac" active checkpoint entry
+  recovery_path_chain_safe "$mac" && [ -d "$mac" ] && [ -r "$mac" ] && [ -x "$mac" ] ||
+    return 1
+  [ ! -L "$mac/format" ] && [ -f "$mac/format" ] && [ -r "$mac/format" ] || return 1
+  for entry in "$mac"/* "$mac"/.[!.]* "$mac"/..?*; do
+    recovery_path_present "$entry" || continue
+    case "$entry" in "$mac/format"|"$mac/active.db") ;; *) return 1 ;; esac
+  done
+  active=$(recovery_mac_identity "$mac/active.db") &&
+  checkpoint=$(recovery_mac_identity "$RECOVERY_TREE/tmp/mac_shield.db") &&
+  printf 'format=1\nactive=%s\ncheckpoint=%s\n' "$active" "$checkpoint" |
+    cmp -s - "$mac/format" || return 1
+  # Reserve the namespace and reject duplicate authoritative members.
+  awk -v root="$recovery_archive_root/" '
+    $0 == root "tmp/mac_shield.db" || index($0, root ".backup_state/mac") == 1 {
+      if (seen[$0]++) exit 1
+    }
+  ' "$RECOVERY_WORK/archive.list"
+}
+
 # Validate the optional backup-only state with the same trust and node parsers
 # used by the installed control plane.  Emergency Recovery can run without a
 # live MerVLAN tree, so load the parsers from the already-extracted candidate in
@@ -725,7 +810,18 @@ recovery_validate_backup_state() {
   [ -d "$RECOVERY_TREE" ] || return 1
   [ -e "$RECOVERY_TREE/.backup_state" ] || [ -L "$RECOVERY_TREE/.backup_state" ] || return 0
   [ ! -L "$RECOVERY_TREE/.backup_state" ] && [ -d "$RECOVERY_TREE/.backup_state" ] || return 1
-  (
+  if recovery_path_present "$RECOVERY_TREE/.backup_state/mac"; then
+    case "${1:-}" in check|combined) ;; *)
+      recovery_error "This backup requires the combined Update recovery procedure."
+      return 1
+    esac
+    recovery_validate_mac_payload &&
+    mv "$RECOVERY_TREE/.backup_state/mac" "$RECOVERY_WORK/original-mac" || return 1
+  fi
+  # A live Update parent marks its preloaded library flags readonly. Use a
+  # fresh shell so the isolated parser can bind the verified extracted tree.
+  /bin/sh -s "$RECOVERY_TREE" "$RECOVERY_WORK" >"$RECOVERY_WORK/backup-state.result" 2>/dev/null <<'MERV_BACKUP_STATE' || {
+    RECOVERY_TREE=$1 RECOVERY_WORK=$2
     MERV_BASE="$RECOVERY_TREE"
     MERV_STATE_ROOT="$RECOVERY_WORK/trust-context"
     MERV_SSH_TRUST_TEST_MODE=0
@@ -742,7 +838,7 @@ recovery_validate_backup_state() {
       "$RECOVERY_TREE/settings/settings.json" "$RECOVERY_WORK" || exit 1
     printf 'format=%s\ntrust=%s\n' "$MERV_BACKUP_STATE_FORMAT" \
       "$MERV_BACKUP_STATE_TRUST_PRESENT"
-  ) >"$RECOVERY_WORK/backup-state.result" 2>/dev/null || {
+MERV_BACKUP_STATE
     recovery_error "Backup contains an invalid MerVLAN backup-state payload."
     return 1
   }
@@ -877,10 +973,24 @@ recovery_validate_archive() {
   [ -n "$recovery_archive_root" ] || return 1
   awk -F/ -v root="$recovery_archive_root" 'NF && $1 != root { bad=1 } END { exit bad }' \
     "$RECOVERY_WORK/archive.list" || { recovery_error "Backup contains more than one root directory."; return 1; }
-  tar -xzf "$recovery_archive" -C "$RECOVERY_STAGE" >/dev/null 2>&1 || return 1
+  if [ "${2:-}" = combined ]; then
+    recovery_combined_archive_space &&
+    tar -xzpf "$recovery_archive" -C "$RECOVERY_STAGE" >/dev/null 2>&1 || return 1
+  else
+    tar -xzf "$recovery_archive" -C "$RECOVERY_STAGE" >/dev/null 2>&1 || return 1
+  fi
   RECOVERY_TREE="$RECOVERY_STAGE/$recovery_archive_root"
   recovery_tree_valid "$RECOVERY_TREE" || { recovery_error "Backup is missing required MerVLAN files or valid settings."; return 1; }
-  recovery_validate_backup_state || return 1
+  if [ "${2:-}" = combined ]; then
+    recovery_combined_profile && [ -f "$RECOVERY_TREE/.backup_state/mac/format" ] || return 1
+  fi
+  # The record and archive hashes already authenticate the MAC-only caller.
+  # It needs no installed or archived shell code to materialize the data.
+  if [ "${2:-}" = mac ]; then
+    recovery_validate_mac_payload
+  else
+    recovery_validate_backup_state "${2:-}"
+  fi
 }
 
 recovery_list() {
@@ -911,6 +1021,17 @@ recovery_copy_tree() {
   recovery_path_parent_prepare "$recovery_destination" || return 1
   recovery_path_absent_authoritative "$recovery_destination" || return 1
   cp -pR "$recovery_source" "$recovery_destination" 2>/dev/null
+}
+
+recovery_displace_active_tree() {
+  if [ ! -L "$MERVLAN_RECOVERY_ACTIVE_ROOT" ] && [ -d "$MERVLAN_RECOVERY_ACTIVE_ROOT" ]; then
+    mv "$MERVLAN_RECOVERY_ACTIVE_ROOT" "$RECOVERY_JFFS_OLD" 2>/dev/null || return 1
+  fi
+}
+
+recovery_install_staged_tree() {
+  RECOVERY_REPLACED=1
+  mv "$RECOVERY_JFFS_STAGE" "$MERVLAN_RECOVERY_ACTIVE_ROOT" 2>/dev/null
 }
 
 recovery_reconcile() {
@@ -998,15 +1119,19 @@ recovery_restore() {
   recovery_path_chain_safe "$MERVLAN_RECOVERY_TMP_ROOT" || { recovery_error "Unsafe recovery temporary path."; return 1; }
   recovery_path_chain_safe "$MERVLAN_RECOVERY_STATE_ROOT" || { recovery_error "Unsafe recovery state path."; return 1; }
   recovery_archive="$MERVLAN_RECOVERY_BACKUP_ROOT/$recovery_id"
-  recovery_load_durable_state || { recovery_error "Durable maintenance-recovery state is unavailable; refusing destructive recovery."; return 1; }
   recovery_load_update_state || { recovery_error "Durable Update recovery state is unavailable; refusing destructive recovery."; return 1; }
   recovery_update_recovery_status
   recovery_update_state_rc=$?
+  if [ "${MERV_UPDATE_JOURNAL_FORMAT:-}" = 2 ]; then
+    recovery_error "Combined Update state requires its dedicated recovery procedure. Journal and original backup retained."
+    return 1
+  fi
   case "$recovery_update_state_rc" in
     0) RECOVERY_EXISTING_UPDATE_RECOVERY=1 ;;
     1) RECOVERY_EXISTING_UPDATE_RECOVERY=0 ;;
     *) recovery_error "Durable Update recovery metadata is malformed or unreadable; inspect recovery state before retrying."; return 1 ;;
   esac
+  recovery_load_durable_state || { recovery_error "Durable maintenance-recovery state is unavailable; refusing destructive recovery."; return 1; }
   merv_maintenance_recovery_read
   recovery_state_rc=$?
   case "$recovery_state_rc:${MERV_MAINTENANCE_RECOVERY_STATUS:-unknown}" in
@@ -1084,16 +1209,13 @@ recovery_restore() {
     recovery_error "Could not publish durable Recovery metadata before activation. No installation files were replaced."
     return 1
   fi
-  if [ ! -L "$MERVLAN_RECOVERY_ACTIVE_ROOT" ] && [ -d "$MERVLAN_RECOVERY_ACTIVE_ROOT" ]; then
-    mv "$MERVLAN_RECOVERY_ACTIVE_ROOT" "$RECOVERY_JFFS_OLD" 2>/dev/null || return 1
-  fi
+  recovery_displace_active_tree || return 1
   if ! recovery_mark_durable_recovery_displaced; then
     recovery_activation_started
     if ! recovery_rollback; then RECOVERY_PRESERVE_JFFS=1; fi
     return 1
   fi
-  RECOVERY_REPLACED=1
-  mv "$RECOVERY_JFFS_STAGE" "$MERVLAN_RECOVERY_ACTIVE_ROOT" 2>/dev/null || {
+  recovery_install_staged_tree || {
     if ! recovery_rollback; then RECOVERY_PRESERVE_JFFS=1; fi
     return 1
   }
@@ -1141,15 +1263,1530 @@ recovery_check() {
   recovery_id="$1"
   recovery_archive_id_valid "$recovery_id" || { recovery_error "Invalid backup identifier."; return 1; }
   recovery_workspace_prepare || return 1
-  recovery_validate_archive "$MERVLAN_RECOVERY_BACKUP_ROOT/$recovery_id" || return 1
+  recovery_validate_archive "$MERVLAN_RECOVERY_BACKUP_ROOT/$recovery_id" check || return 1
   recovery_log "Backup validation passed: $recovery_id"
+}
+
+recovery_readonly_cleanup() {
+  local rc=$?
+  if [ "$RECOVERY_WORK_OWNED" = 1 ]; then
+    recovery_path_safe "$RECOVERY_WORK" && [ ! -L "$RECOVERY_WORK" ] &&
+    rm -rf "$RECOVERY_WORK" || return 1
+  fi
+  return "$rc"
+}
+
+# BEGIN M3 ORIGINAL RESTORATION
+# The archive layout here is the reviewed Update backup, with one extracted
+# tree, the active MAC payload, and the existing backup-state parser scratch.
+recovery_combined_archive_space() {
+  local size
+  [ "$recovery_archive_root" = original ] || return 1
+  size=$(LC_ALL=C awk '
+    NR == FNR {
+      if ($0 !~ /^original\/[A-Za-z0-9_.\/-]*$/ ||
+          $0 ~ /\/\.?\.?\// || $0 ~ /\/\.?\.$/) exit 1
+      path = $0
+      sub(/\/$/, "", path)
+      if (seen[path]++) exit 1
+      members[FNR] = $0
+      count++
+      next
+    }
+    NF != 6 || $NF != members[FNR] || $3 !~ /^[0-9]+$/ ||
+      length($3) > 9 || ($1 ~ /^d/) != ($NF ~ /\/$/) { exit 1 }
+    {
+      bytes += $3 + 4096
+      if ($NF == "original/.backup_state/ssh_trust/known_hosts.v1") bytes += $3
+      entries++
+    }
+    END {
+      if (entries != count || count < 1 || bytes > 999999999) exit 1
+      print int((bytes + 1023) / 1024)
+    }
+  ' "$RECOVERY_WORK/archive.list" "$RECOVERY_WORK/archive.verbose") || return 1
+  recovery_require_space "$MERVLAN_RECOVERY_TMP_ROOT" "$size" "original extraction"
+}
+
+recovery_combined_profile() {
+  local digest path
+  while IFS=' ' read -r digest path; do
+    [ "$(recovery_update_digest "$RECOVERY_TREE/$path")" = "$digest" ] || return 1
+  done <<'MERV_B0'
+c51dc7f8580ded8792e54b3e3736e0cf83bc182459c966838717a981655c9730 functions/update_mervlan.sh
+cc4e471bee78fe407a48f8d2ae3e31b39d18bef2344ba8b12944640181905caf functions/update_mervlan_repair.sh
+e582359a28e47d2fac67b7df378d5744f9e8d35b5fac0e5e071670391ea623a3 functions/mervlan_recover.sh
+8a7adf72df52f7233efb4c4f2955dd1d6f5fae84db05393430ca708c698f14e5 settings/var_settings.sh
+c3aa2c427bdd00041db1d177c81c00251dbf178cd099664148567be41c8ffdb0 settings/lib_ssh.sh
+0ec7e765b75168515898f46544b811c4f5f5c302dcf3bdb45757a4413eb5d484 settings/lib_ssh_trust.sh
+2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 settings/lib_identity.sh
+ec2ba8731a1962a6d7b6851e669bc04b2d8a0f961d4562606e4f5aaba4cba92e settings/lib_radio.sh
+597962108e849797611ff90137a1656d05c5abb516fc28259f00c855abb3bad6 settings/lib_json.sh
+9c788660e33b9c091277c71536809804682c2f464f5e1736c3bfa80b8716b568 settings/lib_backup_state.sh
+255c1d16a1b2e61e403d4dd31cbeda6e18681e3a9819506e9b6b40b59e59721e settings/lib_owner_lock.sh
+MERV_B0
+}
+
+recovery_combined_tree_matches() {
+  local tree=$1 rel src dst left right
+  [ ! -L "$tree" ] && [ -d "$tree" ] || return 1
+  (cd "$tree" && find . -print) >"$RECOVERY_WORK/tree.actual" &&
+  LC_ALL=C sort "$RECOVERY_WORK/tree.actual" >"$RECOVERY_WORK/tree.sorted" &&
+  cmp -s "$RECOVERY_WORK/tree.expected" "$RECOVERY_WORK/tree.sorted" || return 1
+  while IFS= read -r rel; do
+    src=$RECOVERY_TREE/$rel dst=$tree/$rel
+    left=$(LC_ALL=C ls -ld "$src") && right=$(LC_ALL=C ls -ld "$dst") &&
+    [ "${left%% *}" = "${right%% *}" ] && [ ! -L "$dst" ] || return 1
+    if [ -f "$src" ]; then cmp -s "$src" "$dst" || return 1; fi
+  done <"$RECOVERY_WORK/tree.expected"
+}
+
+recovery_combined_original_owner_gone() {
+  local actual
+  if actual=$(recovery_proc_start "$original_pid"); then
+    [ "$actual" != "$original_start" ]
+  else
+    recovery_path_absent_authoritative "/proc/$original_pid" &&
+    ! kill -0 "$original_pid" 2>/dev/null
+  fi
+}
+
+recovery_combined_authority() {
+  [ "$(recovery_update_digest "$MERV_UPDATE_JOURNAL")" = "$journal_digest" ] &&
+  [ "$(recovery_mac_identity "$MERV_UPDATE_QUIESCE_FILE")" = "$quiesce_digest" ] || return 1
+  if [ "$activation" = 1 ]; then
+    [ "$runtime" = finalize ] &&
+    merv_update_combined_read "$MERV_UPDATE_JOURNAL" &&
+    [ "$MERV_UPDATE_COMBINED_BINDING:$MERV_UPDATE_JOURNAL_ACTIVATION" = "$original_binding:$activation" ] &&
+    recovery_combined_quiesce_matches && recovery_combined_original_valid &&
+    recovery_combined_forward_slots_valid || return 1
+    case "$MERV_UPDATE_COMBINED_STATE" in activation-started|recovery-required) ;; *) return 1 ;; esac
+  fi
+  if [ "$context" = live ]; then update_m3_rollback_authority "$runtime" || return 1; fi
+  recovery_combined_exclusions
+}
+
+recovery_combined_fence_matches() {
+  if [ "$runtime_fence_state" = absent ]; then
+    recovery_path_absent_authoritative "$runtime_fence"
+  elif [ ! -L "$runtime_fence" ] && [ -d "$runtime_fence" ]; then
+    case "$runtime_fence_state" in
+      empty) [ "$(ls -A "$runtime_fence")" = "" ] && recovery_path_absent_authoritative "$runtime_fence/boot" ;;
+      recorded)
+        [ ! -L "$runtime_fence/boot" ] && [ -f "$runtime_fence/boot" ] &&
+        { [ "${target_retirement:-0}" != 1 ] || [ "$(ls -A "$runtime_fence")" = boot ]; } &&
+        printf '%s|%s\n' "$runtime_fence_boot" "$original_binding" | cmp -s - "$runtime_fence/boot" ;;
+      *) return 1 ;;
+    esac
+  else
+    return 1
+  fi
+}
+
+recovery_combined_boot_id_valid() {
+  printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+}
+
+recovery_combined_fence_admit() {
+  local entries record bytes
+  if [ "$context" = live ] && [ -n "${_m3_live_rollback:-}" ]; then
+    # The controller checked its actual PID before entering this subshell.
+    # Recheck the admitted transaction and exact fence here, before arming it.
+    [ "$activation:$runtime:$terminal" = 1:finalize:0 ] &&
+    [ "$runtime_fence" = "$MERV_STATE_ROOT/target-runtime.started" ] &&
+    recovery_path_absent_authoritative "${UPDATE_MAINTENANCE_LOCK%/*}/vlan_event.lock" &&
+    [ "$_m3_live_rollback" = "$original_pid|$original_start|$original_nonce|$run|$journal_digest|$(update_m3_runtime_fence_identity)" ] ||
+      return 1
+  fi
+  recovery_path_absent_authoritative "$runtime_fence" && return 0
+  case "$context:$activation:$runtime" in
+    independent:1:finalize) ;;
+    live:1:finalize) [ "${target_retirement:-0}" = 1 ] || [ -n "${_m3_live_rollback:-}" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  [ ! -L "$runtime_fence" ] && [ -d "$runtime_fence" ] &&
+  entries=$(ls -A "$runtime_fence") || return 1
+  # An empty directory can mean retirement stopped between unlink and rmdir.
+  # Before reconciliation it supplies no evidence about an R3C-1 worker.
+  case "$entries:$terminal" in
+    :1) runtime_fence_state=empty ;;
+    boot:*)
+      [ ! -L "$runtime_fence/boot" ] && [ -f "$runtime_fence/boot" ] &&
+      bytes=$(wc -c <"$runtime_fence/boot") && [ "$bytes" -eq "$((${#original_binding} + 38))" ] &&
+      IFS= read -r record <"$runtime_fence/boot" || return 1
+      runtime_fence_boot=${record%%|*}
+      recovery_combined_boot_id_valid "$runtime_fence_boot" &&
+      [ "${record#*|}" = "$original_binding" ] &&
+      IFS= read -r runtime_boot_id </proc/sys/kernel/random/boot_id &&
+      recovery_combined_boot_id_valid "$runtime_boot_id" || return 1
+      if [ "$runtime_fence_boot" = "$runtime_boot_id" ]; then
+        if [ "$context" = independent ] && [ "${target_retirement:-0}" != 1 ]; then
+          recovery_error "A target or Recovery worker may still be running. Reboot manually before retrying independent Recovery."
+          return 1
+        fi
+      elif [ "$context" = live ]; then
+        return 1
+      fi
+      runtime_fence_state=recorded ;;
+    *)
+      recovery_error "The runtime fence has no usable boot-generation record. Original Recovery is blocked."
+      return 1 ;;
+  esac
+  recovery_combined_fence_matches
+}
+
+recovery_combined_fence_arm() {
+  local stage
+  IFS= read -r runtime_boot_id </proc/sys/kernel/random/boot_id &&
+  recovery_combined_boot_id_valid "$runtime_boot_id" &&
+  recovery_combined_runtime_authority || return 1
+  # Publish before starting any Recovery mutation. A later attempt needs a
+  # new boot even if a failed runner released its Heal lock normally.
+  (
+    umask 077
+    stage=$(mktemp -d "$runtime_fence.new.XXXXXX") || exit 1
+    trap 'rm -f "$stage/boot"; rmdir "$stage" 2>/dev/null || :' EXIT
+    printf '%s|%s\n' "$runtime_boot_id" "$original_binding" >"$stage/boot" &&
+    recovery_combined_fence_matches || exit 1
+    if [ "$runtime_fence_state" = absent ]; then
+      mv "$stage" "$runtime_fence"
+    else
+      mv -f "$stage/boot" "$runtime_fence/boot"
+    fi
+  ) || return 1
+  runtime_fence_boot=$runtime_boot_id runtime_fence_state=recorded
+  sync && recovery_combined_fence_matches
+}
+
+recovery_combined_exclusions() {
+  local barrier status lock
+  recovery_combined_fence_matches || return 1
+  if [ "$context" = live ]; then
+    lock=$UPDATE_MAINTENANCE_LOCK
+  else
+    recovery_combined_original_owner_gone && recovery_export_maintenance_context || return 1
+    lock=$RECOVERY_LOCK
+    for barrier in mervlan_action.lock mervlan_manager.lock; do
+      # The frozen B0 reader probes dead PIDs in a plain assignment. Keep
+      # errexit from aborting that probe before it can classify the owner.
+      status=$(merv_owner_lock_state "${RECOVERY_LOCK%/*}/$barrier" /proc || :)
+      case "$status" in absent|dead|reused) ;; *) return 1 ;; esac
+    done
+  fi
+  # A runtime runner can still be returning from a firmware command after
+  # the controller dies. Its existing local Heal lock fences a retry.
+  status=$(merv_owner_lock_state "${lock%/*}/vlan_event.lock" /proc || :)
+  case "$status" in absent|dead|reused) return 0 ;; *) return 1 ;; esac
+}
+
+recovery_combined_original_valid() {
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_BACKUP_ROOT" &&
+  [ "$(recovery_update_digest "$original_archive")" = "$backup_hash" ] &&
+  [ "$(recovery_update_digest "$original_archive.meta")" = "$meta_hash" ]
+}
+
+recovery_combined_read_reconciled() {
+  merv_update_combined_read "$1" &&
+  [ "$MERV_UPDATE_COMBINED_BINDING" = "$original_binding" ] &&
+  [ "$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION" = "reconciled:$activation" ] &&
+  [ "$(recovery_update_digest "$1")" = "$2" ]
+}
+
+recovery_combined_set_replacement_slots() {
+  local slot
+  # The existing marker accepts decimal suffixes. Two digits per hex
+  # character keep this slot disjoint from ordinary PID-named stages.
+  slot=$(printf '%s\n' "$1" | LC_ALL=C awk '
+    length($0) != 64 { exit 1 }
+    { for (i = 1; i <= 64; i++) printf "%02d", index("0123456789abcdef", substr($0,i,1)) - 1 }
+  ') || return 1
+  RECOVERY_JFFS_OLD="$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.old.$slot"
+  RECOVERY_JFFS_STAGE="$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.new.$slot"
+}
+
+recovery_combined_forward_slots_valid() {
+  local path other
+  [ "$activation" = 1 ] || return 0
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_BACKUP_ROOT" &&
+  [ -d "$MERVLAN_RECOVERY_BACKUP_ROOT" ] && [ -r "$MERVLAN_RECOVERY_BACKUP_ROOT" ] &&
+  [ -x "$MERVLAN_RECOVERY_BACKUP_ROOT" ] || return 1
+  for path in "$forward_stage" "$forward_old"; do
+    recovery_path_chain_safe "$path" || return 1
+    for other in "$RECOVERY_JFFS_STAGE" "$RECOVERY_JFFS_OLD" "$MERVLAN_RECOVERY_ACTIVE_ROOT" \
+      "$MERVLAN_RECOVERY_STATE_ROOT" "$MERVLAN_RECOVERY_TMP_ROOT" "$active_mac"; do
+      case "$other" in */|"$path"|"$path"/*) return 1 ;; esac
+      case "$path" in "$other"/*) return 1 ;; esac
+    done
+    recovery_path_absent_authoritative "$path" ||
+      { [ ! -L "$path" ] && [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ]; } || return 1
+  done
+}
+
+recovery_combined_replacements_absent() {
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_BACKUP_ROOT" &&
+  recovery_path_absent_authoritative "$RECOVERY_JFFS_STAGE" &&
+  recovery_path_absent_authoritative "$RECOVERY_JFFS_OLD" || return 1
+  [ "$activation" = 0 ] ||
+    { recovery_path_absent_authoritative "$forward_stage" &&
+      recovery_path_absent_authoritative "$forward_old"; }
+}
+
+recovery_combined_replacements_retired() {
+  if [ "${target_retirement:-0}" = 1 ]; then
+    recovery_path_absent_authoritative "$forward_stage" &&
+    recovery_path_absent_authoritative "$forward_old" &&
+    recovery_path_absent_authoritative "$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.recovery"
+    return $?
+  fi
+  recovery_combined_replacements_absent &&
+  recovery_path_absent_authoritative "$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.recovery"
+}
+
+recovery_combined_retirement_marker_valid() {
+  local path
+  if recovery_combined_replacements_retired; then return 0; fi
+  merv_maintenance_recovery_matches recovery "$RECOVERY_JFFS_OLD" "$RECOVERY_JFFS_STAGE" || return 1
+  for path in "$RECOVERY_JFFS_STAGE" "$RECOVERY_JFFS_OLD"; do
+    recovery_path_absent_authoritative "$path" || { [ ! -L "$path" ] && [ -d "$path" ]; } || return 1
+  done
+}
+
+recovery_combined_quiesce_matches() {
+  [ "$(recovery_mac_identity "$MERV_UPDATE_QUIESCE_FILE")" = "$quiesce_digest" ] || return 1
+  if [ "$quiesce_digest" = absent ]; then
+    recovery_path_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE"
+  else
+    merv_update_quiesce_active &&
+    [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$run" ]
+  fi
+}
+
+recovery_combined_read_prepared() {
+  merv_update_combined_read "$1" &&
+  [ "$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION" = prepared:0 ] &&
+  [ "$(LC_ALL=C ls -ld "$1" | cut -c1-10)" = -rw------- ] &&
+  [ "$(recovery_update_digest "$1")" = "$preparation_digest" ]
+}
+
+recovery_combined_preparation_matches() {
+  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" &&
+  recovery_combined_quiesce_matches && recovery_combined_original_valid &&
+  printf 'format=1\nrun_id=%s\ncreated_epoch=%s\n' "$run" \
+    "$(sed -n 's/^created_epoch=//p' "$MERV_UPDATE_QUIESCE_FILE")" | cmp -s - "$MERV_UPDATE_QUIESCE_FILE" &&
+  [ -r "$MERVLAN_RECOVERY_BACKUP_ROOT" ] && [ -x "$MERVLAN_RECOVERY_BACKUP_ROOT" ] &&
+  merv_maintenance_recovery_direct_gate &&
+  recovery_combined_read_prepared "$preparation" &&
+  [ "$MERV_UPDATE_COMBINED_BINDING" = "$original_binding" ] &&
+  [ "$(recovery_update_digest "$MERV_UPDATE_JOURNAL")" = "$journal_digest" ] &&
+  [ "$(recovery_update_digest "$MERV_UPDATE_QUIESCE_FILE")" = "$quiesce_digest" ]
+}
+
+# Both paths are in the checked journal directory. Only independent finalize
+# can turn this evidence into a canonical prepared journal, under its own lock.
+recovery_combined_promote_prepared() {
+  [ "$context:$runtime" = independent:finalize ] && [ -n "$preparation" ] &&
+  sync && recovery_combined_preparation_matches && recovery_combined_exclusions &&
+  mv -f "$preparation" "$MERV_UPDATE_JOURNAL" && sync &&
+  recovery_combined_read_prepared "$MERV_UPDATE_JOURNAL" &&
+  [ "$MERV_UPDATE_COMBINED_BINDING" = "$original_binding" ] || return 1
+  journal_digest=$preparation_digest
+  recovery_update_recovery_status && recovery_combined_authority
+}
+
+recovery_combined_no_replacement() {
+  local path
+  recovery_combined_replacements_absent &&
+  [ -r "$MERVLAN_RECOVERY_BACKUP_ROOT" ] && [ -x "$MERVLAN_RECOVERY_BACKUP_ROOT" ] || return 1
+  for path in "$MERVLAN_RECOVERY_BACKUP_ROOT"/.mervlan.new.* "$MERVLAN_RECOVERY_BACKUP_ROOT"/.mervlan.old.*; do
+    recovery_path_absent_authoritative "$path" || return 1
+  done
+  recovery_path_absent_authoritative "$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.recovery" ||
+    { merv_maintenance_recovery_matches recovery "$RECOVERY_JFFS_OLD" "$RECOVERY_JFFS_STAGE" &&
+      [ "$MERV_MAINTENANCE_RECOVERY_PHASE" = prepared ]; }
+}
+
+# The forward-operation predicate requires a live quiesce and an unresolved
+# journal. Keep retirement bound to the same transaction and owner after
+# each of those records changes.
+recovery_combined_terminal_authority() {
+  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" &&
+  recovery_combined_original_valid &&
+  recovery_combined_quiesce_matches &&
+  recovery_combined_forward_slots_valid || return 1
+  if [ "${target_retirement:-0}" = 1 ]; then
+    merv_update_combined_read "$MERV_UPDATE_JOURNAL" &&
+    [ "$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION" = target-committed:1 ] &&
+    [ "$MERV_UPDATE_COMBINED_BINDING" = "$original_binding" ] &&
+    [ "$(recovery_update_digest "$MERV_UPDATE_JOURNAL")" = "$journal_digest" ] &&
+    recovery_path_absent_authoritative "$forward_stage" &&
+    recovery_path_absent_authoritative "$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.recovery" || return 1
+    if ! recovery_path_absent_authoritative "$forward_old"; then
+      [ "$quiesce_digest" != absent ] && [ "$runtime_fence_state" = recorded ] || return 1
+    fi
+    [ "$quiesce_digest" != absent ] || [ "$runtime_fence_state" = absent ] || return 1
+  else
+    recovery_combined_read_reconciled "$MERV_UPDATE_JOURNAL" "$journal_digest" || return 1
+  fi
+  if [ "$quiesce_digest" = absent ]; then
+    recovery_combined_replacements_retired || return 1
+  fi
+  if [ "$context" = live ]; then
+    [ "${UPDATE_MAINTENANCE_LOCK_OWNED:-0}:${UPDATE_NODES_TOUCHED:-0}" = 1:0 ] &&
+    { [ "$activation" = 1 ] || [ "${UPDATE_ACTIVATION_STARTED:-1}" = 0 ]; } &&
+    [ "${MERV_UPDATE_OWNER_PID:-}" = "$$" ] &&
+    [ "$UPDATE_MAINTENANCE_LOCK" = "$(merv_update_maintenance_lock_path)" ] &&
+    [ "$original_binding" = "$UPDATE_RUN_ID|$TMP_BASE|$UPDATE_M3_ARCHIVE_SHA256|$UPDATE_BACKUP_ID|$UPDATE_M3_ORIGINAL_BACKUP_SHA256|$UPDATE_M3_ORIGINAL_META_SHA256|$$|$MERV_UPDATE_OWNER_START|$MERV_UPDATE_OWNER_NONCE" ] &&
+    update_m3_boot_controller_valid && merv_update_owner_context_valid &&
+    update_m3_repair_barriers_valid || return 1
+  fi
+  recovery_combined_exclusions
+}
+
+recovery_combined_runtime_authority() {
+  if [ "$terminal" = 1 ]; then
+    recovery_combined_terminal_authority
+  else
+    recovery_combined_authority
+  fi
+}
+
+# Called only at the current execution's verified runtime boundary.
+recovery_combined_commit_reconciled() {
+  local candidate digest
+  [ "$runtime:$terminal:${runtime_verified:-0}" = finalize:0:1 ] && recovery_combined_authority &&
+  merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" &&
+  merv_update_combined_read "$MERV_UPDATE_JOURNAL" &&
+  [ "$MERV_UPDATE_COMBINED_BINDING:$MERV_UPDATE_JOURNAL_ACTIVATION" = "$original_binding:$activation" ] &&
+  recovery_combined_original_valid &&
+  merv_maintenance_recovery_matches recovery "$RECOVERY_JFFS_OLD" "$RECOVERY_JFFS_STAGE" &&
+  recovery_combined_retirement_marker_valid || return 1
+  case "$MERV_UPDATE_COMBINED_STATE:$activation" in
+    prepared:0|publication-possible:0|repair-verified:0|recovery-required:0|activation-started:1|recovery-required:1) ;;
+    *) return 1 ;;
+  esac
+  candidate=$(mktemp "$MERV_UPDATE_JOURNAL.reconciled.XXXXXX") || return 1
+  if ! { chmod 600 "$candidate" &&
+         sed 's/^state=.*/state=reconciled/' "$MERV_UPDATE_JOURNAL" >"$candidate" &&
+         digest=$(recovery_update_digest "$candidate") &&
+         recovery_combined_read_reconciled "$candidate" "$digest" &&
+         sync && recovery_combined_original_valid && recovery_combined_authority &&
+         [ "$(recovery_update_digest "$candidate")" = "$digest" ] &&
+         mv -f "$candidate" "$MERV_UPDATE_JOURNAL"; }; then
+    rm -f "$candidate"
+    return 1
+  fi
+  if ! { sync && recovery_combined_read_reconciled "$MERV_UPDATE_JOURNAL" "$digest"; }; then
+    recovery_error "The reconciled journal was renamed, but durable readback could not be confirmed."
+    return 1
+  fi
+  journal_digest=$digest
+  terminal=1
+}
+
+recovery_combined_retire_reconciled() {
+  local resuming=$1 path marker_present=1
+  [ "$runtime:$terminal:${runtime_verified:-0}" = finalize:1:1 ] &&
+  recovery_combined_terminal_authority && recovery_combined_retirement_marker_valid || return 1
+  if recovery_combined_replacements_retired; then
+    [ "$resuming" = 1 ] || return 1
+    marker_present=0
+  fi
+  for path in "$RECOVERY_JFFS_STAGE" "$RECOVERY_JFFS_OLD" "$forward_stage" "$forward_old"; do
+    [ -n "$path" ] || continue
+    if recovery_path_absent_authoritative "$path"; then continue; fi
+    recovery_combined_terminal_authority &&
+    merv_maintenance_recovery_matches recovery "$RECOVERY_JFFS_OLD" "$RECOVERY_JFFS_STAGE" &&
+    [ ! -L "$path" ] && [ -d "$path" ] &&
+    rm -rf "$path" && recovery_path_absent_authoritative "$path" || return 1
+  done
+  if [ "$marker_present" = 1 ]; then
+    sync && recovery_combined_terminal_authority && recovery_combined_replacements_absent &&
+    merv_maintenance_recovery_matches recovery "$RECOVERY_JFFS_OLD" "$RECOVERY_JFFS_STAGE" &&
+    merv_maintenance_recovery_clear && recovery_combined_replacements_retired || return 1
+  fi
+  RECOVERY_DURABLE_RECOVERY_OWNED=0
+  recovery_combined_retire_records
+}
+
+recovery_combined_retire_records() {
+  if [ "$runtime_fence_state" != absent ]; then
+    sync && recovery_combined_terminal_authority && recovery_combined_replacements_retired &&
+    rm -f "$runtime_fence/boot" && rmdir "$runtime_fence" || return 1
+    runtime_fence_state=absent
+    sync && recovery_combined_fence_matches || return 1
+  fi
+  if [ "$quiesce_digest" != absent ]; then
+    sync && recovery_combined_terminal_authority && recovery_combined_replacements_retired &&
+    rm -f "$MERV_UPDATE_QUIESCE_FILE" &&
+    recovery_path_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE" || return 1
+    quiesce_digest=absent
+  fi
+  sync && recovery_combined_terminal_authority && recovery_combined_replacements_retired &&
+  rm -f "$MERV_UPDATE_JOURNAL" || return 1
+  if ! { sync && merv_update_state_path_valid "$MERV_UPDATE_JOURNAL" &&
+         recovery_path_absent_authoritative "$MERV_UPDATE_JOURNAL"; }; then
+    recovery_error "Terminal journal unlink completed, but its durable absence could not be confirmed."
+    return 1
+  fi
+}
+
+# A committed target has no Recovery replacement or marker. Its only
+# remaining replacement can be the PID-bound old slot from the forward swap.
+recovery_retire_target() {
+  local context="$1" runtime=finalize terminal=1 target_retirement=1 activation=1
+  local journal_digest quiesce_digest original_binding original_archive run workspace archive_hash
+  local id backup_hash meta_hash original_pid original_start original_nonce forward_stage forward_old
+  local RECOVERY_JFFS_STAGE RECOVERY_JFFS_OLD
+  local runtime_fence="$MERVLAN_RECOVERY_STATE_ROOT/target-runtime.started"
+  local runtime_fence_state=absent runtime_fence_boot= runtime_boot_id=
+  local MERV_BASE="$MERVLAN_RECOVERY_ACTIVE_ROOT" active_mac="$MERVLAN_RECOVERY_ACTIVE_ROOT/tmp/mac_shield.db"
+  local stat header rc=0
+  recovery_path_chain_safe "$MERV_BASE" &&
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_BACKUP_ROOT" &&
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_STATE_ROOT" || return 1
+  if [ "$context" = independent ] &&
+     recovery_path_absent_authoritative "$MERVLAN_RECOVERY_STATE_ROOT/update.journal"; then
+    # A prior attempt may have stopped after the final unlink.
+    sync &&
+    recovery_path_absent_authoritative "$MERVLAN_RECOVERY_STATE_ROOT/update.journal" &&
+    recovery_path_absent_authoritative "$MERVLAN_RECOVERY_STATE_ROOT/update.quiesce" &&
+    recovery_path_absent_authoritative "$runtime_fence" &&
+    recovery_log "No target retirement record is pending."
+    return $?
+  fi
+  [ ! -L "$MERVLAN_RECOVERY_STATE_ROOT/update.journal" ] &&
+  [ -f "$MERVLAN_RECOVERY_STATE_ROOT/update.journal" ] &&
+  IFS= read -r header <"$MERVLAN_RECOVERY_STATE_ROOT/update.journal" && [ "$header" = format=2 ] &&
+  recovery_load_update_state "combined-$context" &&
+  journal_digest=$(recovery_update_digest "$MERV_UPDATE_JOURNAL") &&
+  merv_update_combined_read "$MERV_UPDATE_JOURNAL" &&
+  [ "$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION" = target-committed:1 ] &&
+  quiesce_digest=$(recovery_mac_identity "$MERV_UPDATE_QUIESCE_FILE") || return 1
+  original_binding=$MERV_UPDATE_COMBINED_BINDING
+  IFS='|' read -r run workspace archive_hash id backup_hash meta_hash original_pid original_start original_nonce <<MERV_TARGET_COMMIT
+$original_binding
+MERV_TARGET_COMMIT
+  original_archive="$MERVLAN_RECOVERY_BACKUP_ROOT/$id"
+  forward_stage="$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.new.$original_pid"
+  forward_old="$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.old.$original_pid"
+  recovery_combined_set_replacement_slots "$meta_hash" || return 1
+
+  case "$context" in
+    live)
+      [ "$journal_digest:$quiesce_digest" = "$2:$UPDATE_M3_RUNTIME_QUIESCE" ] || return 1 ;;
+    independent)
+      IFS= read -r stat </proc/self/stat && [ "${stat%% *}" = "$$" ] &&
+      recovery_combined_original_owner_gone &&
+      recovery_path_chain_safe "$MERV_BASE/settings" &&
+      [ "$(recovery_update_digest "$MERV_BASE/settings/lib_identity.sh")" = 2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 ] &&
+      [ "$(recovery_update_digest "$MERV_BASE/settings/lib_owner_lock.sh")" = 255c1d16a1b2e61e403d4dd31cbeda6e18681e3a9819506e9b6b40b59e59721e ] || return 1
+      unset LIB_IDENTITY_LOADED LIB_OWNER_LOCK_LOADED
+      . "$MERV_BASE/settings/lib_owner_lock.sh" && recovery_acquire_lock || return 1 ;;
+    *) return 1 ;;
+  esac
+  # Flush any visible commit rename again before touching replacement data.
+  if ! { sync && recovery_combined_fence_admit && recovery_combined_terminal_authority &&
+         { recovery_path_absent_authoritative "$forward_old" ||
+           { [ ! -L "$forward_old" ] && [ -d "$forward_old" ] && rm -rf "$forward_old" &&
+             recovery_path_absent_authoritative "$forward_old"; }; } &&
+         recovery_combined_retire_records; }; then
+    recovery_error "Target retirement is incomplete. Preserve the committed target and retry retirement."
+    rc=1
+  fi
+  if [ "$context" = independent ]; then recovery_release_lock || rc=1; fi
+  return "$rc"
+}
+
+recovery_combined_active_mac() {
+  local db=$1 expected=$2 src="$RECOVERY_WORK/original-mac/active.db" temp
+  [ "$(recovery_mac_identity "$src")" = "$expected" ] || return 1
+  if [ "$(recovery_mac_identity "$db")" = "$expected" ]; then return 0; fi
+  recovery_path_chain_safe "${db%/*}" && [ ! -L "$db" ] || return 1
+  if [ "$expected" = absent ]; then
+    [ -f "$db" ] && [ ! -L "$db" ] &&
+    recovery_combined_runtime_authority && rm -f "$db" || return 1
+  else
+    recovery_path_parent_prepare "$db" || return 1
+    if recovery_path_present "$db"; then [ ! -L "$db" ] && [ -f "$db" ] || return 1; fi
+    temp=$(mktemp "${db%/*}/.mervlan-mac.XXXXXX") || return 1
+    if ! { cp -p "$src" "$temp" && [ "$(recovery_mac_identity "$temp")" = "$expected" ] &&
+      recovery_combined_runtime_authority && mv -f "$temp" "$db"; }; then
+      rm -f "$temp"
+      return 1
+    fi
+  fi
+  [ "$(recovery_mac_identity "$db")" = "$expected" ]
+}
+
+# Resume only the tree slots bound to this original backup.
+# An already-installed, verified tree is reusable after displacement.
+recovery_combined_replace() {
+  local state_rc=0
+  merv_maintenance_recovery_read || state_rc=$?
+  case "$state_rc" in
+    0) merv_maintenance_recovery_matches recovery "$RECOVERY_JFFS_OLD" "$RECOVERY_JFFS_STAGE" || return 1 ;;
+    1)
+      recovery_path_absent_authoritative "$RECOVERY_JFFS_OLD" &&
+      recovery_path_absent_authoritative "$RECOVERY_JFFS_STAGE" &&
+      recovery_combined_authority && recovery_begin_durable_recovery && sync || return 1
+      MERV_MAINTENANCE_RECOVERY_PHASE=prepared ;;
+    *) return 1 ;;
+  esac
+  RECOVERY_DURABLE_RECOVERY_OWNED=1
+  if recovery_path_present "$RECOVERY_JFFS_OLD"; then
+    [ ! -L "$RECOVERY_JFFS_OLD" ] && [ -d "$RECOVERY_JFFS_OLD" ] || return 1
+  else
+    recovery_path_absent_authoritative "$RECOVERY_JFFS_OLD" || return 1
+  fi
+  if [ "$MERV_MAINTENANCE_RECOVERY_PHASE" = displaced ] &&
+     recovery_path_absent_authoritative "$RECOVERY_JFFS_STAGE" &&
+     recovery_combined_tree_matches "$MERVLAN_RECOVERY_ACTIVE_ROOT"; then
+    return 0
+  fi
+  if ! recovery_combined_tree_matches "$RECOVERY_JFFS_STAGE"; then
+    if recovery_path_present "$RECOVERY_JFFS_STAGE"; then
+      # Only an incomplete copy before displacement can be recreated.
+      [ "$MERV_MAINTENANCE_RECOVERY_PHASE" = prepared ] &&
+      recovery_path_absent_authoritative "$RECOVERY_JFFS_OLD" &&
+      [ ! -L "$RECOVERY_JFFS_STAGE" ] && [ -d "$RECOVERY_JFFS_STAGE" ] &&
+      recovery_combined_authority && rm -rf "$RECOVERY_JFFS_STAGE" || return 1
+    fi
+    recovery_combined_authority && recovery_copy_tree "$RECOVERY_TREE" "$RECOVERY_JFFS_STAGE" &&
+    recovery_combined_tree_matches "$RECOVERY_JFFS_STAGE" || return 1
+  fi
+  sync && recovery_combined_authority || return 1
+  if recovery_path_present "$MERVLAN_RECOVERY_ACTIVE_ROOT"; then
+    [ ! -L "$MERVLAN_RECOVERY_ACTIVE_ROOT" ] && [ -d "$MERVLAN_RECOVERY_ACTIVE_ROOT" ] &&
+    [ "$MERV_MAINTENANCE_RECOVERY_PHASE" = prepared ] &&
+    recovery_path_absent_authoritative "$RECOVERY_JFFS_OLD" &&
+    recovery_displace_active_tree || return 1
+  else
+    recovery_path_absent_authoritative "$MERVLAN_RECOVERY_ACTIVE_ROOT" || return 1
+  fi
+  if [ "$MERV_MAINTENANCE_RECOVERY_PHASE" = prepared ]; then
+    recovery_combined_authority && recovery_mark_durable_recovery_displaced && sync || return 1
+  fi
+  recovery_combined_authority && recovery_install_staged_tree && sync
+}
+
+# Like the pre-swap original runner, this starts a clean shell and preloads
+# the reviewed closure before allowing a fixed set of boot actions. Cold
+# Recovery uses the verified extraction as its private source directory.
+recovery_combined_runtime() {
+  local stat worker generation lock pid start nonce
+  recovery_combined_runtime_authority &&
+  recovery_path_absent_authoritative "$RECOVERY_WORK/runtime.result" &&
+  IFS= read -r stat </proc/self/stat || return 1
+  worker=${stat%% *}
+  generation=$(recovery_proc_start "$worker") || return 1
+  if [ "$context" = live ]; then
+    lock=$UPDATE_MAINTENANCE_LOCK pid=$MERV_UPDATE_OWNER_PID
+    start=$MERV_UPDATE_OWNER_START nonce=$MERV_UPDATE_OWNER_NONCE
+  else
+    lock=$RECOVERY_LOCK pid=$$ start=$RECOVERY_LOCK_START nonce=$RECOVERY_LOCK_NONCE
+  fi
+  env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin \
+    RUNTIME_PARENT="$worker" RUNTIME_PARENT_START="$generation" \
+    RUNTIME_LOCK="$lock" RUNTIME_PID="$pid" RUNTIME_START="$start" RUNTIME_NONCE="$nonce" \
+    RUNTIME_CONTEXT="$context" RUNTIME_ACTION_PID="${UPDATE_M3_REPAIR_ACTION_PID:-}" \
+    RUNTIME_ACTION_START="${UPDATE_RC3_ACTION_BARRIER_START:-}" \
+    RUNTIME_ACTION_NONCE="${UPDATE_RC3_ACTION_BARRIER_NONCE:-}" \
+    RUNTIME_MANAGER_NONCE="${UPDATE_RC3_MANAGER_BARRIER_NONCE:-}" \
+    RUNTIME_RUN="$run" RUNTIME_JOURNAL="$journal_digest" RUNTIME_QUIESCE="$quiesce_digest" \
+    RUNTIME_BINDING="$original_binding" RUNTIME_RECONCILED="$terminal" RUNTIME_ACTIVATION="$activation" \
+    RUNTIME_FENCE_BOOT="$runtime_fence_boot" \
+    MERV_STATE_ROOT="$MERVLAN_RECOVERY_STATE_ROOT" MERV_MAC_DB_ACTIVE="$active_mac" \
+    /bin/sh -s "$RECOVERY_TREE" "$MERVLAN_RECOVERY_ACTIVE_ROOT" "$RECOVERY_WORK" <<'MERV_ORIGINAL_RUNTIME' || return 1
+_rr_tree=$1 _rr_live=$2 _rr_work=$3
+_rr_fail() { printf '[MerVLAN recovery] Original runtime refused: %s\n' "$1" >&2; exit 1; }
+_rr_hash() {
+  local digest
+  [ ! -L "$1" ] && [ -f "$1" ] || return 1
+  if type sha256sum >/dev/null 2>&1; then
+    digest=$(sha256sum "$1") || return 1
+    printf '%s\n' "${digest%% *}"
+  else
+    digest=$(openssl dgst -sha256 "$1" 2>/dev/null) || return 1
+    printf '%s\n' "${digest##* }"
+  fi
+}
+IFS= read -r _rr_stat </proc/self/stat || _rr_fail parent
+_rr_ppid=${_rr_stat##*) }
+_rr_ppid=${_rr_ppid#* }
+[ "${_rr_ppid%% *}" = "$RUNTIME_PARENT" ] || _rr_fail parent
+_rr_profile='8a7adf72df52f7233efb4c4f2955dd1d6f5fae84db05393430ca708c698f14e5 settings/var_settings.sh
+85c5d4ece8e30834a0203deb30a45b12f02998f69402419fa6d39f889ac6970d settings/log_settings.sh
+2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 settings/lib_identity.sh
+255c1d16a1b2e61e403d4dd31cbeda6e18681e3a9819506e9b6b40b59e59721e settings/lib_owner_lock.sh
+927e7ddb3dcb4e10624f064c8bbd7c20b01286cfeb84c21cc9fadbd885ae0c04 settings/lib_action_lock.sh
+597962108e849797611ff90137a1656d05c5abb516fc28259f00c855abb3bad6 settings/lib_json.sh
+0ec7e765b75168515898f46544b811c4f5f5c302dcf3bdb45757a4413eb5d484 settings/lib_ssh_trust.sh
+c3aa2c427bdd00041db1d177c81c00251dbf178cd099664148567be41c8ffdb0 settings/lib_ssh.sh
+ec2ba8731a1962a6d7b6851e669bc04b2d8a0f961d4562606e4f5aaba4cba92e settings/lib_radio.sh
+fd7b09ba48dd532e6bd8906a5c94e0ad9249dcd77ed57f4fa9b945b94e77aa0f settings/lib_mervqt.sh
+6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 settings/lib_update_state.sh
+ffc24185feb3065038ff002f0adffb2b72e4073a43c11b8a1d5904d77af641b5 settings/lib_action_ack.sh
+e122025dab20a16da70560aa873da3064b790316e6b92c9ee8197e12d16e2d3f settings/lib_node_reconcile.sh
+c0147c248d7a9372a13e1ad81c64f8f3cc25a1552515c16f2ada6bf0cb41c624 settings/lib_node_jobs.sh
+fa11a44962439a72b1efa75f2cc3e07eeaff30b05a7f65a554747f8f58c91074 settings/lib_ssid_filter.sh
+8360d47147384b22504afd657f42d7859da880cc1660ff444e6fbdeb0116d64a settings/lib_br0_guard.sh
+5b5173c72d529adf09584cf9921a7acfc26d25d3abd9c635011a39b001b403fb settings/mac_shield_snapshot.sh
+d08401b605bd1fdb40de4d15096c7ade7b10c013255c07bceecc0555de80cb57 templates/mervlan_templates.sh
+dd40bf68a7d4780437cd4f08589eb38510734713b3ea58c898d048f63c5a3856 functions/mervlan_boot.sh
+66c69d69afa506d76df63feb87d9cfb9b45f1bb0ab7f7ae2615a972eef8f5b35 functions/hw_probe.sh
+d8e5cf621ff7215f408989cda3d60d008dc0fc9cca9ae0a669663143570c793c install.sh'
+while IFS=' ' read -r _rr_digest _rr_path; do
+  [ "$(_rr_hash "$_rr_tree/$_rr_path")" = "$_rr_digest" ] || _rr_fail "$_rr_path"
+done <<MERV_RUNTIME_PROFILE
+$_rr_profile
+MERV_RUNTIME_PROFILE
+MERV_BASE=$_rr_live
+. "$_rr_tree/settings/var_settings.sh" || _rr_fail paths
+MERV_BASE=$_rr_tree
+while IFS=' ' read -r _rr_digest _rr_path; do
+  case "$_rr_path" in settings/var_settings.sh|templates/*|functions/*|install.sh) continue ;; esac
+  . "$_rr_tree/$_rr_path" || _rr_fail "$_rr_path"
+done <<MERV_RUNTIME_IMPORTS
+$_rr_profile
+MERV_RUNTIME_IMPORTS
+MERV_BASE=$_rr_live
+. "$_rr_tree/templates/mervlan_templates.sh" || _rr_fail templates
+
+_rr_authority() {
+  local barrier state
+  merv_identity_matches "$RUNTIME_PARENT" "$RUNTIME_PARENT_START" &&
+  merv_owner_v2_matches "$RUNTIME_LOCK" "$RUNTIME_PID" "$RUNTIME_START" "$RUNTIME_NONCE" /proc &&
+  [ "$(_rr_hash "$MERV_UPDATE_JOURNAL")" = "$RUNTIME_JOURNAL" ] &&
+  merv_update_journal_state &&
+  [ "$MERV_UPDATE_JOURNAL_FORMAT:$MERV_UPDATE_COMBINED_RUN:$MERV_UPDATE_JOURNAL_ACTIVATION" = "2:$RUNTIME_RUN:$RUNTIME_ACTIVATION" ] &&
+  [ "$MERV_UPDATE_COMBINED_BINDING" = "$RUNTIME_BINDING" ] || return 1
+  case "$RUNTIME_RECONCILED:$MERV_UPDATE_JOURNAL_STATE" in
+    0:active|1:completed) ;;
+    *) return 1 ;;
+  esac
+  case "$RUNTIME_ACTIVATION:$MERV_UPDATE_COMBINED_STATE" in
+    0:*|1:activation-started|1:recovery-required|1:reconciled) ;;
+    *) return 1 ;;
+  esac
+  if [ "$RUNTIME_ACTIVATION" = 1 ]; then
+    local fence="$MERV_STATE_ROOT/target-runtime.started"
+    [ -n "$RUNTIME_FENCE_BOOT" ] && [ ! -L "$fence" ] && [ -d "$fence" ] &&
+    [ ! -L "$fence/boot" ] && [ -f "$fence/boot" ] &&
+    printf '%s|%s\n' "$RUNTIME_FENCE_BOOT" "$RUNTIME_BINDING" | cmp -s - "$fence/boot" || return 1
+  fi
+  if [ "$RUNTIME_QUIESCE" = absent ]; then
+    [ "$RUNTIME_RECONCILED" = 1 ] &&
+    merv_update_state_path_valid "$MERV_UPDATE_QUIESCE_FILE" &&
+    merv_owner_lock_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE" || return 1
+  else
+    [ "$(_rr_hash "$MERV_UPDATE_QUIESCE_FILE")" = "$RUNTIME_QUIESCE" ] &&
+    merv_update_quiesce_active &&
+    [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$RUNTIME_RUN" ] || return 1
+  fi
+  if [ -n "${_rr_event_nonce:-}" ]; then
+    merv_owner_v2_matches "$_rr_event_lock" "$$" "$_rr_event_start" "$_rr_event_nonce" /proc || return 1
+  fi
+  case "$RUNTIME_CONTEXT" in
+    live)
+      merv_owner_v2_matches "${RUNTIME_LOCK%/*}/mervlan_action.lock" "$RUNTIME_ACTION_PID" \
+        "$RUNTIME_ACTION_START" "$RUNTIME_ACTION_NONCE" /proc &&
+      merv_owner_v2_matches "${RUNTIME_LOCK%/*}/mervlan_manager.lock" "$RUNTIME_PID" \
+        "$RUNTIME_START" "$RUNTIME_MANAGER_NONCE" /proc ;;
+    independent)
+      for barrier in mervlan_action.lock mervlan_manager.lock; do
+        state=$(merv_owner_lock_state "${RUNTIME_LOCK%/*}/$barrier" /proc || :)
+        case "$state" in absent|dead|reused) ;; *) return 1 ;; esac
+      done ;;
+    *) return 1 ;;
+  esac
+}
+
+_rr_file_equal() {
+  [ ! -L "$1" ] && [ -f "$1" ] && [ ! -L "$2" ] && [ -f "$2" ] && cmp -s "$1" "$2"
+}
+
+_rr_file_slot() {
+  [ ! -L "$1" ] && { [ -f "$1" ] || merv_owner_lock_absent_authoritative "$1"; }
+}
+
+_rr_publish_file() {
+  local src=$1 dest=$2 tmp
+  shift 2
+  if _rr_file_equal "$src" "$dest" &&
+     { [ "$#" = 0 ] || [ "$(LC_ALL=C ls -ld "$dest" | awk '{print $1}')" = -rw-r--r-- ]; }; then
+    return 0
+  fi
+  [ ! -L "$src" ] && [ -f "$src" ] && merv_owner_lock_path_chain_safe "${dest%/*}" &&
+  { [ -L "$dest" ] || _rr_file_slot "$dest"; } &&
+  _rr_authority && merv_identity_nonce_next || return 1
+  tmp="$dest.mervlan-new.$MERV_IDENTITY_NONCE"
+  (umask 077; set -C; cat "$src" >"$tmp") || return 1
+  if chmod 644 "$tmp" && _rr_file_equal "$src" "$tmp" && _rr_authority &&
+     { [ ! -L "$dest" ] || rm -f "$dest"; } && _rr_file_slot "$dest" &&
+     mv -f "$tmp" "$dest" && _rr_file_equal "$src" "$dest"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+_rr_projection_dirs() {
+  local mode=$1 d
+  for d in "$TMP_DIR" "$TMP_DIR/logs" "$TMP_DIR/logs/node_workers" "$TMP_DIR/locks" \
+      "$TMP_DIR/progress" "$TMP_DIR/results" "$TMP_DIR/results/vlan_changes" "$TMP_DIR/results/client_collection" \
+      "$PUBLIC_DIR" "$PUBLIC_DIR/settings" "$PUBLIC_DIR/docs" "$PUBLIC_DIR/diagrams" "$PUBLIC_DIR/images" \
+      "$PUBLIC_DIR/vendor" "$PUBLIC_DIR/.ssh" "$PUBLIC_DIR/tmp/results" "$PUBLIC_DIR/tmp/logs"; do
+    merv_owner_lock_path_chain_safe "$d" || return 1
+    if [ "$mode" = verify ]; then [ -d "$d" ] || return 1; fi
+  done
+  if [ "$mode" = publish ]; then _rr_authority && create_dirs || return 1; fi
+  for d in "$TMP_DIR/logs/cli_output.log" "$TMP_DIR/logs/vlan_manager.log" "$TMP_DIR/logs/boot_wrap.log"; do
+    _rr_file_slot "$d" || return 1
+    if [ "$mode" = verify ]; then [ -f "$d" ] || return 1; fi
+  done
+  if [ "$mode" = publish ]; then _rr_authority && create_logs preserve || return 1; fi
+}
+
+_rr_projection_assets() {
+  local mode=$1 src dest public_key="$_rr_tree/.ssh/vlan_manager.pub"
+  while IFS=' ' read -r src dest; do
+    if [ "$mode" = publish ]; then
+      _rr_publish_file "$_rr_tree/$src" "$PUBLIC_DIR/$dest" || return 1
+    else
+      _rr_file_equal "$_rr_tree/$src" "$PUBLIC_DIR/$dest" || return 1
+    fi
+  done <<'MERV_PROJECTION_ASSETS'
+www/index.html index.html
+www/vlan_index_style.css vlan_index_style.css
+www/vlan_form_style.css vlan_form_style.css
+www/help.html help.html
+www/view_logs.html view_logs.html
+www/settings/loading_actions.json settings/loading_actions.json
+www/vendor/marked.umd.js vendor/marked.umd.js
+www/vendor/github-markdown-dark.css vendor/github-markdown-dark.css
+www/vendor/THIRD_PARTY_LICENSES.md vendor/THIRD_PARTY_LICENSES.json
+docs/HELP.md docs/HELP.json
+docs/diagrams/topology-1_local.svg diagrams/topology-1_local.svg
+docs/diagrams/topology-2_aimesh.svg diagrams/topology-2_aimesh.svg
+docs/diagrams/topology-3_standalone-ap.svg diagrams/topology-3_standalone-ap.svg
+docs/diagrams/topology-4_node-to-main.svg diagrams/topology-4_node-to-main.svg
+docs/images/mervlan_help.svg images/mervlan_help.svg
+MERV_PROJECTION_ASSETS
+  dest="$PUBLIC_DIR/settings/hardware_profiles.json"
+  if [ "$mode" = publish ]; then _rr_publish_file "$_rr_work/hardware_profiles.json" "$dest" || return 1; fi
+  _rr_file_equal "$_rr_work/hardware_profiles.json" "$dest" || return 1
+  dest="$PUBLIC_DIR/.ssh/vlan_manager.json"
+  if [ -e "$public_key" ] || [ -L "$public_key" ]; then
+    if [ "$mode" = publish ]; then _rr_publish_file "$public_key" "$dest" mode || return 1; fi
+    _rr_file_equal "$public_key" "$dest" &&
+    [ "$(LC_ALL=C ls -ld "$dest" | awk '{print $1}')" = -rw-r--r-- ]
+  else
+    if [ "$mode" = publish ] && ! merv_owner_lock_absent_authoritative "$dest"; then
+      { [ -L "$dest" ] || [ -f "$dest" ]; } && _rr_authority && rm -f "$dest" || return 1
+    fi
+    merv_owner_lock_absent_authoritative "$dest"
+  fi
+}
+
+_rr_projection_links() {
+  local mode=$1 target rel dest tmp
+  while IFS=' ' read -r rel target; do
+    dest="$PUBLIC_DIR/$rel"
+    if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$target" ]; then continue; fi
+    [ "$mode" = publish ] && merv_owner_lock_path_chain_safe "${dest%/*}" &&
+    { [ -L "$dest" ] || merv_owner_lock_absent_authoritative "$dest"; } &&
+    _rr_authority && merv_identity_nonce_next || return 1
+    tmp="$dest.mervlan-new.$MERV_IDENTITY_NONCE"
+    merv_owner_lock_absent_authoritative "$tmp" && create_link "$target" "$tmp" || return 1
+    if ! { [ -L "$tmp" ] && [ "$(readlink "$tmp")" = "$target" ] && _rr_authority &&
+           { [ ! -L "$dest" ] || rm -f "$dest"; } &&
+           merv_owner_lock_absent_authoritative "$dest" && mv -f "$tmp" "$dest" &&
+           [ -L "$dest" ] && [ "$(readlink "$dest")" = "$target" ]; }; then
+      rm -f "$tmp"
+      return 1
+    fi
+  done <<MERV_PROJECTION_LINKS
+settings/settings.json $SETTINGS_FILE
+tmp/logs/cli_output.json $TMP_DIR/logs/cli_output.log
+tmp/logs/vlan_manager.json $TMP_DIR/logs/vlan_manager.log
+tmp/logs/boot_wrap.json $TMP_DIR/logs/boot_wrap.log
+tmp/logs/node_workers $TMP_DIR/logs/node_workers
+tmp/results/vlan_clients.json $TMP_DIR/results/vlan_clients.json
+tmp/progress $TMP_DIR/progress
+MERV_PROJECTION_LINKS
+}
+
+_rr_menu() {
+  local mode=$1 file=$2 page=${3:-}
+  LC_ALL=C awk -v mode="$mode" -v page="$page" '
+    /index:[[:space:]]*"menu_[^"]+"/ { lan=($0 ~ /index:[[:space:]]*"menu_LAN"/); if (lan) lans++ }
+    /tabName:[[:space:]]*"MerVLAN"/ {
+      if ($0 !~ /^[[:space:]]*\{url: "user[0-9]+\.asp", tabName: "MerVLAN"\},[[:space:]]*$/) { bad=1; next }
+      name=$0; sub(/^[^"]*"/,"",name); sub(/".*/,"",name)
+      if (claim!="" && claim!=name) bad=1
+      claim=name; entries++
+      if (lan && name==page) exact++
+      next
+    }
+    {
+      line=$0; gsub(/[[:space:]]/,"",line)
+      if (page!="" && (index(line,"url:\"" page "\"") || index(line,"url:\"/" page "\"") ||
+          index(line,"url:\"/user/" page "\""))) bad=1
+      if (lan && line ~ /^\{url:"NULL",tabName:"__INHERIT__"\},?$/) {
+        ends++; lan=0
+        if (mode=="render") print "{url: \"" page "\", tabName: \"MerVLAN\"},"
+      }
+      if (mode=="render") print
+    }
+    END {
+      if (bad || lans!=1 || ends!=1 || (mode=="verify" && (entries!=1 || exact!=1))) exit 1
+      if (mode=="scan") print claim
+    }
+  ' "$file"
+}
+
+_rr_page_valid() {
+  case "$1" in *[!A-Za-z0-9.]*) return 1 ;; esac
+  printf '%s\n' "$1" | LC_ALL=C grep -Eq '^user[0-9]+\.asp$'
+}
+
+_rr_page_owned() {
+  local file=$1 source=$2
+  _rr_file_slot "$file" &&
+  { _rr_file_equal "$source" "$file" ||
+    { grep -Eq '^[[:space:]]*<!-- mervlan\.asp version="[0-9.]+" -->$' "$file" &&
+      grep -Fq '<title>Merlin VLAN Manager</title>' "$file" &&
+      grep -Fq '"/user/mervlan/index.html?' "$file"; }; }
+}
+
+_rr_menu_mount_state() {
+  # The temp file can have been renamed while its old inode is still bound.
+  awk -v target="$_rr_menu_effective" '
+    $5==target {
+      count++
+      if ($4 ~ /^(\/tmp)?\/menuTree\.js(\\040\(deleted\)|\/\/deleted)?$/) ours++
+    }
+    END {
+      if (count==0) print "unmounted"
+      else if (count==1 && ours==1) print "bound"
+      else exit 1
+    }
+  ' /proc/self/mountinfo
+}
+
+_rr_projection_webui() {
+  local mode=$1 current= generated= metadata= claim page version am_webui_page source entry other key value actual mounted digest
+  _rr_file_slot "$CUSTOM_SETTINGS_FILE" && _rr_file_slot "$_rr_menu_generated" &&
+  [ ! -L "$_rr_menu_effective" ] && [ -f "$_rr_menu_effective" ] || return 1
+  current=$(_rr_menu scan "$_rr_menu_effective") || return 1
+  if [ -f "$_rr_menu_generated" ]; then generated=$(_rr_menu scan "$_rr_menu_generated") || return 1; fi
+  if [ -f "$CUSTOM_SETTINGS_FILE" ]; then
+    metadata=$(awk '
+      $1=="mervlan_page" { if (++n>1 || NF!=2 || $2 !~ /^user[0-9]+\.asp$/) bad=1; page=$2 }
+      END { if (bad) exit 1; print page }
+    ' "$CUSTOM_SETTINGS_FILE") || return 1
+  fi
+  claim=${current:-${generated:-$metadata}}
+  for page in "$current" "$generated" "$metadata"; do
+    [ -z "$page" ] || [ "$claim" = "$page" ] || return 1
+  done
+
+  source="$_rr_tree/mervlan.asp"
+  [ ! -L "$source" ] && [ -f "$source" ] || return 1
+  # A vacant registered slot can be restored under the same page name.
+  # Keeping that reservation also makes partial menu publication retryable.
+  page=$claim
+  if [ "$mode" = publish ]; then
+    # After reboot, Merlin may assign the persisted page number to another
+    # addon. With no MerVLAN menu claim, allocate a new slot and leave it alone.
+    if [ -n "${RUNTIME_FENCE_BOOT:-}" ] && [ -z "$current$generated" ] && [ -n "$page" ] &&
+       ! merv_owner_lock_absent_authoritative "$_rr_www/$page" &&
+       ! _rr_page_owned "$_rr_www/$page" "$source"; then
+      page=
+    fi
+    if [ -z "$page" ]; then
+      am_get_webui_page "$source" || return 1
+      page=${am_webui_page:-}
+      _rr_page_valid "$page" &&
+      { merv_owner_lock_absent_authoritative "$_rr_www/$page" ||
+        _rr_file_equal "$source" "$_rr_www/$page"; } || return 1
+    elif ! merv_owner_lock_absent_authoritative "$_rr_www/$page"; then
+      _rr_page_owned "$_rr_www/$page" "$source" || return 1
+    fi
+  fi
+  _rr_page_valid "$page" && _rr_menu scan "$_rr_menu_effective" "$page" >/dev/null || return 1
+  if [ -f "$_rr_menu_generated" ]; then _rr_menu scan "$_rr_menu_generated" "$page" >/dev/null || return 1; fi
+  if [ -f "$CUSTOM_SETTINGS_FILE" ]; then
+    awk -v page="$page" '$1!="mervlan_page" && $2==page { bad=1 } END { exit bad }' "$CUSTOM_SETTINGS_FILE" || return 1
+  fi
+  version=$(awk 'NF { print $NF; exit }' "$_rr_tree/changelog.txt") || return 1
+  case "$version" in v*) ;; *) version=unknown ;; esac
+
+  if [ "$mode" = publish ]; then
+    mounted=$(_rr_menu_mount_state) || return 1
+    entry=$_rr_menu_effective other=$_rr_menu_generated
+    if [ -f "$_rr_menu_generated" ] && [ "$mounted" = unmounted ]; then
+      entry=$_rr_menu_generated other=$_rr_menu_effective
+    fi
+    # Retain B0's menu source, but refuse a divergent copy if choosing that
+    # source would discard another tab. A renamed bind still has its old tabs.
+    if [ -f "$other" ]; then
+      LC_ALL=C awk '
+        /tabName:[[:space:]]*"MerVLAN"/ { next }
+        /url[[:space:]]*:/ {
+          sub(/^[[:space:]]*/, ""); sub(/[[:space:]]*$/, "")
+          if (FNR==NR) count[$0]++; else if (--count[$0]<0) bad=1
+        }
+        END { exit bad }
+      ' "$entry" "$other" || return 1
+    fi
+    digest=$(_rr_hash "$entry") && _rr_menu render "$entry" "$page" >"$_rr_work/menuTree.js" &&
+    _rr_menu verify "$_rr_work/menuTree.js" "$page" &&
+    _rr_publish_file "$source" "$_rr_www/$page" &&
+    [ "$(_rr_hash "$entry")" = "$digest" ] &&
+    _rr_publish_file "$_rr_work/menuTree.js" "$_rr_menu_generated" || return 1
+    if [ ! "$_rr_menu_generated" -ef "$_rr_menu_effective" ]; then
+      _rr_authority && [ "$(_rr_menu_mount_state)" = "$mounted" ] || return 1
+      if [ "$mounted" = bound ]; then umount "$_rr_menu_effective" || return 1; fi
+      _rr_authority && mount -o bind "$_rr_menu_generated" "$_rr_menu_effective" || return 1
+    fi
+    for key in mervlan_page mervlan_state mervlan_version; do
+      case "$key" in mervlan_page) value=$page ;; mervlan_state) value=enabled ;; *) value=$version ;; esac
+      if ! { actual=$(am_settings_get "$key" 2>/dev/null) && [ "$actual" = "$value" ]; }; then
+        _rr_authority && am_settings_set "$key" "$value" || return 1
+      fi
+    done
+  fi
+  _rr_file_equal "$source" "$_rr_www/$page" &&
+  mounted=$(_rr_menu_mount_state) && [ "$mounted" = bound ] &&
+  [ "$_rr_menu_generated" -ef "$_rr_menu_effective" ] &&
+  _rr_file_equal "$_rr_menu_generated" "$_rr_menu_effective" &&
+  _rr_menu verify "$_rr_menu_generated" "$page" && _rr_menu verify "$_rr_menu_effective" "$page" &&
+  actual=$(am_settings_get mervlan_page) && [ "$actual" = "$page" ] &&
+  actual=$(am_settings_get mervlan_state) && [ "$actual" = enabled ] &&
+  actual=$(am_settings_get mervlan_version) && [ "$actual" = "$version" ]
+}
+
+_rr_public_projection() {
+  local mode=${1:-verify} TEST_RUN=0 TEST_WEBUI=0 TMP_DIR="$TMPDIR" PUBLIC_DIR
+  local _rr_www=${PUBLIC_MERV_BASE%/*} INSTALL_EXTERNAL_WWW_PHYSICAL_ROOT
+  merv_owner_lock_path_chain_safe "${_rr_www%/*}" &&
+  install_external_webui_root_validate "$_rr_www" || return 1
+  _rr_www=$INSTALL_EXTERNAL_WWW_PHYSICAL_ROOT
+  PUBLIC_DIR="$_rr_www/${PUBLIC_MERV_BASE##*/}"
+  _rr_projection_dirs "$mode" && _rr_projection_assets "$mode" && _rr_projection_links "$mode" &&
+  _rr_projection_webui "$mode"
+}
+
+# Keep this admission contract in sync with combined Update.
+_rr_hold_clear() {
+  local root=${MERV_DHCP_HOLD_STATE_ROOT:-} marker=${MERV_DHCP_HOLD_LEGACY_MARKER:-${LOCKDIR}/merv_dhcp_hold.active}
+  local dir parent entry field status dump
+  merv_dhcp_hold_state_root_valid &&
+  merv_dhcp_hold_valid_id "$MERV_DHCP_HOLD_CHAIN" || return 1
+  # Check the nearest existing parent even when volatile directories are
+  # missing after reboot. A symlink, obstruction or unreadable path is unknown.
+  for dir in "${marker%/*}" "$root" "$root/owners" "$root/failsafe" "$root/handoffs" "$root/intents"; do
+    merv_owner_lock_path_chain_safe "$dir" || return 1
+    parent=$dir
+    until [ -d "$parent" ]; do
+      [ ! -L "$parent" ] && [ ! -e "$parent" ] || return 1
+      parent=${parent%/*}
+      [ -n "$parent" ] || return 1
+    done
+    [ -r "$parent" ] && [ -x "$parent" ] && ls -a "$parent" >/dev/null 2>&1 || return 1
+  done
+  case "${marker##*/}" in ''|.|..) return 1 ;; esac
+  if [ -n "$RUNTIME_FENCE_BOOT" ]; then
+    for entry in "$LOCKDIR"/merv_boot_shield.active "$LOCKDIR"/merv_boot_shield.ready \
+        "$LOCKDIR"/merv_boot_shield.pid "$LOCKDIR"/merv_boot_shield.pid.start \
+        "$LOCKDIR"/merv_boot_shield.handoff "$LOCKDIR"/merv_boot_shield.transient.lock; do
+      merv_owner_lock_absent_authoritative "$entry" || return 1
+    done
+  fi
+  for entry in "$marker" "$root/state.lock" "$root/recovery.pending" "$root"/.recovery.pending.tmp.* \
+      "$root"/owners/* "$root"/owners/.[!.]* "$root"/owners/..?* \
+      "$root"/failsafe/* "$root"/failsafe/.[!.]* "$root"/failsafe/..?* \
+      "$root"/intents/* "$root"/intents/.[!.]* "$root"/intents/..?*; do
+    [ ! -L "$entry" ] && [ ! -e "$entry" ] || return 1
+  done
+  for entry in "$root"/handoffs/* "$root"/handoffs/.[!.]* "$root"/handoffs/..?*; do
+    if [ ! -L "$entry" ] && [ ! -e "$entry" ]; then continue; fi
+    [ ! -L "$entry" ] && [ -d "$entry" ] && [ -r "$entry" ] && [ -x "$entry" ] || return 1
+    for field in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
+      if [ ! -L "$field" ] && [ ! -e "$field" ]; then continue; fi
+      [ ! -L "$field" ] && [ -f "$field" ] && [ -r "$field" ] || return 1
+    done
+    _merv_dhcp_handoff_load_locked "${entry##*/}" &&
+    [ "$_MERV_DHCP_HANDOFF_STATE" = completed ] &&
+    _merv_dhcp_handoff_ack_valid_locked "${entry##*/}" || return 1
+  done
+  status=$(merv_dhcp_hold_status) && merv_dhcp_hold_rules_absent || return 1
+  printf '%s\n' "$status" | awk '
+    $0=="desired=clear" { desired++; next }
+    $0=="pending_recovery=no" { pending++; next }
+    $0=="observed=chain=no drop_exact=0 chain_rules=0 forward_exact=0 forward_target=0 input_exact=0 input_target=0" { observed++; next }
+    /^handoff .* state=completed failure_reason=none$/ { next }
+    { bad=1 }
+    END { exit !(desired==1 && pending==1 && observed==1 && !bad) }
+  ' || return 1
+  # A failed lookup of the named chain alone cannot prove its absence.
+  dump=$(_merv_dhcp_ebtables -t filter -L --Lx 2>/dev/null) && [ -n "$dump" ] ||
+    dump=$(_merv_dhcp_ebtables -t filter -L 2>/dev/null) || return 1
+  printf '%s\n' "$dump" | awk -v hold="$MERV_DHCP_HOLD_CHAIN" '
+    /^Bridge chain: FORWARD,/ || /^ebtables -t filter -P FORWARD / { forward++ }
+    /^Bridge chain: INPUT,/ || /^ebtables -t filter -P INPUT / { input++ }
+    { for (i=1; i<=NF; i++) { word=$i; sub(/,$/, "", word); if (word==hold) bad=1 } }
+    END { exit !(forward==1 && input==1 && !bad) }
+  '
+}
+
+_rr_hook() {
+  local name=$1 file=$2 required=$3 template digest start end suffix variant
+  [ ! -L "$file" ] && [ -f "$file" ] && [ -x "$file" ] || return 1
+  start="### >>> MERVLAN START: ${file##*/} [tpl=$name.v"
+  end="### <<< MERVLAN END: ${file##*/} [tpl=$name.v"
+  if [ "$required" = 0 ]; then
+    local rc=0
+    LC_ALL=C grep -Fq -e "$start" -e "$end" "$file" || rc=$?
+    [ "$rc" = 1 ]
+    return
+  fi
+  variant=$(awk -v prefix="$start" '
+    index($0,prefix)==1 { print substr($0,length(prefix)+1,1) }' "$file") || return 1
+  case "$variant" in 1|2) ;; *) return 1 ;; esac
+  template=$(tpl_path "$name" "$variant" "$file") || return 1
+  digest=$(md5sum "$template") || return 1
+  suffix=${template##*/}
+  LC_ALL=C awk -v start="$start" -v end="$end" \
+    -v suffix="${suffix#"$name.v"} md5=${digest%% *}]" '
+    index($0,start)==1 { if ($0!=start suffix || inside || opened++) bad=1; inside=1; next }
+    index($0,end)==1 { if ($0!=end suffix || !inside || closed++) bad=1; inside=0; next }
+    inside { print }
+    END { if (bad || opened!=1 || closed!=1 || inside) exit 1 }
+  ' "$file" >"$_rr_work/hook.body" &&
+  cmp -s "$template" "$_rr_work/hook.body"
+}
+
+_rr_boot() {
+  local _rr_action=$1
+  _rr_authority || exit 1
+  merv_update_mutation_blocked() {
+    [ "${ACTION:-}" = "$_rr_action" ] && _rr_authority && return 1
+    return 0
+  }
+  # The original setting already has the requested value. Preserve its exact
+  # bytes and avoid a settings rename or scratch file during an interruption.
+  json_set_flag() {
+    [ "$#" -eq 3 ] && [ "$1:$2:$3" = "BOOT_ENABLED:$_rr_enabled:$SETTINGS_FILE" ] &&
+    cmp -s "$SETTINGS_FILE" "$_rr_tree/settings/settings.json" && _rr_authority
+  }
+  MERV_SKIP_NODE_SYNC=1
+  set -- "$_rr_action" ''
+  . "$_rr_boot_script"
+}
+
+_rr_boot_prepare() {
+  local append='      cat "$block_file" >> "$dest" || return 1'
+  _rr_boot_script="$_rr_tree/functions/mervlan_boot.sh"
+  [ -n "$RUNTIME_FENCE_BOOT" ] || return 0
+  # Keep the frozen boot lifecycle. In this verified private copy, use the
+  # boot script's existing same-directory staging path for a new block too.
+  [ "$(grep -Fxc "$append" "$_rr_boot_script")" = 1 ] &&
+  sed '/^      cat "\$block_file" >> "\$dest" || return 1$/c\
+      cp -p "$dest" "$tmp_new" \&\& cat "$block_file" >> "$tmp_new" \&\& mv -f "$tmp_new" "$dest" || return 1
+' "$_rr_boot_script" >"$_rr_work/boot.sh" &&
+  ! grep -Fxq "$append" "$_rr_work/boot.sh" &&
+  /bin/sh -n "$_rr_work/boot.sh" || return 1
+  _rr_boot_script="$_rr_work/boot.sh"
+}
+
+_rr_rule_absent() {
+  ! merv_ebtables_chain_declared_exact "$1" "$2" &&
+  [ "$(merv_ebtables_jump_count_exact "$1" FORWARD "$2")" = 0 ] &&
+  [ "$(merv_ebtables_jump_count_exact "$1" INPUT "$2")" = 0 ]
+}
+
+# Import only reviewed definitions from the pinned installer.
+sed -n '/^install_path_present() {$/,/^}$/p;
+  /^install_path_chain_safe() {$/,/^}$/p;
+  /^install_external_webui_root_validate() {$/,/^}$/p;
+  /^create_dirs() {$/,/^}$/p;
+  /^create_logs() {$/,/^}$/p;
+  /^create_link() {$/,/^}$/p' "$_rr_tree/install.sh" >"$_rr_work/projection.sh" &&
+. "$_rr_work/projection.sh" || _rr_fail 'projection helpers'
+for _rr_helper in install_external_webui_root_validate create_dirs create_logs create_link; do
+  type "$_rr_helper" >/dev/null 2>&1 || _rr_fail 'projection helpers'
+done
+# B0's catalog is generated from the probe's fixed model definitions.
+# Compare a scratch copy without executing the probe's live settings writes.
+sed -n '/^merv_generate_public_hardware_profiles() {$/,/^}$/p' "$_rr_tree/functions/hw_probe.sh" >"$_rr_work/catalog.sh" &&
+/bin/sh -c 'MERV_BASE=$1 PUBLIC_SETTINGS_DIR=$2; . "$2/catalog.sh" && merv_generate_public_hardware_profiles' \
+  recovery-catalog "$_rr_tree" "$_rr_work" || _rr_fail 'hardware catalog'
+_rr_enabled=$(json_get_flag BOOT_ENABLED '' "$SETTINGS_FILE")
+case "$_rr_enabled" in 1) _rr_action=enable ;; 0) _rr_action=disable ;; *) _rr_fail BOOT_ENABLED ;; esac
+_rr_event_lock=${RUNTIME_LOCK%/*}/vlan_event.lock
+_rr_authority && merv_owner_lock_acquire "$_rr_event_lock" 0 0 vlan_event || _rr_fail 'local Heal lock'
+_rr_event_nonce=$MERV_LOCK_NONCE _rr_event_start=$MERV_LOCK_START
+trap '_rr_status=$?; trap - EXIT
+  merv_owner_lock_release "$_rr_event_lock" "$_rr_event_nonce" || _rr_status=1
+  exit "$_rr_status"' EXIT
+_rr_product=$(nvram get productid) && [ -n "$_rr_product" ] &&
+_rr_file_equal "$SETTINGS_FILE" "$_rr_tree/settings/settings.json" &&
+[ "$(json_get_flag IS_NODE '' "$SETTINGS_FILE")" = 0 ] &&
+[ "$(json_get_flag PRODUCTID '' "$SETTINGS_FILE")" = "$_rr_product" ] &&
+_rr_authority && _rr_hold_clear || _rr_fail 'original MAIN settings, hardware identity or DHCP Hold'
+_rr_menu_generated=/tmp/menuTree.js
+_rr_menu_effective=/www/require/modules/menuTree.js
+for _rr_path in "$_rr_menu_generated" "$_rr_menu_effective" "$CUSTOM_SETTINGS_FILE"; do
+  merv_owner_lock_path_chain_safe "${_rr_path%/*}" || _rr_fail 'WebUI path'
+done
+[ -r /usr/sbin/helper.sh ] && . /usr/sbin/helper.sh || _rr_fail 'Merlin helpers'
+for _rr_helper in am_get_webui_page am_settings_get am_settings_set; do
+  type "$_rr_helper" >/dev/null 2>&1 || _rr_fail 'Merlin helpers'
+done
+if ! _rr_public_projection; then
+  _rr_authority && _rr_hold_clear && _rr_public_projection publish &&
+  _rr_public_projection || _rr_fail 'public projection'
+fi
+merv_owner_lock_path_chain_safe "$SCRIPTS_DIR" || _rr_fail 'script directory'
+for _rr_hook_path in "$SERVICES_START" "$SERVICE_EVENT_WRAPPER"; do
+  [ ! -L "$_rr_hook_path" ] && [ ! -L "$_rr_hook_path.new" ] || _rr_fail 'script path'
+  if [ -e "$_rr_hook_path" ]; then [ -f "$_rr_hook_path" ] || _rr_fail 'script path'; fi
+  if [ -e "$_rr_hook_path.new" ]; then [ -f "$_rr_hook_path.new" ] || _rr_fail 'script scratch path'; fi
+done
+_rr_pairs=$(merv_qt_expected_iface_vid_list) || _rr_fail 'managed interface mapping'
+_rr_boot_prepare && _rr_authority && _rr_hold_clear || _rr_fail 'boot preparation, authority or DHCP Hold'
+if [ -n "$RUNTIME_FENCE_BOOT" ]; then
+  merv_qt_teardown || _rr_fail 'quarantine teardown'
+fi
+if [ -n "$_rr_pairs" ]; then
+  merv_qt_ensure_expected_rules || _rr_fail quarantine
+fi
+_rr_hold_clear && _rr_boot setupenable >&2 &&
+_rr_hold_clear && _rr_boot "$_rr_action" >&2 &&
+_rr_authority && _rr_hold_clear || _rr_fail 'boot lifecycle or DHCP Hold'
+_rr_hook "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" 1 &&
+_rr_hook "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" 1 &&
+_rr_hook "$TEMPLATE_SERVICES" "$SERVICES_START" "$_rr_enabled" || _rr_fail hooks
+_rr_cru=$(merv_cmd cru) && _rr_cron=$("$_rr_cru" l) || _rr_fail cron
+printf '%s\n' "$_rr_cron" | awk -v enabled="$_rr_enabled" -v path="$_rr_live/functions/heal_event.sh" '
+  /mervlan_health/ || index($0, path " cron") {
+    seen++
+    if ($1=="*/5" && $2=="*" && $3=="*" && $4=="*" && $5=="*" && $6==path &&
+        $7=="cron" && $8=="#mervlan_health#" && NF==8) exact++
+  }
+  END { exit !(enabled==1 ? seen==1 && exact==1 : seen==0) }
+' || _rr_fail cron
+_rr_dump=$(_merv_ebtables_get_dump) || _rr_fail 'rule inventory'
+for _rr_chain in FORWARD INPUT; do
+  # Built-in chains may be represented by either firmware dump format.
+  printf '%s\n' "$_rr_dump" | awk -v chain="$_rr_chain" '
+    $0 ~ "^Bridge chain: " chain "," || $0 ~ "^ebtables -t filter -P " chain " " { n++ }
+    END { exit !(n==1) }' || _rr_fail 'rule inventory'
+done
+if [ -n "$_rr_pairs" ]; then
+  merv_qt_verify_exact "$_rr_dump" || _rr_fail quarantine
+elif ! _rr_rule_absent "$_rr_dump" "$MERV_QT_CHAIN"; then
+  [ -z "$RUNTIME_FENCE_BOOT" ] && merv_qt_verify_exact "$_rr_dump" || _rr_fail quarantine
+fi
+# Enable flushes and repopulates only MERV_MAC, while disable tears it down.
+if [ "$_rr_enabled" = 1 ]; then
+  merv_mac_shield_verify_exact "$_rr_dump" || _rr_fail 'MAC Shield'
+else
+  _rr_rule_absent "$_rr_dump" "$MERV_MAC_CHAIN" || _rr_fail 'MAC Shield'
+fi
+_rr_authority && _rr_hold_clear && _rr_public_projection && _rr_authority ||
+  _rr_fail 'final public projection, DHCP Hold or authority'
+(umask 077; set -C
+  printf 'runtime-verified|%s|%s|%s\n' "$RUNTIME_RUN" "$RUNTIME_JOURNAL" "$RUNTIME_NONCE" >"$_rr_work/runtime.result")
+MERV_ORIGINAL_RUNTIME
+  printf 'runtime-verified|%s|%s|%s\n' "$run" "$journal_digest" "$nonce" |
+    cmp -s - "$RECOVERY_WORK/runtime.result" &&
+  recovery_combined_runtime_authority
+}
+
+recovery_combined_restore_locked() {
+  local mac="$RECOVERY_WORK/original-mac" expected_active expected_checkpoint expected_trust
+  local size active_size trust_size trust active_fs backup_fs runtime_verified=0 resuming=$terminal
+  if [ -n "$preparation" ]; then
+    recovery_export_maintenance_context && recovery_combined_original_owner_gone &&
+    recovery_combined_preparation_matches || return 1
+  fi
+  recovery_update_recovery_status &&
+  [ "$(recovery_update_digest "$MERV_UPDATE_JOURNAL")" = "$journal_digest" ] &&
+  recovery_combined_quiesce_matches &&
+  recovery_workspace_prepare &&
+  recovery_validate_archive "$original_archive" combined &&
+  [ "$RECOVERY_TRUST_MODE" = modern ] &&
+  [ -f "$mac/format" ] || return 1
+  # The only cold imports resolve against the authenticated B0 tree.
+  if [ "$context" = independent ]; then
+    local MERV_BASE="$RECOVERY_TREE"
+    unset LIB_IDENTITY_LOADED LIB_OWNER_LOCK_LOADED
+    . "$RECOVERY_TREE/settings/lib_owner_lock.sh" || return 1
+  fi
+  recovery_combined_fence_admit && recovery_combined_runtime_authority || return 1
+  if [ "$terminal" = 1 ]; then
+    # A visible rename may have outlived a failed flush. Flush and read the
+    # exact record again before using it as the terminal fence.
+    sync && recovery_combined_terminal_authority &&
+    recovery_combined_retirement_marker_valid || return 1
+  fi
+  expected_active=$(recovery_mac_identity "$mac/active.db") &&
+  expected_checkpoint=$(recovery_mac_identity "$RECOVERY_TREE/tmp/mac_shield.db") &&
+  printf 'format=1\nactive=%s\ncheckpoint=%s\n' "$expected_active" "$expected_checkpoint" |
+    cmp -s - "$mac/format" || return 1
+  (cd "$RECOVERY_TREE" && find . -print) >"$RECOVERY_WORK/tree.relative" &&
+  LC_ALL=C sort "$RECOVERY_WORK/tree.relative" >"$RECOVERY_WORK/tree.expected" || return 1
+  trust="$MERVLAN_RECOVERY_STATE_ROOT/ssh_trust/known_hosts.v1"
+  expected_trust=absent
+  if [ "$RECOVERY_TRUST_PRESENT" = 1 ]; then
+    expected_trust=$(recovery_update_digest "$RECOVERY_TRUST_FILE") || return 1
+  fi
+  if [ "$activation" = 1 ]; then
+    recovery_combined_fence_arm || return 1
+  fi
+  if [ -n "$preparation" ]; then
+    recovery_combined_tree_matches "$MERVLAN_RECOVERY_ACTIVE_ROOT" &&
+    [ "$(recovery_mac_identity "$trust")" = "$expected_trust" ] &&
+    recovery_combined_promote_prepared || return 1
+  fi
+  if [ "$terminal" = 1 ]; then
+    # Persistent state must already match. The volatile MAC database and
+    # runtime still need verification on this execution.
+    recovery_combined_tree_matches "$MERVLAN_RECOVERY_ACTIVE_ROOT" &&
+    [ "$(recovery_mac_identity "$trust")" = "$expected_trust" ] || return 1
+  elif [ "$MERV_UPDATE_COMBINED_STATE" = prepared ] && recovery_combined_no_replacement &&
+       recovery_combined_tree_matches "$MERVLAN_RECOVERY_ACTIVE_ROOT" &&
+       [ "$(recovery_mac_identity "$trust")" = "$expected_trust" ]; then
+    # A prepared marker with empty slots records the verified boundary and
+    # remains retryable if volatile MAC or runtime reconciliation stops.
+    recovery_combined_authority || return 1
+    if recovery_path_absent_authoritative "$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.recovery"; then
+      recovery_begin_durable_recovery || return 1
+    fi
+    sync && recovery_combined_authority && recovery_combined_no_replacement &&
+    merv_maintenance_recovery_matches recovery "$RECOVERY_JFFS_OLD" "$RECOVERY_JFFS_STAGE" &&
+    [ "$MERV_MAINTENANCE_RECOVERY_PHASE" = prepared ] || return 1
+    RECOVERY_DURABLE_RECOVERY_OWNED=1
+  else
+    [ -z "$preparation" ] || return 1
+    recovery_path_parent_prepare "$active_mac" &&
+    recovery_path_parent_prepare "$MERVLAN_RECOVERY_ACTIVE_ROOT" || return 1
+    # Both installation renames must stay on the backup filesystem.
+    active_fs=$(df -Pk "${MERVLAN_RECOVERY_ACTIVE_ROOT%/*}" | awk 'NR==2 && NF==6 {print $1, $6}')
+    backup_fs=$(df -Pk "$MERVLAN_RECOVERY_BACKUP_ROOT" | awk 'NR==2 && NF==6 {print $1, $6}')
+    [ -n "$active_fs" ] && [ "$active_fs" = "$backup_fs" ] || return 1
+    size=$(recovery_path_size_kb "$RECOVERY_TREE")
+    active_size=$(recovery_path_size_kb "$mac/active.db")
+    trust_size=$(recovery_path_size_kb "$RECOVERY_TRUST_FILE")
+    recovery_path_chain_safe "${trust%/*}" && [ ! -L "$trust" ] &&
+    recovery_require_space "${active_mac%/*}" "$active_size" "active MAC staging" &&
+    recovery_require_space "$MERVLAN_RECOVERY_BACKUP_ROOT" "$((size + active_size + trust_size))" "original installation staging" &&
+    recovery_require_space "$MERVLAN_RECOVERY_STATE_ROOT" "$trust_size" "original trust staging" &&
+    recovery_combined_replace &&
+    recovery_combined_authority && recovery_publish_target_trust || return 1
+  fi
+  recovery_combined_active_mac "$active_mac" "$expected_active" &&
+  recovery_combined_tree_matches "$MERVLAN_RECOVERY_ACTIVE_ROOT" &&
+  [ "$(recovery_mac_identity "$MERVLAN_RECOVERY_ACTIVE_ROOT/tmp/mac_shield.db")" = "$expected_checkpoint" ] &&
+  [ "$(recovery_mac_identity "$active_mac")" = "$expected_active" ] &&
+  [ "$(recovery_mac_identity "$trust")" = "$expected_trust" ] &&
+  sync && recovery_update_recovery_status && recovery_combined_runtime_authority || return 1
+  if [ "$runtime" != files ]; then
+    recovery_combined_runtime &&
+    recovery_combined_tree_matches "$MERVLAN_RECOVERY_ACTIVE_ROOT" &&
+    [ "$(recovery_mac_identity "$MERVLAN_RECOVERY_ACTIVE_ROOT/tmp/mac_shield.db")" = "$expected_checkpoint" ] &&
+    [ "$(recovery_mac_identity "$active_mac")" = "$expected_active" ] &&
+    [ "$(recovery_mac_identity "$trust")" = "$expected_trust" ] &&
+    sync && recovery_update_recovery_status && recovery_combined_runtime_authority || return 1
+    runtime_verified=1
+    if [ "$runtime" = finalize ]; then
+      if [ "$terminal" = 0 ]; then recovery_combined_commit_reconciled || return 1; fi
+      recovery_combined_retire_reconciled "$resuming"
+      return $?
+    fi
+    # This result is local to this attempt. The format-2 journal and the
+    # maintenance marker still describe unresolved Recovery.
+    recovery_log "Original runtime verified under the unresolved journal."
+    return 4
+  fi
+  recovery_error "Original installation and MAC verified; B0 runtime reconciliation is still required."
+  return 3
+}
+
+# Dormant, source-only. Status 3 reports verified files. Status 4 additionally
+# reports verified runtime for this execution. Both retain Recovery evidence.
+# Finalize returns zero after verified terminal retirement.
+recovery_combined_restore() {
+  local context=$1 active_mac=$2 runtime=${3:-files} journal_digest quiesce_digest original_archive rc=0
+  local original_binding activation terminal=0 target_retirement=0
+  local preparation= preparation_digest= forward_stage= forward_old=
+  local run workspace archive_hash id backup_hash meta_hash original_pid original_start original_nonce stat path header
+  local runtime_fence="$MERVLAN_RECOVERY_STATE_ROOT/target-runtime.started"
+  local runtime_fence_state=absent runtime_fence_boot= runtime_boot_id=
+  [ "${MERVLAN_RECOVERY_SOURCE_ONLY:-0}" = 1 ] || return 1
+  case "$context" in live|independent) ;; *) return 1 ;; esac
+  case "$runtime" in files|runtime|finalize) ;; *) return 1 ;; esac
+  case "$MERVLAN_RECOVERY_ACTIVE_ROOT" in /|/jffs|/jffs/addons|/tmp|'') return 1 ;; esac
+  case "$active_mac" in "$MERVLAN_RECOVERY_ACTIVE_ROOT"|"$MERVLAN_RECOVERY_ACTIVE_ROOT"/*) return 1 ;; esac
+  for path in "$MERVLAN_RECOVERY_ACTIVE_ROOT" "$MERVLAN_RECOVERY_STATE_ROOT" \
+    "$MERVLAN_RECOVERY_BACKUP_ROOT" "$MERVLAN_RECOVERY_TMP_ROOT" "${active_mac%/*}"; do
+    recovery_path_chain_safe "$path" || return 1
+  done
+  path="$MERVLAN_RECOVERY_STATE_ROOT/update.journal"
+  [ ! -L "$path" ] && [ -f "$path" ] && IFS= read -r header <"$path" || return 1
+  case "$header:$context:$runtime" in
+    format=2:*|format=1:independent:finalize) ;;
+    *) return 1 ;;
+  esac
+  [ ! -L "$active_mac" ] &&
+  [ "$(recovery_update_digest "$RECOVERY_STATE_HELPER")" = fc67fb7001d5823ffd413d9e60bd96853d819cf8f8ac9144cc06a64381a0ded4 ] &&
+  { [ "$context" = live ] || [ -z "${LIB_MAINTENANCE_RECOVERY_LOADED:-}" ]; } &&
+  recovery_load_durable_state && recovery_load_update_state "combined-$context" &&
+  journal_digest=$(recovery_update_digest "$MERV_UPDATE_JOURNAL") &&
+  quiesce_digest=$(recovery_mac_identity "$MERV_UPDATE_QUIESCE_FILE") &&
+  merv_update_journal_state &&
+  [ "$(recovery_update_digest "$MERV_UPDATE_JOURNAL")" = "$journal_digest" ] &&
+  [ "$header" = "format=$MERV_UPDATE_JOURNAL_FORMAT" ] || return 1
+  activation=$MERV_UPDATE_JOURNAL_ACTIVATION
+  case "$header:$activation:$runtime" in
+    format=1:0:finalize|format=2:0:*|format=2:1:finalize) ;;
+    *) return 1 ;;
+  esac
+  if [ "$header" = format=1 ]; then
+    case "$journal_digest$quiesce_digest" in *[!0-9a-f]*) return 1 ;; esac
+    [ "${#journal_digest}:${#quiesce_digest}" = 64:64 ] &&
+    LC_ALL=C tr -d '\000' <"$MERV_UPDATE_JOURNAL" | cmp -s - "$MERV_UPDATE_JOURNAL" &&
+    LC_ALL=C awk 'NR == 1 && $0 != "format=1" {exit 1}
+      !($0 ~ "^[a-z_]+=[A-Za-z0-9._:/-]+$") {exit 1}
+      /^boot_enabled=/ && $0 !~ /^boot_enabled=[01]$/ {exit 1}
+      /^updated_epoch=/ && $0 !~ /^updated_epoch=[0-9]+$/ {exit 1}
+      END {if (NR != 19) exit 1}' "$MERV_UPDATE_JOURNAL" &&
+    [ "$(merv_update_journal_get phase ''):$(merv_update_journal_get backup_ready ''):$(merv_update_journal_get quiesced ''):$(merv_update_journal_get activation_started ''):$(merv_update_journal_get nodes_touched '')" = backup:1:1:0:0 ] || return 1
+    preparation="$MERV_STATE_ROOT/update.prepare.$journal_digest.$quiesce_digest"
+    preparation_digest=$(recovery_update_digest "$preparation") &&
+    recovery_combined_read_prepared "$preparation" || return 1
+  else
+    case "$MERV_UPDATE_COMBINED_STATE:$activation" in
+      prepared:0|publication-possible:0|repair-verified:0|recovery-required:0|activation-started:1|recovery-required:1)
+        [ "$quiesce_digest" != absent ] || return 1 ;;
+      reconciled:0|reconciled:1)
+        [ "$runtime" = finalize ] || return 1
+        terminal=1 ;;
+      *) return 1 ;;
+    esac
+  fi
+  original_binding=$MERV_UPDATE_COMBINED_BINDING
+  IFS='|' read -r run workspace archive_hash id backup_hash meta_hash original_pid original_start original_nonce <<MERV_ORIGINAL
+$original_binding
+MERV_ORIGINAL
+  original_archive="$MERVLAN_RECOVERY_BACKUP_ROOT/$id"
+  recovery_combined_quiesce_matches && recovery_combined_original_valid || return 1
+  if [ -n "$preparation" ]; then
+    [ "$(merv_update_journal_get run_id '')" = "$run" ] &&
+    [ "$(merv_update_journal_get tmp_base '')" = "$workspace" ] &&
+    [ "$(merv_update_journal_get archive_path '')" = "$workspace/mervlan.tar.gz" ] &&
+    [ "$(merv_update_journal_get original_path '')" = "$workspace/original" ] &&
+    [ "$(merv_update_journal_get stage_path '')" = "$workspace/stage" ] &&
+    [ "$(merv_update_journal_get detail '')" = "$original_archive" ] || return 1
+    case "$(merv_update_journal_get jffs_stage_path '')" in
+      none|"$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.new.$original_pid") ;;
+      *) return 1 ;;
+    esac
+    case "$(merv_update_journal_get jffs_old_path '')" in
+      none|"$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.old.$original_pid") ;;
+      *) return 1 ;;
+    esac
+    recovery_combined_preparation_matches || return 1
+  fi
+  recovery_combined_set_replacement_slots "$meta_hash" || return 1
+  if [ "$activation" = 1 ]; then
+    forward_stage="$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.new.$original_pid"
+    forward_old="$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.old.$original_pid"
+    recovery_combined_forward_slots_valid || return 1
+  fi
+  if [ "$context" = independent ]; then
+    IFS= read -r stat </proc/self/stat && [ "${stat%% *}" = "$$" ] &&
+    recovery_combined_original_owner_gone && recovery_acquire_lock || return 1
+  else
+    [ "$original_pid:$original_start:$original_nonce" = "$$:$MERV_UPDATE_OWNER_START:$MERV_UPDATE_OWNER_NONCE" ] || return 1
+    if [ -n "${_m3_live_rollback:-}" ]; then
+      # Fence admission follows archive verification in restore_locked.
+      update_m3_rollback_authority "$runtime" || return 1
+    else
+      recovery_combined_runtime_authority || return 1
+    fi
+  fi
+  recovery_combined_restore_locked || rc=$?
+  if [ "$RECOVERY_WORK_OWNED" = 1 ] && ! recovery_readonly_cleanup; then
+    if [ "$runtime" = finalize ]; then recovery_error "Recovery workspace cleanup could not be confirmed."; fi
+    rc=1
+  fi
+  if [ "$context" = independent ] && ! recovery_release_lock; then
+    if [ "$runtime" = finalize ]; then recovery_error "Recovery maintenance lock release could not be confirmed."; fi
+    rc=1
+  fi
+  return "$rc"
+}
+# END M3 ORIGINAL RESTORATION
+
+recovery_extract_original_mac() {
+  local id=$1 out=$2 binding journal role source
+  recovery_archive_id_valid "$id" || return 1
+  [ "${out%/*}" = "$MERVLAN_RECOVERY_TMP_ROOT" ] || return 1
+  case "${out##*/}" in original-mac.?*) ;; *) return 1 ;; esac
+  recovery_path_chain_safe "$out" &&
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_BACKUP_ROOT" &&
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_STATE_ROOT" &&
+  recovery_load_update_state && recovery_update_recovery_status &&
+  [ "${MERV_UPDATE_JOURNAL_FORMAT:-}" = 2 ] &&
+  [ "$id" = "$MERV_UPDATE_COMBINED_BACKUP_ID" ] || return 1
+  binding=$MERV_UPDATE_COMBINED_BINDING
+  journal=$(recovery_update_digest "$MERV_UPDATE_JOURNAL") &&
+  recovery_workspace_prepare && recovery_path_absent_authoritative "$out" &&
+  recovery_validate_archive "$MERVLAN_RECOVERY_BACKUP_ROOT/$id" mac &&
+  recovery_update_recovery_status &&
+  [ "$binding" = "$MERV_UPDATE_COMBINED_BINDING" ] &&
+  [ "$(recovery_update_digest "$MERV_UPDATE_JOURNAL")" = "$journal" ] || return 1
+  (umask 077
+    mkdir "$out" &&
+    cp "$RECOVERY_TREE/.backup_state/mac/format" "$out/format" || exit 1
+    for role in active checkpoint; do
+      case "$role" in
+        active) source=$RECOVERY_TREE/.backup_state/mac/active.db ;;
+        checkpoint) source=$RECOVERY_TREE/tmp/mac_shield.db ;;
+      esac
+      if [ -f "$source" ]; then
+        cp "$source" "$out/$role.db" && cmp -s "$source" "$out/$role.db" || exit 1
+      fi
+    done
+  )
+}
+
+recovery_show_update_state() {
+  local rc=0
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_BACKUP_ROOT" &&
+  recovery_path_chain_safe "$MERVLAN_RECOVERY_STATE_ROOT" || return 2
+  recovery_load_update_state || return 2
+  recovery_update_recovery_status || rc=$?
+  [ "$rc" -ne 2 ] || return 2
+  if [ "${MERV_UPDATE_JOURNAL_FORMAT:-}" = 2 ]; then
+    printf 'combined_state=%s\nbackup_id=%s\n' "$MERV_UPDATE_COMBINED_STATE" "$MERV_UPDATE_COMBINED_BACKUP_ID"
+  else
+    printf 'ordinary_update_recovery=%s\n' "$([ "$rc" -eq 0 ] && printf required || printf clear)"
+  fi
 }
 
 recovery_usage() {
   cat <<'EOF'
 Usage:
   recover.sh list
+  recover.sh update-status
+  recover.sh retire-target
   recover.sh check <archive-id>
+  recover.sh extract-original-mac <archive-id> <new-original-mac.directory-in-recovery-tmp>
   recover.sh restore <archive-id> [yes]
 
 The restore command replaces the main-router MerVLAN installation. It does not
@@ -1164,11 +2801,15 @@ if [ "${MERVLAN_RECOVERY_SOURCE_ONLY:-0}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 
-trap recovery_cleanup EXIT
 case "$1" in
   list) recovery_list ;;
-  check) [ -n "$2" ] || { recovery_usage >&2; exit 1; }; recovery_check "$2" ;;
-  restore) [ -n "$2" ] || { recovery_usage >&2; exit 1; }; recovery_restore "$2" "$3" ;;
+  update-status) recovery_show_update_state ;;
+  retire-target) [ "$#" -eq 1 ] && recovery_retire_target independent ;;
+  check) [ -n "$2" ] || { recovery_usage >&2; exit 1; }; trap recovery_readonly_cleanup EXIT; recovery_check "$2" ;;
+  extract-original-mac)
+    trap recovery_readonly_cleanup EXIT
+    [ "$#" -eq 3 ] && recovery_extract_original_mac "$2" "$3" ;;
+  restore) [ -n "$2" ] || { recovery_usage >&2; exit 1; }; trap recovery_cleanup EXIT; recovery_restore "$2" "$3" ;;
   ''|-h|--help|help) recovery_usage ;;
   *) recovery_usage >&2; exit 1 ;;
 esac
