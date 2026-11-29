@@ -22,7 +22,7 @@ if [ "$case_only" = 0 ]; then
   sed -n '/^update_m3_sha256_init() {/,/^}$/p' "$src" >>"$work/helpers"
   sed -n '/^# LOCAL ARCHIVE HELPERS BEGIN$/,/^# LOCAL ARCHIVE HELPERS END$/p' "$src" >>"$work/helpers"
   sed -n '/^# CORE STAGE VALIDATOR BEGIN$/,/^# CORE STAGE VALIDATOR END$/p' "$src" >>"$work/helpers"
-  for fn in update_m3_sha256 update_m3_target_entries_valid update_tree_valid update_path_size_kb update_fs_stats_kb update_filter_source_tree update_rc3_recovery_helpers_ready update_path_absent_authoritative update_m3_hold_clear update_m3_prepared_legacy_valid update_m3_prepared_candidate_valid update_m3_persist_prepared_candidate; do
+  for fn in update_m3_sha256 update_m3_target_entries_valid update_tree_valid update_path_size_kb update_fs_stats_kb update_filter_source_tree update_rc3_recovery_helpers_ready update_path_absent_authoritative update_m3_hold_clear update_m3_private_candidate update_m3_prepared_legacy_valid update_m3_prepared_candidate_valid update_m3_persist_prepared_candidate; do
     sed -n "/^$fn() {/,/^}/p" "$src" >>"$work/helpers"
   done
   sed -n '/^update_m3_trees_equal() (/,/^)/p' "$src" >>"$work/helpers"

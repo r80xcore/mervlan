@@ -52,5 +52,10 @@ Use when editing or reviewing runtime shell files.
   timestamp must remain fail-closed and must never be replaced with `now`.
 - Validate numeric values before arithmetic, timeouts, `sleep`, PID use, or path construction.
 - Do not use `$$` alone for a temporary filename in concurrent code; BusyBox subshells may share it.
+- RC3 H2 MAIN (XT8, Merlin `388.9_2-gnuton2`, BusyBox 1.25.1) returned
+  “not found” from `type mktemp` on its native PATH. Use bounded exclusive
+  creation with a restrictive umask for combined Update and independent
+  Recovery. When testing the missing-provider case, exclude both PATH
+  executables and BusyBox applet resolution.
 - Use temporary-file-plus-same-directory-`mv` for shared state publication.
 - Never source markers, status files, or result files as shell code. Parse and validate them as untrusted text.

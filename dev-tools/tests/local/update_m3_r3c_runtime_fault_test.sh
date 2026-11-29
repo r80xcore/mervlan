@@ -97,6 +97,7 @@ chmod 755 "$base/functions/hw_probe.sh" "$base/functions/mervlan_boot.sh"
 
 sed -n '/^update_m3_mac_identity() {/,/^}/p;
   /^update_m3_activation_inode() {/,/^}/p;
+  /^update_m3_private_candidate() {/,/^}/p;
   /^update_m3_runtime_mac_valid() {/,/^}/p;
   /^update_m3_runtime_restore_mac() {/,/^}/p;
   /^update_m3_runtime_fence_matches() {/,/^}/p;
@@ -220,13 +221,10 @@ sync() {
   printf 'sync %s\n' "$count" >>"$root/events"
   [ "$scenario:$count" != fence-sync:1 ]
 }
-mktemp() {
-  case "$scenario:$*" in
-    fence-create:*"$state/target-runtime.started.new."*) return 1 ;;
-  esac
-  command mktemp "$@"
-}
 mkdir() {
+  case "$scenario:$*" in
+    fence-create:"$state/target-runtime.started.new."*) return 1 ;;
+  esac
   for arg do
     if [ "$arg" = "$state/target-runtime.started" ] && [ "$scenario" = fence-create ]; then
       printf '%s\n' fence-mkdir-fail >>"$root/events"

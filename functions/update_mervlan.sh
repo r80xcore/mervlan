@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.106"                  #
+#                - File: update_mervlan.sh || version="0.107"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -3967,6 +3967,31 @@ update_m3_prepared_candidate_valid() (
 	[ "$(LC_ALL=C ls -ld "$1" | cut -c1-10)" = -rw------- ]
 )
 
+# Reserve a private sibling before any caller writes to it.
+update_m3_private_candidate() {
+	local kind=$1 prefix=$2 stamp attempt=0 path
+	merv_owner_lock_path_chain_safe "${prefix%/*}" && [ -d "${prefix%/*}" ] || return 1
+	stamp=$(date +%s) || return 1
+	case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
+	while [ "$attempt" -lt 8 ]; do
+		path="$prefix.$stamp.$$.$attempt"
+		if [ ! -e "$path" ] && [ ! -L "$path" ] && (
+			umask 077
+			if [ "$kind" = dir ]; then
+				mkdir "$path"
+			else
+				set -C
+				: >"$path"
+			fi
+		) 2>/dev/null; then
+			printf '%s\n' "$path"
+			return 0
+		fi
+		attempt=$((attempt + 1))
+	done
+	return 1
+}
+
 # Seal a Recovery-only binding. The live Update still has a legacy journal.
 update_m3_persist_prepared_candidate() {
 	local journal_hash quiesce_hash candidate temp digest archived_trust live_trust
@@ -3975,7 +4000,7 @@ update_m3_persist_prepared_candidate() {
 	update_m3_prepared_legacy_valid "$journal_hash" "$quiesce_hash" || return 1
 	candidate="$MERV_STATE_ROOT/update.prepare.$journal_hash.$quiesce_hash"
 	update_path_absent_authoritative "$candidate" || return 1
-	temp=$(mktemp "$candidate.tmp.XXXXXX") || return 1
+	temp=$(update_m3_private_candidate file "$candidate.tmp") || return 1
 	archived_trust="$TMP_BASE/m3-backup-original-check/recovery-state-evidence/ssh_trust/known_hosts.v1"
 	if ! { chmod 600 "$temp" &&
 		printf 'format=2\ncombined_run=%s\nstate=prepared\ntmp_base=%s\narchive_sha256=%s\nbackup_id=%s\nbackup_sha256=%s\nbackup_meta_sha256=%s\nowner_pid=%s\nowner_start=%s\nowner_nonce=%s\nactivation_started=0\n' \
@@ -4026,7 +4051,7 @@ update_m3_target_state_valid() {
 }
 
 update_m3_recovery_target_valid() {
-	[ "$(update_m3_sha256 "$1")" = 064885f510931bfdb374ee87f2d610835d49fb186c4b15fee80a50971601c991 ]
+	[ "$(update_m3_sha256 "$1")" = afcb92d9d94b490a2a6a4b1d510d67eaecb1efbe392e9514b6a11076e6751a09 ]
 }
 
 update_m3_recovery_upgrade() (
@@ -4041,11 +4066,11 @@ update_m3_recovery_upgrade() (
 	update_m3_boot_controller_valid && update_m3_context_valid &&
 	merv_owner_lock_path_chain_safe "$root" && update_m3_boot_private_dir "$root" &&
 	"$validate" "$source" || return 1
-	temp=$(mktemp "$root/$prefix.XXXXXX") || return 1
-	trap 'rm -f "$temp"' EXIT
+	temp=$(update_m3_private_candidate file "$root/$prefix") || return 1
+	trap '[ -z "$temp" ] || rm -f "$temp"' EXIT
 	cp "$source" "$temp" && chmod "$mode" "$temp" &&
 	"$validate" "$temp" && sync &&
-	update_m3_context_valid && mv -f "$temp" "$root/$dest" && sync
+	update_m3_context_valid && mv -f "$temp" "$root/$dest" && temp= && sync
 )
 
 update_m3_publication_recovery_ready() {
@@ -5060,10 +5085,10 @@ update_m3_runtime_fence_identity() {
 update_m3_runtime_fence_publish() (
 	local fence="$MERV_STATE_ROOT/target-runtime.started" stage
 	umask 077
-	stage=$(mktemp -d "$fence.new.XXXXXX") || return 1
-	trap 'rm -f "$stage/boot"; rmdir "$stage" 2>/dev/null || :' EXIT
+	stage=$(update_m3_private_candidate dir "$fence.new") || return 1
+	trap '[ -z "$stage" ] || { rm -f "$stage/boot"; rmdir "$stage" 2>/dev/null || :; }' EXIT
 	printf '%s|%s\n' "$UPDATE_M3_RUNTIME_BOOT_ID" "$UPDATE_M3_ACTIVATION_BINDING" >"$stage/boot" &&
-	update_path_absent_authoritative "$fence" && mv "$stage" "$fence" && sync &&
+	update_path_absent_authoritative "$fence" && mv "$stage" "$fence" && stage= && sync &&
 	update_m3_runtime_fence_matches
 )
 
@@ -5204,7 +5229,7 @@ update_m3_runtime_restore_mac() {
 			rm -f "$db" || return 1
 		else
 			merv_owner_lock_path_chain_safe "${db%/*}" && mkdir -p "${db%/*}" &&
-			temp=$(mktemp "${db%/*}/.mervlan-target-mac.XXXXXX") || return 1
+			temp=$(update_m3_private_candidate file "${db%/*}/.mervlan-target-mac") || return 1
 			if ! { cp -p "$src" "$temp" && [ "$(update_m3_sha256 "$temp")" = "$UPDATE_M3_RUNTIME_MAC" ] &&
 				update_m3_runtime_authority && mv -f "$temp" "$db"; }; then
 				rm -f "$temp"

@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_recover.sh || version="0.13"                 #
+#                - File: mervlan_recover.sh || version="0.14"                 #
 # ============================================================================ #
 # Standalone emergency recovery from a validated persistent MerVLAN backup.    #
 # This file must remain usable when /jffs/addons/mervlan is missing or broken.  #
@@ -1435,6 +1435,31 @@ recovery_combined_fence_admit() {
   recovery_combined_fence_matches
 }
 
+# Keep candidate creation local to the cached Recovery executable.
+recovery_combined_private_candidate() {
+  local kind=$1 prefix=$2 stamp attempt=0 path
+  recovery_path_chain_safe "${prefix%/*}" && [ -d "${prefix%/*}" ] || return 1
+  stamp=$(date +%s) || return 1
+  case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
+  while [ "$attempt" -lt 8 ]; do
+    path="$prefix.$stamp.$$.$attempt"
+    if [ ! -e "$path" ] && [ ! -L "$path" ] && (
+      umask 077
+      if [ "$kind" = dir ]; then
+        mkdir "$path"
+      else
+        set -C
+        : >"$path"
+      fi
+    ) 2>/dev/null; then
+      printf '%s\n' "$path"
+      return 0
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
 recovery_combined_fence_arm() {
   local stage
   IFS= read -r runtime_boot_id </proc/sys/kernel/random/boot_id &&
@@ -1444,12 +1469,12 @@ recovery_combined_fence_arm() {
   # new boot even if a failed runner released its Heal lock normally.
   (
     umask 077
-    stage=$(mktemp -d "$runtime_fence.new.XXXXXX") || exit 1
-    trap 'rm -f "$stage/boot"; rmdir "$stage" 2>/dev/null || :' EXIT
+    stage=$(recovery_combined_private_candidate dir "$runtime_fence.new") || exit 1
+    trap '[ -z "$stage" ] || { rm -f "$stage/boot"; rmdir "$stage" 2>/dev/null || :; }' EXIT
     printf '%s|%s\n' "$runtime_boot_id" "$original_binding" >"$stage/boot" &&
     recovery_combined_fence_matches || exit 1
     if [ "$runtime_fence_state" = absent ]; then
-      mv "$stage" "$runtime_fence"
+      mv "$stage" "$runtime_fence" && stage=
     else
       mv -f "$stage/boot" "$runtime_fence/boot"
     fi
@@ -1664,7 +1689,7 @@ recovery_combined_commit_reconciled() {
     prepared:0|publication-possible:0|repair-verified:0|recovery-required:0|activation-started:1|recovery-required:1) ;;
     *) return 1 ;;
   esac
-  candidate=$(mktemp "$MERV_UPDATE_JOURNAL.reconciled.XXXXXX") || return 1
+  candidate=$(recovery_combined_private_candidate file "$MERV_UPDATE_JOURNAL.reconciled") || return 1
   if ! { chmod 600 "$candidate" &&
          sed 's/^state=.*/state=reconciled/' "$MERV_UPDATE_JOURNAL" >"$candidate" &&
          digest=$(recovery_update_digest "$candidate") &&
@@ -1808,7 +1833,7 @@ recovery_combined_active_mac() {
   else
     recovery_path_parent_prepare "$db" || return 1
     if recovery_path_present "$db"; then [ ! -L "$db" ] && [ -f "$db" ] || return 1; fi
-    temp=$(mktemp "${db%/*}/.mervlan-mac.XXXXXX") || return 1
+    temp=$(recovery_combined_private_candidate file "${db%/*}/.mervlan-mac") || return 1
     if ! { cp -p "$src" "$temp" && [ "$(recovery_mac_identity "$temp")" = "$expected" ] &&
       recovery_combined_runtime_authority && mv -f "$temp" "$db"; }; then
       rm -f "$temp"

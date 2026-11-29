@@ -1,16 +1,32 @@
-# Historical router platform capabilities
+# Router platform capabilities
 
-This is a carried-forward **RC2 historical evidence profile**, not a fresh
-RC3 check. It records results from one device identified as NODE1: an
+The historical sections carry forward the **RC2 evidence profile** for one
+device identified as NODE1, an
 RT-AX95Q / ZenWiFi XT8 on Gnuton/Merlin 3.0.0.4 build 388.9, extension
-2-gnuton2 (`388.9_2-gnuton2`). It does not qualify MAIN, RC3, another node,
-another firmware build, or a later upgrade. Internal addresses and hostnames
-are intentionally omitted.
+2-gnuton2 (`388.9_2-gnuton2`). The H2 entry below records a separate,
+read-only MAIN observation. Internal addresses and hostnames are omitted.
 
 The P1 inventory was collected 2026-10-28. Accepted historical archive names
 and SHA-256 values are retained here for provenance. The raw archives and
 experiment sources are not in this checkout; these notes do not reconstruct
 or rerun them. A historical acceptance record is not current target evidence.
+
+## RC3 H2 MAIN preflight
+
+On 2026-11-29 the maintainer reported that MAIN, an RT-AX95Q / ZenWiFi XT8
+running Merlin `388.9_2-gnuton2` with BusyBox 1.25.1, returned “not found”
+from `type mktemp` on the native system PATH. The SHA-256 and MD5 provider
+probes passed. H2 stopped before B0 restoration or an Update transaction.
+The historical NODE1 inventory below gives separate evidence of the
+utility and applet gap on NODE1.
+
+The prior host gate ran with desktop utilities and a host BusyBox build that
+can resolve `mktemp` as an applet even when PATH omits it. Both environments
+could satisfy the seven unconditional calls, so the host pass did not test
+the missing-provider case. H2-P2 uses bounded, exclusive sibling creation in
+the combined controller and cached Recovery. The authenticated B0 closure
+uses the existing optional template fallback. XT8 execution of the
+correction still requires separate qualification.
 
 ## Evidence terms
 

@@ -49,7 +49,7 @@ mkdir "$original"
 ( CDPATH= cd "$repo" && sha256sum -c <<'HASHES'
 eaa9504849390f5caf56edc172210ed59169cfc78919934dc0b2bd47e48ecb5c  functions/mervlan_boot_wrap.sh
 d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16  settings/lib_update_state.sh
-064885f510931bfdb374ee87f2d610835d49fb186c4b15fee80a50971601c991  functions/mervlan_recover.sh
+afcb92d9d94b490a2a6a4b1d510d67eaecb1efbe392e9514b6a11076e6751a09  functions/mervlan_recover.sh
 HASHES
 )
 sed '1,2d' "$repo/functions/update_mervlan_repair.manifest" >"$root/cohort"

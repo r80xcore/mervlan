@@ -13,11 +13,6 @@ n=$((n+1)); printf '%s\n' "$n" >"$SYNC_COUNT"
 case "$FAULT:$n" in pre-sync:1|post-sync:2|unlink-sync:4) exit 1 ;; esac
 exit 0
 SYNC
-cat >"$root/bin/mktemp" <<'MK'
-#!/bin/sh
-[ "$FAULT" != create ] || exit 1
-exec /usr/bin/mktemp "$@"
-MK
 cat >"$root/bin/sed" <<'SED'
 #!/bin/sh
 case "$FAULT:$1" in write:s/^state=.*/state=reconciled/) exit 1 ;; esac
@@ -64,7 +59,10 @@ sync() {
   case "$FAULT:$n" in pre-sync:1|post-sync:2|unlink-sync:4) return 1 ;; esac
   return 0
 }
-mktemp() { [ "$FAULT" != create ] || return 1; /usr/bin/mktemp "$@"; }
+date() {
+  [ "$FAULT:$*" != create:+%s ] || return 1
+  /bin/date "$@"
+}
 sed() { case "$FAULT:$1" in write:s/^state=.*/state=reconciled/) return 1 ;; esac; /bin/sed "$@"; }
 mv() { case "$FAULT:$*" in rename:*"$JOURNAL") return 1 ;; esac; /bin/mv "$@"; }
 sha256sum() {
