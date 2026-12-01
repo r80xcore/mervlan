@@ -93,7 +93,7 @@ UPDATE_RECOVERY_REQUIRED=0 UPDATE_PRESERVE_TMP=0 UPDATE_PRESERVE_JFFS=0 UPDATE_A
 UPDATE_NODES_TOUCHED=0 UPDATE_RUNTIME_RESTORED=0 UPDATE_SUCCESS_FINALIZING=0 UPDATE_SIGNAL_HANDLING=0
 UPDATE_RC3_REPAIR_CHILD_ACTIVE=0 DESTRUCTIVE_TOUCHED=0 TEARDOWN_DONE=0 PRE_BOOT_ENABLED=0 BACKUP_READY=1
 MAC_DB_BACKUP_PRESENT=0
-UPDATE_M3_SOURCE_FAILURE=0 UPDATE_M3_RUNTIME_ATTEMPTED=0 UPDATE_M3_PUBLISH_ATTEMPTED=0
+UPDATE_M3_RETIRABLE_PREPARATION_FAILURE=0 UPDATE_M3_RUNTIME_ATTEMPTED=0 UPDATE_M3_PUBLISH_ATTEMPTED=0
 . "$case_dir/../initial"
 mkdir -p "$TMP_BASE/original" "$BACKUP_DIR" "$case_dir/backups" "$MERV_BASE/functions" "$MERV_BASE/settings" \
   "$MERV_DHCP_HOLD_STATE_ROOT/owners" "$MERV_DHCP_HOLD_STATE_ROOT/failsafe" \
@@ -105,7 +105,8 @@ shift 2
 [ "${1:-}" = -L ] || exit 71
 shift
 case "${1:-}" in
-  MERV_DHCP_HOLD) exit 1 ;;
+  MERV_DHCP_HOLD)
+    [ -n "${SIM_ACTIVE_HOLD_RULE:-}" ] && cat "$SIM_ACTIVE_HOLD_RULE" ;;
   FORWARD) printf '%s\n' 'Bridge chain: FORWARD, entries: 0, policy: ACCEPT' ;;
   INPUT) printf '%s\n' 'Bridge chain: INPUT, entries: 0, policy: ACCEPT' ;;
   --Lx)
@@ -134,7 +135,7 @@ UPDATE_MAINTENANCE_LOCK_OWNED=1 UPDATE_QUIESCE_ACTIVE=1
 UPDATE_MAINTENANCE_LOCK_NONCE=$MERV_UPDATE_OWNER_NONCE
 merv_update_quiesce_begin "$UPDATE_RUN_ID" || exit 92
 case "$scenario" in
-  source*) phase=quiesced; BACKUP_READY=0; detail=none ;;
+  source*|hold*) phase=quiesced; BACKUP_READY=0; detail=none ;;
   *) phase=backup; detail=$case_dir/backups/original.tar.gz ;;
 esac
 update_record_phase "$phase" "$detail" || exit 93
@@ -161,7 +162,7 @@ if [ "$scenario" != ordinary ] && [ "$scenario" != inherited ]; then
   update_m3_prepare_original() { BACKUP_READY=1; UPDATE_M3_ORIGINAL_READY=1; }
   update_m3_boot_prepare() { printf 'boot-obstruction\n' >"$case_dir/boot-attempt"; return 1; }
   case "$scenario" in
-    source*)
+    source*|hold*)
       update_m3_admit_local_settings() { :; }
       merv_node_list() { :; }
       update_m3_acquire_selected_source() { :; }
@@ -178,6 +179,29 @@ if [ "$scenario" != ordinary ] && [ "$scenario" != inherited ]; then
         esac
         update_m3_target_entries_valid "$STAGE_DIR"
       }
+      case "$scenario" in
+        hold*)
+          rm "$UPDATE_ORIGINAL_DIR/evidence"
+          rmdir "$UPDATE_ORIGINAL_DIR"
+          historical=$MERV_DHCP_HOLD_STATE_ROOT/handoffs/historical
+          mkdir "$historical"
+          printf '%s\n' completed >"$historical/handoff_state"
+          printf '%s\n' protected >"$MERV_DHCP_HOLD_LEGACY_MARKER"
+          SIM_ACTIVE_HOLD_RULE=$LOCKDIR/active-firewall-rule
+          printf '%s\n' 'ebtables -t filter -A MERV_DHCP_HOLD -p IPv4 --ip-proto udp --ip-dport 67 -j DROP' \
+            >"$SIM_ACTIVE_HOLD_RULE"
+          export SIM_ACTIVE_HOLD_RULE
+          cp -R "$LOCKDIR" "$case_dir/hold-before"
+          update_m3_bind_stage() { mkdir "$STAGE_DIR"; UPDATE_M3_STAGE_READY=1 UPDATE_PAYLOAD_DEV_TOOLS=0; }
+          update_m3_probe_prepare() {
+            UPDATE_M3_PROBE_READY=1
+            if [ "$scenario" = hold-interrupted ]; then handle_update_signal 143; fi
+          }
+          update_m3_prepare_original() { exit 96; }
+          update_m3_repair_input_prepare() { exit 96; }
+          update_rc3_recovery_helpers_ready() { exit 96; }
+          ;;
+      esac
       if [ "$scenario" = source-journal ]; then merv_update_journal_clear() { :; }; fi
       if [ "$scenario" = source-quiesce ]; then merv_update_quiesce_clear() { :; }; fi
       if [ "$scenario" = source-release ]; then MERV_OWNER_LOCK_FAULT=release-rmdir; fi
@@ -202,7 +226,7 @@ DRIVER
 chmod 700 "$work/driver"
 controller_stamp=$(ls -di "$work" | awk '{print $1}')
 case "$(readlink "/proc/$$/exe")" in *busybox*) shell=busybox ;; *) shell=dash ;; esac
-for scenario in source source-space source-owner source-child source-journal source-quiesce source-release integrated ordinary inherited signal exit mismatch; do
+for scenario in source source-space source-owner source-child source-journal source-quiesce source-release hold hold-interrupted integrated ordinary inherited signal exit mismatch; do
   case_dir=$work/$scenario
   mkdir "$case_dir"
   # An exec handoff makes the controller path contain its own PID.
@@ -215,7 +239,7 @@ for scenario in source source-space source-owner source-child source-journal sou
       if [ "$SHELL_KIND" = busybox ]; then exec busybox sh "$controller/controller.sh" "$REPO" "$CASE_DIR" "$SCENARIO"; fi
       exec dash "$controller/controller.sh" "$REPO" "$CASE_DIR" "$SCENARIO"
     ' </dev/null >"$case_dir/output" 2>&1; then rc=0; else rc=$?; fi
-  case "$scenario:$rc" in source*:1|signal:143|exit:9|integrated:1|ordinary:1|inherited:1|mismatch:1) : ;; *) cat "$case_dir/output" >&2; echo "FAIL: $scenario rc=$rc" >&2; exit 1 ;; esac
+  case "$scenario:$rc" in source*:1|hold:1|hold-interrupted:143|signal:143|exit:9|integrated:1|ordinary:1|inherited:1|mismatch:1) : ;; *) cat "$case_dir/output" >&2; echo "FAIL: $scenario rc=$rc" >&2; exit 1 ;; esac
   [ "$(cat "$case_dir/application/functions/entry")" = installed ] &&
   [ "$(cat "$case_dir/backups/original.tar.gz")" = archive ] &&
   [ "$(cat "$case_dir/backups/original.tar.gz.meta")" = metadata ] &&
@@ -223,7 +247,7 @@ for scenario in source source-space source-owner source-child source-journal sou
   [ "$(cat "$case_dir/backups/recovery_state.sh")" = state ] &&
   [ "$(cat "$case_dir/backups/update_state.sh")" = update ] || exit 1
   case "$scenario" in
-    source|source-space|ordinary|inherited)
+    source|source-space|hold|ordinary|inherited)
       [ ! -e "$case_dir/state/update.journal" ] && [ ! -e "$case_dir/state/update.quiesce" ] &&
       [ ! -e "$case_dir/maintenance.lock" ] || { cat "$case_dir/output" >&2; exit 1; }
       case "$scenario" in source*)
@@ -238,15 +262,22 @@ for scenario in source source-space source-owner source-child source-journal sou
           merv_update_direct_admission_gate && update_prior_tmp_workspaces_clear &&
           merv_owner_lock_release "$lock" "$MERV_LOCK_NONCE"
         ) || exit 1
-        grep -Fq 'ready for another Update or Repair' "$case_dir/output"
+        grep -Fq 'Failed Update transaction retired.' "$case_dir/output"
         if [ "$scenario" = source ]; then cat "$case_dir/output"; fi ;;
-      esac ;;
+      esac
+      if [ "$scenario" = hold ]; then
+        grep -Fq 'DHCP Hold verification rejected' "$case_dir/output"
+        grep -Fq 'Combined Update failed in stage DHCP Hold verification' "$case_dir/output"
+        grep -Fq 'Failed Update transaction retired.' "$case_dir/output"
+        grep -Fq 'DHCP Hold verification remains an admission requirement' "$case_dir/output"
+        [ -z "$(ls -A "$case_dir/tmp")" ] && [ ! -e "$(cat "$case_dir/controller-path")" ]
+      fi ;;
     source-release)
       [ ! -e "$case_dir/state/update.journal" ] && [ ! -e "$case_dir/state/update.quiesce" ] &&
       [ -f "$case_dir/maintenance.lock/owner" ] &&
       [ -f "$(cat "$case_dir/controller-path")/controller.sh" ] &&
       grep -Fq 'Maintenance release is unconfirmed' "$case_dir/output" || exit 1
-      if grep -Fq 'ready for another Update or Repair' "$case_dir/output"; then exit 1; fi ;;
+      if grep -Fq 'Failed Update transaction retired.' "$case_dir/output"; then exit 1; fi ;;
     *)
       cmp -s "$case_dir/journal-before" "$case_dir/state/update.journal" &&
       [ -d "$case_dir/maintenance.lock" ] &&
@@ -256,9 +287,14 @@ for scenario in source source-space source-owner source-child source-journal sou
         *) cmp -s "$case_dir/quiesce-before" "$case_dir/state/update.quiesce" ;;
       esac
       case "$scenario" in
+        hold-interrupted) [ -d "$case_dir"/tmp/updates.*/ ] && [ ! -e "$case_dir"/tmp/updates.*/original ] ;;
         source-journal|source-quiesce) grep -Fq 'Could not confirm safe Update transaction retirement' "$case_dir/output" ;;
         *) [ -f "$case_dir"/tmp/updates.*/original/evidence ] && [ -f "$case_dir"/tmp/updates.*/user-data/evidence ] ;;
       esac || { cat "$case_dir/output" >&2; exit 1; }
+      if grep -Fq 'Failed Update transaction retired.' "$case_dir/output"; then exit 1; fi ;;
+  esac
+  case "$scenario" in
+    hold*) diff -r "$case_dir/hold-before" "$case_dir/locks"
       if grep -Fq 'ready for another Update or Repair' "$case_dir/output"; then exit 1; fi ;;
   esac
   printf 'PASS: %s exit=%s\n' "$scenario" "$rc"

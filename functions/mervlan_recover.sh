@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_recover.sh || version="0.15"                 #
+#                - File: mervlan_recover.sh || version="0.16"                 #
 # ============================================================================ #
 # Standalone emergency recovery from a validated persistent MerVLAN backup.    #
 # This file must remain usable when /jffs/addons/mervlan is missing or broken.  #
@@ -2359,65 +2359,100 @@ _rr_public_projection() {
 
 # Keep this admission contract in sync with combined Update.
 _rr_hold_clear() {
-  local root=${MERV_DHCP_HOLD_STATE_ROOT:-} marker=${MERV_DHCP_HOLD_LEGACY_MARKER:-${LOCKDIR}/merv_dhcp_hold.active}
-  local dir parent entry field status dump
-  merv_dhcp_hold_state_root_valid &&
-  merv_dhcp_hold_valid_id "$MERV_DHCP_HOLD_CHAIN" || return 1
-  # Check the nearest existing parent even when volatile directories are
-  # missing after reboot. A symlink, obstruction or unreadable path is unknown.
-  for dir in "${marker%/*}" "$root" "$root/owners" "$root/failsafe" "$root/handoffs" "$root/intents"; do
-    merv_owner_lock_path_chain_safe "$dir" || return 1
-    parent=$dir
-    until [ -d "$parent" ]; do
-      [ ! -L "$parent" ] && [ ! -e "$parent" ] || return 1
-      parent=${parent%/*}
-      [ -n "$parent" ] || return 1
+  (
+    local root=${MERV_DHCP_HOLD_STATE_ROOT:-} marker=${MERV_DHCP_HOLD_LEGACY_MARKER:-${LOCKDIR}/merv_dhcp_hold.active}
+    local dir parent entry field status standard executable standard_ok=1 executable_ok=1
+    merv_dhcp_hold_state_root_valid &&
+    merv_dhcp_hold_valid_id "$MERV_DHCP_HOLD_CHAIN" || return 1
+    # Check the nearest existing parent even when volatile directories are
+    # missing after reboot. A symlink, obstruction or unreadable path is unknown.
+    for dir in "${marker%/*}" "$root" "$root/owners" "$root/failsafe" "$root/handoffs" "$root/intents"; do
+      merv_owner_lock_path_chain_safe "$dir" || return 1
+      parent=$dir
+      until [ -d "$parent" ]; do
+        [ ! -L "$parent" ] && [ ! -e "$parent" ] || return 1
+        parent=${parent%/*}
+        [ -n "$parent" ] || return 1
+      done
+      [ -r "$parent" ] && [ -x "$parent" ] && ls -a "$parent" >/dev/null 2>&1 || return 1
     done
-    [ -r "$parent" ] && [ -x "$parent" ] && ls -a "$parent" >/dev/null 2>&1 || return 1
-  done
-  case "${marker##*/}" in ''|.|..) return 1 ;; esac
-  if [ -n "$RUNTIME_FENCE_BOOT" ]; then
-    for entry in "$LOCKDIR"/merv_boot_shield.active "$LOCKDIR"/merv_boot_shield.ready \
-        "$LOCKDIR"/merv_boot_shield.pid "$LOCKDIR"/merv_boot_shield.pid.start \
-        "$LOCKDIR"/merv_boot_shield.handoff "$LOCKDIR"/merv_boot_shield.transient.lock; do
-      merv_owner_lock_absent_authoritative "$entry" || return 1
+    case "${marker##*/}" in ''|.|..) return 1 ;; esac
+    if [ -n "$RUNTIME_FENCE_BOOT" ]; then
+      for entry in "$LOCKDIR"/merv_boot_shield.active "$LOCKDIR"/merv_boot_shield.ready \
+          "$LOCKDIR"/merv_boot_shield.pid "$LOCKDIR"/merv_boot_shield.pid.start \
+          "$LOCKDIR"/merv_boot_shield.handoff "$LOCKDIR"/merv_boot_shield.transient.lock; do
+        merv_owner_lock_absent_authoritative "$entry" || return 1
+      done
+    fi
+    for entry in "$marker" "$root/state.lock" "$root/recovery.pending" "$root"/.recovery.pending.tmp.* \
+        "$root"/owners/* "$root"/owners/.[!.]* "$root"/owners/..?* \
+        "$root"/failsafe/* "$root"/failsafe/.[!.]* "$root"/failsafe/..?* \
+        "$root"/intents/* "$root"/intents/.[!.]* "$root"/intents/..?*; do
+      [ ! -L "$entry" ] && [ ! -e "$entry" ] || return 1
     done
-  fi
-  for entry in "$marker" "$root/state.lock" "$root/recovery.pending" "$root"/.recovery.pending.tmp.* \
-      "$root"/owners/* "$root"/owners/.[!.]* "$root"/owners/..?* \
-      "$root"/failsafe/* "$root"/failsafe/.[!.]* "$root"/failsafe/..?* \
-      "$root"/intents/* "$root"/intents/.[!.]* "$root"/intents/..?*; do
-    [ ! -L "$entry" ] && [ ! -e "$entry" ] || return 1
-  done
-  for entry in "$root"/handoffs/* "$root"/handoffs/.[!.]* "$root"/handoffs/..?*; do
-    if [ ! -L "$entry" ] && [ ! -e "$entry" ]; then continue; fi
-    [ ! -L "$entry" ] && [ -d "$entry" ] && [ -r "$entry" ] && [ -x "$entry" ] || return 1
-    for field in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
-      if [ ! -L "$field" ] && [ ! -e "$field" ]; then continue; fi
-      [ ! -L "$field" ] && [ -f "$field" ] && [ -r "$field" ] || return 1
+    for entry in "$root"/handoffs/* "$root"/handoffs/.[!.]* "$root"/handoffs/..?*; do
+      if [ ! -L "$entry" ] && [ ! -e "$entry" ]; then continue; fi
+      [ ! -L "$entry" ] && [ -d "$entry" ] && [ -r "$entry" ] && [ -x "$entry" ] || return 1
+      for field in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
+        if [ ! -L "$field" ] && [ ! -e "$field" ]; then continue; fi
+        [ ! -L "$field" ] && [ -f "$field" ] && [ -r "$field" ] || return 1
+      done
+      _merv_dhcp_handoff_load_locked "${entry##*/}" &&
+      [ "$_MERV_DHCP_HANDOFF_STATE" = completed ] &&
+      _merv_dhcp_handoff_ack_valid_locked "${entry##*/}" || return 1
     done
-    _merv_dhcp_handoff_load_locked "${entry##*/}" &&
-    [ "$_MERV_DHCP_HANDOFF_STATE" = completed ] &&
-    _merv_dhcp_handoff_ack_valid_locked "${entry##*/}" || return 1
-  done
-  status=$(merv_dhcp_hold_status) && merv_dhcp_hold_rules_absent || return 1
-  printf '%s\n' "$status" | awk '
-    $0=="desired=clear" { desired++; next }
-    $0=="pending_recovery=no" { pending++; next }
-    $0=="observed=chain=no drop_exact=0 chain_rules=0 forward_exact=0 forward_target=0 input_exact=0 input_target=0" { observed++; next }
-    /^handoff .* state=completed failure_reason=none$/ { next }
-    { bad=1 }
-    END { exit !(desired==1 && pending==1 && observed==1 && !bad) }
-  ' || return 1
-  # A failed lookup of the named chain alone cannot prove its absence.
-  dump=$(_merv_dhcp_ebtables -t filter -L --Lx 2>/dev/null) && [ -n "$dump" ] ||
-    dump=$(_merv_dhcp_ebtables -t filter -L 2>/dev/null) || return 1
-  printf '%s\n' "$dump" | awk -v hold="$MERV_DHCP_HOLD_CHAIN" '
-    /^Bridge chain: FORWARD,/ || /^ebtables -t filter -P FORWARD / { forward++ }
-    /^Bridge chain: INPUT,/ || /^ebtables -t filter -P INPUT / { input++ }
-    { for (i=1; i<=NF; i++) { word=$i; sub(/,$/, "", word); if (word==hold) bad=1 } }
-    END { exit !(forward==1 && input==1 && !bad) }
-  '
+    status=$(merv_dhcp_hold_status) && merv_dhcp_hold_rules_absent || return 1
+    printf '%s\n' "$status" | awk '
+      $0=="desired=clear" { desired++; next }
+      $0=="pending_recovery=no" { pending++; next }
+      $0=="observed=chain=no drop_exact=0 chain_rules=0 forward_exact=0 forward_target=0 input_exact=0 input_target=0" { observed++; next }
+      /^handoff .* state=completed failure_reason=none$/ { next }
+      { bad=1 }
+      END { exit !(desired==1 && pending==1 && observed==1 && !bad) }
+    ' || return 1
+    # XT8 --Lx lists rules without built-in policy declarations. Prefer
+    # explicit standard evidence, but veto positive or conflicting evidence
+    # in either view (including partial output from a failed query).
+    standard=$(_merv_dhcp_ebtables -t filter -L 2>/dev/null) || standard_ok=0
+    executable=$(_merv_dhcp_ebtables -t filter -L --Lx 2>/dev/null) || executable_ok=0
+    printf '%s\n' "$standard" '__MERVLAN_LX__' "$executable" |
+      awk -v hold="$MERV_DHCP_HOLD_CHAIN" -v std_ok="$standard_ok" -v lx_ok="$executable_ok" '
+        BEGIN { view=1 }
+        /^__MERVLAN_LX__$/ { if (++view != 2) bad=1; next }
+        NF {
+          lines[view]++
+          for (i=1; i<=NF; i++) {
+            word=$i; sub(/,$/, "", word)
+            if (word==hold) bad=1
+          }
+        }
+        /^Bridge table:/ && $0 !~ /^Bridge table: filter[[:space:]]*$/ { bad=1 }
+        $1=="Bridge" && $2=="chain:" && ($3 ~ /^(INPUT|FORWARD)(,|$)/) {
+          chain=$3; sub(/,$/, "", chain)
+          if ($3!=chain "," || NF!=7 || $4!="entries:" || $5 !~ /^[0-9]+,$/ ||
+              $6!="policy:" || $7 !~ /^(ACCEPT|DROP)$/) bad=1
+          policy=$7
+        }
+        $1=="ebtables" && /[[:space:]]-P[[:space:]]+(INPUT|FORWARD)([[:space:]]|$)/ {
+          chain=$5; policy=$6
+          if (NF!=6 || $2!="-t" || $3!="filter" || $4!="-P" || policy !~ /^(ACCEPT|DROP)$/) bad=1
+        }
+        chain!="" {
+          if (++seen[view,chain]!=1 || (chain in policies && policies[chain]!=policy)) bad=1
+          policies[chain]=policy
+          chain=""
+        }
+        END {
+          standard=seen[1,"INPUT"]==1 && seen[1,"FORWARD"]==1
+          executable=seen[2,"INPUT"]==1 && seen[2,"FORWARD"]==1
+          if (std_ok && lines[1] && !standard) bad=1
+          exit !(view==2 && !bad && ((std_ok && standard) || (lx_ok && executable)))
+        }
+      '
+  ) || {
+    printf '%s\n' '[MerVLAN Recovery] DHCP Hold verification rejected: clear state or filter-table evidence could not be confirmed.' >&2
+    return 1
+  }
 }
 
 _rr_hook() {

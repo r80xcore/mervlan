@@ -101,6 +101,7 @@ chmod 700 "$MERV_DHCP_HOLD_EBTABLES"
 . "$M3_P2_REPO/settings/lib_owner_lock.sh"
 . "$M3_P2_REPO/settings/lib_update_state.sh"
 . "$M3_P2_REPO/settings/lib_mervqt.sh"
+error() { shift 2; printf '%s\n' "$*" >&2; }
 
 merv_owner_lock_acquire "$UPDATE_MAINTENANCE_LOCK" 0 0 m3-p2-maintenance || exit 1
 MERV_UPDATE_OWNER=1 MERV_UPDATE_OWNER_PID=$$

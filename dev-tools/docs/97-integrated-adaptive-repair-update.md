@@ -202,8 +202,20 @@ private diagnostic trees and can refuse unsupported tree entries.
 
 The authenticated preparation marker still fences interruption, unexpected
 exit, and later failures. Only the coordinator's synchronous result from a
-scratch-only step can qualify for retirement. Target-tree and runtime-code
-checks use `find -name` and `-print` followed by shell file tests. The XT8
+scratch-only step can qualify for retirement. This includes the initial
+read-only DHCP Hold check, before the original snapshot, durable backup,
+Recovery-cache work, or Repair delegation. Retirement clears the failed
+Update transaction and leaves independent DHCP Hold protection and records
+in place.
+
+On the XT8, `ebtables -t filter -L --Lx` may list creation and append
+commands without INPUT and FORWARD policy declarations. Update and Recovery
+use the standard listing for explicit evidence in that case. An executable
+listing with both policies can still establish chain evidence when the
+standard listing is unavailable. Positive Hold evidence or contradictory
+chain policies in either listing block admission.
+
+Target-tree and runtime-code checks use `find -name` and `-print` followed by shell file tests. The XT8
 BusyBox 1.25.1 build rejected grouped expressions and did not advertise
 `-type`. Both checks reject unsupported names before splitting paths.
 Final comparison reserves space for a filtered live copy and an

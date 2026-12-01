@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.110"                  #
+#                - File: update_mervlan.sh || version="0.111"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -427,7 +427,7 @@ UPDATE_POOL_ABORT_FAILED="0"
 UPDATE_RECOVERY_REQUIRED="0"
 # Set readonly only after the private controller and Update owner are checked.
 UPDATE_M3_PREPARATION_ENTERED="0"
-UPDATE_M3_SOURCE_FAILURE=0
+UPDATE_M3_RETIRABLE_PREPARATION_FAILURE=0
 UPDATE_M3_RUNTIME_ATTEMPTED=0
 UPDATE_M3_TARGET_RETIRED=0
 UPDATE_M3_FLEET=none
@@ -2264,7 +2264,7 @@ cleanup_tmp() {
 				UPDATE_MAINTENANCE_LOCK_OWNED="0"
 			else
 				_update_cleanup_failed=1
-				if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; then
+				if [ "${UPDATE_M3_RETIRABLE_PREPARATION_FAILURE:-0}" = 1 ]; then
 					error -c cli,vlan "Update records are clear, but cleanup could not release the maintenance owner lock"
 				else
 					error -c cli,vlan "Update cleanup could not release the maintenance owner lock; recovery is required"
@@ -2320,7 +2320,7 @@ update_m3_clear_unprepared() {
 			[ "$MERV_UPDATE_JOURNAL_ACTIVATION" = 0 ] || return 1 ;;
 		*) return 1 ;;
 	esac
-	if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; then
+	if [ "${UPDATE_M3_RETIRABLE_PREPARATION_FAILURE:-0}" = 1 ]; then
 		# The coordinator observed a synchronous return before original backup
 		# preparation or delegation. Recheck the live owner and exact boundary.
 		[ "$journal_run" = "$UPDATE_M3_PREPARATION_RUN" ] &&
@@ -2338,10 +2338,10 @@ update_m3_clear_unprepared() {
 		update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
 		merv_maintenance_recovery_direct_gate &&
 		update_m3_publication_original_valid "$MERV_BASE" || {
-			error -c cli,vlan "Source cleanup could not verify the transaction owner, installed control files, or pre-mutation state."
+			error -c cli,vlan "Preparation cleanup could not verify the transaction owner, installed control files, or pre-mutation state."
 			return 1
 		}
-		info -c cli,vlan "No installation replacement or Repair publication occurred. Retiring the failed source preparation transaction."
+		info -c cli,vlan "No installation replacement or Repair publication occurred. Retiring the failed preparation transaction."
 		update_cleanup_tree "$TMP_BASE" && update_path_absent_authoritative "$TMP_BASE" || {
 			error -c cli,vlan "Could not retire the private preparation workspace."
 			return 1
@@ -2362,15 +2362,15 @@ update_cleanup_on_exit() {
 		update_mark_recovery_required
 	fi
 	if type update_m3_preparation_unresolved >/dev/null 2>&1 && update_m3_preparation_unresolved &&
-	   [ "${UPDATE_M3_SOURCE_FAILURE:-0}" != 1 ]; then
+	   [ "${UPDATE_M3_RETIRABLE_PREPARATION_FAILURE:-0}" != 1 ]; then
 		update_mark_recovery_required
 	fi
 	if [ "${_update_private_handoff:-0}" = 1 ] && [ "$UPDATE_M3_LIFECYCLE_STARTED" = 1 ] &&
-	   { [ "$UPDATE_M3_PREPARATION_ENTERED" = 0 ] || [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; } &&
+	   { [ "$UPDATE_M3_PREPARATION_ENTERED" = 0 ] || [ "${UPDATE_M3_RETIRABLE_PREPARATION_FAILURE:-0}" = 1 ]; } &&
 	   [ "$UPDATE_RECOVERY_REQUIRED" = 0 ]; then
 		if update_m3_clear_unprepared; then
 			UPDATE_PRESERVE_TMP=0
-			if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; then
+			if [ "${UPDATE_M3_RETIRABLE_PREPARATION_FAILURE:-0}" = 1 ]; then
 				info -c cli,vlan "Update journal and quiescence records cleared."
 			fi
 		else
@@ -2393,18 +2393,21 @@ update_cleanup_on_exit() {
 			else
 				error -c cli,vlan "Combined Update requires Recovery because the preparation or mutation boundary could not be retired. Private evidence retained at $_update_private_dir"
 			fi
-		elif [ "${UPDATE_M3_SOURCE_FAILURE:-0}:$UPDATE_MAINTENANCE_LOCK_OWNED" = 1:1 ]; then
+		elif [ "${UPDATE_M3_RETIRABLE_PREPARATION_FAILURE:-0}:$UPDATE_MAINTENANCE_LOCK_OWNED" = 1:1 ]; then
 			error -c cli,vlan "Maintenance release is unconfirmed. Private evidence retained at $_update_private_dir"
 		elif ! update_m3_cleanup_controller; then
 			error -c cli,vlan "Could not remove the private Update controller at $_update_private_dir"
 			_update_cleanup_failed=1
 		fi
 	fi
-	if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ] && [ "$UPDATE_RECOVERY_REQUIRED" = 0 ] &&
+	if [ "${UPDATE_M3_RETIRABLE_PREPARATION_FAILURE:-0}" = 1 ] && [ "$UPDATE_RECOVERY_REQUIRED" = 0 ] &&
 	   [ "$UPDATE_MAINTENANCE_LOCK_OWNED" = 0 ]; then
 		info -c cli,vlan "Update maintenance ownership released."
 		if [ "${_update_cleanup_failed:-1}" = 0 ]; then
-			info -c cli,vlan "MerVLAN is ready for another Update or Repair."
+			info -c cli,vlan "Failed Update transaction retired."
+			if [ "$UPDATE_M3_PREPARATION_STEP" = "DHCP Hold verification" ]; then
+				warn -c cli,vlan "DHCP Hold verification remains an admission requirement. Check the DHCP Hold evidence before retrying."
+			fi
 		fi
 	fi
 	# cleanup_tmp sets this flag independently of the original action status.
@@ -3679,58 +3682,93 @@ update_m3_original_generation_valid() {
 
 # Keep this admission contract in sync with the original Recovery runner.
 update_m3_hold_clear() {
-	local root=${MERV_DHCP_HOLD_STATE_ROOT:-} marker=${MERV_DHCP_HOLD_LEGACY_MARKER:-${LOCKDIR}/merv_dhcp_hold.active}
-	local dir parent entry field status dump
-	merv_dhcp_hold_state_root_valid &&
-	merv_dhcp_hold_valid_id "$MERV_DHCP_HOLD_CHAIN" || return 1
-	# Check the nearest existing parent even when volatile directories are
-	# missing after reboot. A symlink, obstruction or unreadable path is unknown.
-	for dir in "${marker%/*}" "$root" "$root/owners" "$root/failsafe" "$root/handoffs" "$root/intents"; do
-	  merv_owner_lock_path_chain_safe "$dir" || return 1
-	  parent=$dir
-	  until [ -d "$parent" ]; do
-	    [ ! -L "$parent" ] && [ ! -e "$parent" ] || return 1
-	    parent=${parent%/*}
-	    [ -n "$parent" ] || return 1
-	  done
-	  [ -r "$parent" ] && [ -x "$parent" ] && ls -a "$parent" >/dev/null 2>&1 || return 1
-	done
-	case "${marker##*/}" in ''|.|..) return 1 ;; esac
-	for entry in "$marker" "$root/state.lock" "$root/recovery.pending" "$root"/.recovery.pending.tmp.* \
-	    "$root"/owners/* "$root"/owners/.[!.]* "$root"/owners/..?* \
-	    "$root"/failsafe/* "$root"/failsafe/.[!.]* "$root"/failsafe/..?* \
-	    "$root"/intents/* "$root"/intents/.[!.]* "$root"/intents/..?*; do
-	  [ ! -L "$entry" ] && [ ! -e "$entry" ] || return 1
-	done
-	for entry in "$root"/handoffs/* "$root"/handoffs/.[!.]* "$root"/handoffs/..?*; do
-	  if [ ! -L "$entry" ] && [ ! -e "$entry" ]; then continue; fi
-	  [ ! -L "$entry" ] && [ -d "$entry" ] && [ -r "$entry" ] && [ -x "$entry" ] || return 1
-	  for field in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
-	    if [ ! -L "$field" ] && [ ! -e "$field" ]; then continue; fi
-	    [ ! -L "$field" ] && [ -f "$field" ] && [ -r "$field" ] || return 1
-	  done
-	  _merv_dhcp_handoff_load_locked "${entry##*/}" &&
-	  [ "$_MERV_DHCP_HANDOFF_STATE" = completed ] &&
-	  _merv_dhcp_handoff_ack_valid_locked "${entry##*/}" || return 1
-	done
-	status=$(merv_dhcp_hold_status) && merv_dhcp_hold_rules_absent || return 1
-	printf '%s\n' "$status" | awk '
-	  $0=="desired=clear" { desired++; next }
-	  $0=="pending_recovery=no" { pending++; next }
-	  $0=="observed=chain=no drop_exact=0 chain_rules=0 forward_exact=0 forward_target=0 input_exact=0 input_target=0" { observed++; next }
-	  /^handoff .* state=completed failure_reason=none$/ { next }
-	  { bad=1 }
-	  END { exit !(desired==1 && pending==1 && observed==1 && !bad) }
-	' || return 1
-	# A failed lookup of the named chain alone cannot prove its absence.
-	dump=$(_merv_dhcp_ebtables -t filter -L --Lx 2>/dev/null) && [ -n "$dump" ] ||
-	  dump=$(_merv_dhcp_ebtables -t filter -L 2>/dev/null) || return 1
-	printf '%s\n' "$dump" | awk -v hold="$MERV_DHCP_HOLD_CHAIN" '
-	  /^Bridge chain: FORWARD,/ || /^ebtables -t filter -P FORWARD / { forward++ }
-	  /^Bridge chain: INPUT,/ || /^ebtables -t filter -P INPUT / { input++ }
-	  { for (i=1; i<=NF; i++) { word=$i; sub(/,$/, "", word); if (word==hold) bad=1 } }
-	  END { exit !(forward==1 && input==1 && !bad) }
-	'
+	(
+		local root=${MERV_DHCP_HOLD_STATE_ROOT:-} marker=${MERV_DHCP_HOLD_LEGACY_MARKER:-${LOCKDIR}/merv_dhcp_hold.active}
+		local dir parent entry field status standard executable standard_ok=1 executable_ok=1
+		merv_dhcp_hold_state_root_valid &&
+		merv_dhcp_hold_valid_id "$MERV_DHCP_HOLD_CHAIN" || return 1
+		# Check the nearest existing parent even when volatile directories are
+		# missing after reboot. A symlink, obstruction or unreadable path is unknown.
+		for dir in "${marker%/*}" "$root" "$root/owners" "$root/failsafe" "$root/handoffs" "$root/intents"; do
+		  merv_owner_lock_path_chain_safe "$dir" || return 1
+		  parent=$dir
+		  until [ -d "$parent" ]; do
+		    [ ! -L "$parent" ] && [ ! -e "$parent" ] || return 1
+		    parent=${parent%/*}
+		    [ -n "$parent" ] || return 1
+		  done
+		  [ -r "$parent" ] && [ -x "$parent" ] && ls -a "$parent" >/dev/null 2>&1 || return 1
+		done
+		case "${marker##*/}" in ''|.|..) return 1 ;; esac
+		for entry in "$marker" "$root/state.lock" "$root/recovery.pending" "$root"/.recovery.pending.tmp.* \
+		    "$root"/owners/* "$root"/owners/.[!.]* "$root"/owners/..?* \
+		    "$root"/failsafe/* "$root"/failsafe/.[!.]* "$root"/failsafe/..?* \
+		    "$root"/intents/* "$root"/intents/.[!.]* "$root"/intents/..?*; do
+		  [ ! -L "$entry" ] && [ ! -e "$entry" ] || return 1
+		done
+		for entry in "$root"/handoffs/* "$root"/handoffs/.[!.]* "$root"/handoffs/..?*; do
+		  if [ ! -L "$entry" ] && [ ! -e "$entry" ]; then continue; fi
+		  [ ! -L "$entry" ] && [ -d "$entry" ] && [ -r "$entry" ] && [ -x "$entry" ] || return 1
+		  for field in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
+		    if [ ! -L "$field" ] && [ ! -e "$field" ]; then continue; fi
+		    [ ! -L "$field" ] && [ -f "$field" ] && [ -r "$field" ] || return 1
+		  done
+		  _merv_dhcp_handoff_load_locked "${entry##*/}" &&
+		  [ "$_MERV_DHCP_HANDOFF_STATE" = completed ] &&
+		  _merv_dhcp_handoff_ack_valid_locked "${entry##*/}" || return 1
+		done
+		status=$(merv_dhcp_hold_status) && merv_dhcp_hold_rules_absent || return 1
+		printf '%s\n' "$status" | awk '
+		  $0=="desired=clear" { desired++; next }
+		  $0=="pending_recovery=no" { pending++; next }
+		  $0=="observed=chain=no drop_exact=0 chain_rules=0 forward_exact=0 forward_target=0 input_exact=0 input_target=0" { observed++; next }
+		  /^handoff .* state=completed failure_reason=none$/ { next }
+		  { bad=1 }
+		  END { exit !(desired==1 && pending==1 && observed==1 && !bad) }
+		' || return 1
+		# XT8 --Lx lists rules without built-in policy declarations. Prefer
+		# explicit standard evidence, but veto positive or conflicting evidence
+		# in either view (including partial output from a failed query).
+		standard=$(_merv_dhcp_ebtables -t filter -L 2>/dev/null) || standard_ok=0
+		executable=$(_merv_dhcp_ebtables -t filter -L --Lx 2>/dev/null) || executable_ok=0
+		printf '%s\n' "$standard" '__MERVLAN_LX__' "$executable" |
+		  awk -v hold="$MERV_DHCP_HOLD_CHAIN" -v std_ok="$standard_ok" -v lx_ok="$executable_ok" '
+		    BEGIN { view=1 }
+		    /^__MERVLAN_LX__$/ { if (++view != 2) bad=1; next }
+		    NF {
+		      lines[view]++
+		      for (i=1; i<=NF; i++) {
+		        word=$i; sub(/,$/, "", word)
+		        if (word==hold) bad=1
+		      }
+		    }
+		    /^Bridge table:/ && $0 !~ /^Bridge table: filter[[:space:]]*$/ { bad=1 }
+		    $1=="Bridge" && $2=="chain:" && ($3 ~ /^(INPUT|FORWARD)(,|$)/) {
+		      chain=$3; sub(/,$/, "", chain)
+		      if ($3!=chain "," || NF!=7 || $4!="entries:" || $5 !~ /^[0-9]+,$/ ||
+		          $6!="policy:" || $7 !~ /^(ACCEPT|DROP)$/) bad=1
+		      policy=$7
+		    }
+		    $1=="ebtables" && /[[:space:]]-P[[:space:]]+(INPUT|FORWARD)([[:space:]]|$)/ {
+		      chain=$5; policy=$6
+		      if (NF!=6 || $2!="-t" || $3!="filter" || $4!="-P" || policy !~ /^(ACCEPT|DROP)$/) bad=1
+		    }
+		    chain!="" {
+		      if (++seen[view,chain]!=1 || (chain in policies && policies[chain]!=policy)) bad=1
+		      policies[chain]=policy
+		      chain=""
+		    }
+		    END {
+		      standard=seen[1,"INPUT"]==1 && seen[1,"FORWARD"]==1
+		      executable=seen[2,"INPUT"]==1 && seen[2,"FORWARD"]==1
+		      if (std_ok && lines[1] && !standard) bad=1
+		      exit !(view==2 && !bad && ((std_ok && standard) || (lx_ok && executable)))
+		    }
+		  '
+	) || {
+		error -c cli,vlan "DHCP Hold verification rejected: clear state or filter-table evidence could not be confirmed."
+		return 1
+	}
 }
 
 # Establishes evidence only: it does not delegate ownership or authorize a
@@ -5788,8 +5826,8 @@ update_m3_run_combined() {
 	update_m3_acquire_selected_source || fail_update acquiring "Could not acquire the selected archive"
 	if ! update_m3_prepare_prepublication; then
 		case "$UPDATE_M3_PREPARATION_STEP" in
-			"source verification"|"target-tree validation"|"private dependency preparation"|"original snapshot preparation")
-				UPDATE_M3_SOURCE_FAILURE=1 ;;
+			"source verification"|"target-tree validation"|"private dependency preparation"|"DHCP Hold verification"|"original snapshot preparation")
+				UPDATE_M3_RETIRABLE_PREPARATION_FAILURE=1 ;;
 		esac
 		fail_update "$UPDATE_M3_PREPARATION_STEP" "Could not prepare the combined Update."
 	fi

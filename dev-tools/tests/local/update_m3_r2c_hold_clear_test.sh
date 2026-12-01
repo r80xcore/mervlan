@@ -17,6 +17,16 @@ shift 2
 op=$1
 shift
 dir=$SIM_FIREWALL
+case "$op:${1:-}" in
+  -L:) view=standard ;;
+  -L:--Lx) view=executable ;;
+  *) view= ;;
+esac
+if [ -n "$view" ] && [ -f "$dir/$view" ]; then
+  cat "$dir/$view" || exit 1
+  [ ! -f "$dir/$view.failed" ]
+  exit $?
+fi
 case "$op" in
   -L)
     chain=${1:-}
@@ -67,13 +77,14 @@ sed -n '/^_rr_hold_clear() {$/,/^}/p' "$repo/functions/mervlan_recover.sh" >"$ro
 . "$root/update-predicate.sh"
 . "$root/recovery-predicate.sh"
 
-for chain in INPUT FORWARD OUTPUT; do : >"$root/firewall/$chain"; done
+error() { shift 2; printf '%s\n' "$*" >&2; }
 printf '%s\n' 'ebtables -t filter -A FORWARD -p IPv4 --ip-proto udp --ip-dport 68 -j ACCEPT' \
   >"$root/firewall/FORWARD"
 
 reset_state() {
   rm -rf "$root/state/dhcp_hold" "$root/state/merv_dhcp_hold.active"
-  rm -f "$root/firewall/MERV_DHCP_HOLD"
+  rm -f "$root/firewall/MERV_DHCP_HOLD" "$root/firewall/standard" "$root/firewall/executable" \
+    "$root/firewall/standard.failed" "$root/firewall/executable.failed"
   : >"$root/firewall/INPUT"
   printf '%s\n' 'ebtables -t filter -A FORWARD -p IPv4 --ip-proto udp --ip-dport 68 -j ACCEPT' \
     >"$root/firewall/FORWARD"
@@ -108,12 +119,15 @@ expect_both_clear() {
 expect_both_refuse() {
   label=$1
   before=$(snapshot)
-  update_rc=0; update_m3_hold_clear >/dev/null 2>&1 || update_rc=$?
-  recovery_rc=0; _rr_hold_clear >/dev/null 2>&1 || recovery_rc=$?
+  update_rc=0; update_m3_hold_clear >"$root/update.log" 2>&1 || update_rc=$?
+  recovery_rc=0; _rr_hold_clear >"$root/recovery.log" 2>&1 || recovery_rc=$?
   [ "$update_rc" -ne 0 ] && [ "$recovery_rc" -ne 0 ] || {
     printf 'FAIL predicate disagreement/admitted unsafe state: %s update=%s recovery=%s\n' \
       "$label" "$update_rc" "$recovery_rc" >&2; exit 1;
   }
+  for log in update recovery; do
+    grep -Fq 'DHCP Hold verification rejected' "$root/$log.log"
+  done
   after=$(snapshot)
   [ "$before" = "$after" ] || { printf 'FAIL predicate mutated state: %s\n' "$label" >&2; exit 1; }
   printf 'PASS both predicates refused without mutation: %s\n' "$label"
@@ -215,6 +229,60 @@ expect_both_refuse failed-firewall-inventory
 reset_state
 SIM_FIREWALL_MODE=incomplete
 expect_both_refuse incomplete-global-firewall-inventory
+
+reset_state
+cat >"$SIM_FIREWALL/standard" <<'XT8'
+Bridge table: filter
+Bridge chain: INPUT, entries: 2, policy: ACCEPT
+-j MERV_QT
+-j MERV_MAC
+Bridge chain: FORWARD, entries: 2, policy: ACCEPT
+-j MERV_QT
+-j MERV_MAC
+Bridge chain: OUTPUT, entries: 0, policy: ACCEPT
+XT8
+cat >"$SIM_FIREWALL/executable" <<'XT8'
+ebtables -t filter -N MERV_MAC
+ebtables -t filter -N MERV_QT
+ebtables -t filter -A INPUT -j MERV_QT
+ebtables -t filter -A INPUT -j MERV_MAC
+ebtables -t filter -A FORWARD -j MERV_QT
+ebtables -t filter -A FORWARD -j MERV_MAC
+XT8
+expect_both_clear xt8-paired-listings
+: >"$SIM_FIREWALL/standard.failed"
+expect_both_refuse xt8-executable-without-policy-evidence
+rm "$SIM_FIREWALL/standard.failed"
+: >"$SIM_FIREWALL/executable.failed"
+expect_both_clear standard-with-unavailable-executable
+printf '%s\n' 'ebtables -t filter -N MERV_DHCP_HOLD' >>"$SIM_FIREWALL/executable"
+expect_both_refuse failed-executable-with-positive-evidence
+rm "$SIM_FIREWALL/executable.failed"
+expect_both_refuse executable-with-hidden-hold-chain
+
+printf '%s\n' 'ebtables -t filter -P INPUT ACCEPT' 'ebtables -t filter -P FORWARD DROP' \
+  >"$SIM_FIREWALL/executable"
+expect_both_refuse contradictory-builtin-policy
+printf '%s\n' 'ebtables -t filter -P INPUT ACCEPT' 'ebtables -t filter -P FORWARD ACCEPT' \
+  >"$SIM_FIREWALL/executable"
+expect_both_clear matching-builtin-policy
+printf '%s\n' 'ebtables -P INPUT DROP' >>"$SIM_FIREWALL/executable"
+expect_both_refuse malformed-secondary-policy
+sed '$d' "$SIM_FIREWALL/executable" >"$root/executable.tmp"
+mv "$root/executable.tmp" "$SIM_FIREWALL/executable"
+printf '%s\n' 'Bridge chain: MERV_AUX, entries: 1, policy: ACCEPT' '-j MERV_DHCP_HOLD' \
+  >>"$SIM_FIREWALL/standard"
+expect_both_refuse standard-with-hidden-hold-jump
+printf '%s\n' 'Bridge chain: INPUT, entries: unknown, policy: ACCEPT' \
+  'Bridge chain: FORWARD, entries: 0, policy: ACCEPT' >"$SIM_FIREWALL/standard"
+expect_both_refuse malformed-standard-with-complete-executable
+printf '%s\n' 'Bridge chain: INPUT, entries: 0, policy: ACCEPT' >"$SIM_FIREWALL/standard"
+expect_both_refuse incomplete-standard-with-complete-executable
+: >"$SIM_FIREWALL/standard"
+: >"$SIM_FIREWALL/standard.failed"
+expect_both_clear existing-executable-policy-fallback
+printf '%s\n' 'ebtables -t filter -P INPUT ACCEPT' >>"$SIM_FIREWALL/executable"
+expect_both_refuse duplicate-executable-policy
 
 reset_state
 mkdir -p "$MERV_DHCP_HOLD_STATE_ROOT"
