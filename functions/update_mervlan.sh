@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.109"                  #
+#                - File: update_mervlan.sh || version="0.110"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -427,6 +427,7 @@ UPDATE_POOL_ABORT_FAILED="0"
 UPDATE_RECOVERY_REQUIRED="0"
 # Set readonly only after the private controller and Update owner are checked.
 UPDATE_M3_PREPARATION_ENTERED="0"
+UPDATE_M3_SOURCE_FAILURE=0
 UPDATE_M3_RUNTIME_ATTEMPTED=0
 UPDATE_M3_TARGET_RETIRED=0
 UPDATE_M3_FLEET=none
@@ -1159,6 +1160,7 @@ update_fs_stats_kb() {
 }
 
 update_require_space_kb() {
+	local failure=
 	_update_path="$1"
 	_update_required="$2"
 	_update_label="$3"
@@ -1166,8 +1168,12 @@ update_require_space_kb() {
 	_update_stats=$(update_fs_stats_kb "$_update_path")
 	_update_total=${_update_stats%%|*}
 	_update_available=${_update_stats#*|}
-	case "$_update_total" in ''|*[!0-9]*) fail_update space "Could not determine total space for $_update_label" ;; esac
-	case "$_update_available" in ''|*[!0-9]*) fail_update space "Could not determine available space for $_update_label" ;; esac
+	case "$_update_available" in ''|*[!0-9]*) failure="Could not determine available space for $_update_label" ;; esac
+	case "$_update_total" in ''|*[!0-9]*) failure="Could not determine total space for $_update_label" ;; esac
+	if [ -n "$failure" ]; then
+		if [ "${5:-}" = return ]; then error -c cli,vlan "$failure"; return 1; fi
+		fail_update space "$failure"
+	fi
 	if [ -z "$_update_reserve" ]; then
 		case "$_update_path" in
 			/jffs|/jffs/*) _update_reserve="$UPDATE_JFFS_RESERVE_KB" ;;
@@ -1178,8 +1184,10 @@ update_require_space_kb() {
 		esac
 	fi
 	_update_needed=$((_update_required + _update_reserve))
-	[ "$_update_available" -ge "$_update_needed" ] || \
-		fail_update space "Insufficient $_update_label space: need ${_update_needed} KB including reserve ${_update_reserve} KB, available ${_update_available} KB"
+	[ "$_update_available" -ge "$_update_needed" ] && return 0
+	failure="Insufficient $_update_label space: need ${_update_needed} KB including reserve ${_update_reserve} KB, available ${_update_available} KB"
+	if [ "${5:-}" = return ]; then error -c cli,vlan "$failure"; return 1; fi
+	fail_update space "$failure"
 }
 
 update_check_jffs_health() {
@@ -2256,7 +2264,11 @@ cleanup_tmp() {
 				UPDATE_MAINTENANCE_LOCK_OWNED="0"
 			else
 				_update_cleanup_failed=1
-				error -c cli,vlan "Update cleanup could not release the maintenance owner lock; recovery is required"
+				if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; then
+					error -c cli,vlan "Update records are clear, but cleanup could not release the maintenance owner lock"
+				else
+					error -c cli,vlan "Update cleanup could not release the maintenance owner lock; recovery is required"
+				fi
 			fi
 		fi
 		if [ "${UPDATE_RC3_ACTION_BARRIER_RELEASE:-0}" = "1" ] &&
@@ -2289,8 +2301,7 @@ cleanup_tmp() {
 	return "$_update_cleanup_rc"
 }
 
-# Before preparation, only this run's ordinary-format workspace records can
-# be retired. Preparation and all later states use the combined Recovery path.
+# Retire only this run's ordinary-format workspace records.
 update_m3_clear_unprepared() {
 	local journal_run=
 	merv_update_owner_context_valid && merv_update_legacy_journal_path || return 1
@@ -2309,8 +2320,37 @@ update_m3_clear_unprepared() {
 			[ "$MERV_UPDATE_JOURNAL_ACTIVATION" = 0 ] || return 1 ;;
 		*) return 1 ;;
 	esac
+	if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; then
+		# The coordinator observed a synchronous return before original backup
+		# preparation or delegation. Recheck the live owner and exact boundary.
+		[ "$journal_run" = "$UPDATE_M3_PREPARATION_RUN" ] &&
+		[ "$MERV_UPDATE_JOURNAL_FORMAT:$MERV_UPDATE_JOURNAL_QUIESCED" = 1:1 ] &&
+		[ "$(merv_update_journal_get phase ''):$(merv_update_journal_get detail '')" = quiesced:none ] &&
+		[ "$(merv_update_journal_get nodes_touched ''):$(merv_update_journal_get backup_ready '')" = 0:0 ] &&
+		[ "$(merv_update_journal_get tmp_base ''):$(merv_update_journal_get stage_path '')" = "$TMP_BASE:$STAGE_DIR" ] &&
+		[ "$(merv_update_journal_get archive_path ''):$(merv_update_journal_get original_path '')" = "$ARCHIVE:$UPDATE_ORIGINAL_DIR" ] &&
+		[ "$(merv_update_journal_get jffs_stage_path ''):$(merv_update_journal_get jffs_old_path '')" = "$UPDATE_JFFS_STAGE:$UPDATE_JFFS_OLD" ] &&
+		update_m3_boot_controller_valid && update_m3_context_valid &&
+		merv_owner_lock_owner_matches "$UPDATE_MAINTENANCE_LOCK" "$UPDATE_MAINTENANCE_LOCK_NONCE" &&
+		[ "$DESTRUCTIVE_TOUCHED:$UPDATE_ACTIVATION_STARTED:$TEARDOWN_DONE:$UPDATE_NODES_TOUCHED" = 0:0:0:0 ] &&
+		[ "${UPDATE_M3_REPAIR_DELEGATION_ATTEMPTED:-0}:$UPDATE_M3_PUBLISH_ATTEMPTED:$UPDATE_M3_RUNTIME_ATTEMPTED" = 0:0:0 ] &&
+		[ "$UPDATE_POOL_ABORT_FAILED" = 0 ] && ! update_pool_state_unresolved &&
+		update_path_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
+		merv_maintenance_recovery_direct_gate &&
+		update_m3_publication_original_valid "$MERV_BASE" || {
+			error -c cli,vlan "Source cleanup could not verify the transaction owner, installed control files, or pre-mutation state."
+			return 1
+		}
+		info -c cli,vlan "No installation replacement or Repair publication occurred. Retiring the failed source preparation transaction."
+		update_cleanup_tree "$TMP_BASE" && update_path_absent_authoritative "$TMP_BASE" || {
+			error -c cli,vlan "Could not retire the private preparation workspace."
+			return 1
+		}
+	fi
 	merv_update_quiesce_clear &&
+	merv_update_state_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE" &&
 	{ [ -z "$journal_run" ] || merv_update_journal_clear; } &&
+	{ [ -z "$journal_run" ] || merv_update_state_absent_authoritative "$MERV_UPDATE_JOURNAL"; } &&
 	sync
 }
 
@@ -2321,14 +2361,20 @@ update_cleanup_on_exit() {
 	if [ "${UPDATE_RC3_REPAIR_CHILD_ACTIVE:-0}" = "1" ]; then
 		update_mark_recovery_required
 	fi
-	if type update_m3_preparation_unresolved >/dev/null 2>&1 && update_m3_preparation_unresolved; then
+	if type update_m3_preparation_unresolved >/dev/null 2>&1 && update_m3_preparation_unresolved &&
+	   [ "${UPDATE_M3_SOURCE_FAILURE:-0}" != 1 ]; then
 		update_mark_recovery_required
 	fi
 	if [ "${_update_private_handoff:-0}" = 1 ] && [ "$UPDATE_M3_LIFECYCLE_STARTED" = 1 ] &&
-	   [ "$UPDATE_M3_PREPARATION_ENTERED" = 0 ] && [ "$UPDATE_RECOVERY_REQUIRED" = 0 ]; then
+	   { [ "$UPDATE_M3_PREPARATION_ENTERED" = 0 ] || [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; } &&
+	   [ "$UPDATE_RECOVERY_REQUIRED" = 0 ]; then
 		if update_m3_clear_unprepared; then
 			UPDATE_PRESERVE_TMP=0
+			if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ]; then
+				info -c cli,vlan "Update journal and quiescence records cleared."
+			fi
 		else
+			error -c cli,vlan "Could not confirm safe Update transaction retirement. Recovery is required."
 			update_mark_recovery_required
 		fi
 	fi
@@ -2345,11 +2391,20 @@ update_cleanup_on_exit() {
 			if [ "$UPDATE_M3_TARGET_RETIRED" = 1 ] || [ "$UPDATE_M3_ORIGINAL_RESTORED" = 1 ]; then
 				error -c cli,vlan "Transaction retired, but controller cleanup is incomplete. Private evidence retained at $_update_private_dir"
 			else
-				error -c cli,vlan "Combined Update requires Recovery. Private evidence retained at $_update_private_dir"
+				error -c cli,vlan "Combined Update requires Recovery because the preparation or mutation boundary could not be retired. Private evidence retained at $_update_private_dir"
 			fi
+		elif [ "${UPDATE_M3_SOURCE_FAILURE:-0}:$UPDATE_MAINTENANCE_LOCK_OWNED" = 1:1 ]; then
+			error -c cli,vlan "Maintenance release is unconfirmed. Private evidence retained at $_update_private_dir"
 		elif ! update_m3_cleanup_controller; then
 			error -c cli,vlan "Could not remove the private Update controller at $_update_private_dir"
 			_update_cleanup_failed=1
+		fi
+	fi
+	if [ "${UPDATE_M3_SOURCE_FAILURE:-0}" = 1 ] && [ "$UPDATE_RECOVERY_REQUIRED" = 0 ] &&
+	   [ "$UPDATE_MAINTENANCE_LOCK_OWNED" = 0 ]; then
+		info -c cli,vlan "Update maintenance ownership released."
+		if [ "${_update_cleanup_failed:-1}" = 0 ]; then
+			info -c cli,vlan "MerVLAN is ready for another Update or Repair."
 		fi
 	fi
 	# cleanup_tmp sets this flag independently of the original action status.
@@ -2929,7 +2984,7 @@ update_m3_freeze_source() {
 	_m3_expanded=$(gzip -dc "$ARCHIVE" 2>/dev/null | head -c 16777217 | wc -c | tr -d '[:space:]') || return 1
 	case "$_m3_expanded" in ''|*[!0-9]*) return 1 ;; esac
 	[ "$_m3_expanded" -le 16777216 ] || return 1
-	update_require_space_kb "$TMP_DIR" 16384 'M3 source verification'
+	update_require_space_kb "$TMP_DIR" 16384 'M3 source verification' '' return || return 1
 	validate_update_archive_members "$ARCHIVE" || return 1
 	# Count each member and each possible implicit parent from the validated
 	# list. Repeated parents deliberately overestimate extraction allocation.
@@ -2963,11 +3018,16 @@ update_m3_freeze_source() {
 }
 
 update_m3_target_entries_valid() {
-	local unsupported
+	local unsupported paths path
 	[ ! -L "$1" ] && [ -d "$1" ] || return 1
-	# Reject unsupported objects and names before using a line-delimited list.
-	unsupported=$(LC_ALL=C find "$1" \( -name '*[!A-Za-z0-9._-]*' -o ! \( -type d -o -type f \) \) -print) &&
-	[ -z "$unsupported" ]
+	# Check names before splitting paths, then check each object without following links.
+	unsupported=$(LC_ALL=C find "$1" -name '*[!A-Za-z0-9._-]*' -print) &&
+	[ -z "$unsupported" ] && paths=$(find "$1" -print) || return 1
+	while IFS= read -r path; do
+		[ ! -L "$path" ] && { [ -d "$path" ] || [ -f "$path" ]; } || return 1
+	done <<M3_TREE_ENTRIES
+$paths
+M3_TREE_ENTRIES
 }
 
 # Compare both path sets, then inspect each corresponding entry once.
@@ -3028,7 +3088,7 @@ update_m3_bind_stage() {
 		local stage_kb
 		stage_kb=$(update_path_size_kb "$_m3_source_tree")
 		[ "$stage_kb" -gt 0 ] || return 1
-		update_require_space_kb "$TMP_DIR" "$stage_kb" 'M3 target staging'
+		update_require_space_kb "$TMP_DIR" "$stage_kb" 'M3 target staging' '' return || return 1
 		(umask 077; mkdir "$STAGE_DIR" && cp -pR "$_m3_source_tree"/. "$STAGE_DIR"/) || return 1
 	fi
 	update_stage_core_valid "$STAGE_DIR" &&
@@ -3126,6 +3186,7 @@ update_m3_prepare_original() {
 	UPDATE_PRESERVE_TMP=1
 	[ "${UPDATE_M3_SOURCE_READY:-0}:${UPDATE_M3_STAGE_READY:-0}" = 1:1 ] && update_m3_context_valid || return 1
 	[ ! -e "$UPDATE_ORIGINAL_DIR" ] && [ ! -L "$UPDATE_ORIGINAL_DIR" ] || return 1
+	UPDATE_M3_PREPARATION_STEP="original snapshot preparation"
 	_m3_current_kb=$(update_path_size_kb "$MERV_BASE")
 	case "$_m3_current_kb" in ''|0|*[!0-9]*) return 1 ;; esac
 	[ "${#_m3_current_kb}" -le 7 ] || return 1
@@ -3138,7 +3199,7 @@ update_m3_prepare_original() {
 		[ "${#active_bytes}" -le 9 ] || return 1
 		active_kb=$(((active_bytes + 1023) / 1024))
 	fi
-	update_require_space_kb "$TMP_DIR" "$((_m3_current_kb * 3 + active_kb + 8))" 'M3 original and backup workspace'
+	update_require_space_kb "$TMP_DIR" "$((_m3_current_kb * 3 + active_kb + 8))" 'M3 original and backup workspace' '' return || return 1
 	cp -pR "$MERV_BASE" "$UPDATE_ORIGINAL_DIR" 2>/dev/null && update_filter_source_tree "$UPDATE_ORIGINAL_DIR" || return 1
 	update_tree_valid "$UPDATE_ORIGINAL_DIR" &&
 	update_m3_recovery_target_valid "$STAGE_DIR/functions/mervlan_recover.sh" &&
@@ -3146,7 +3207,8 @@ update_m3_prepare_original() {
 		--mervlan-update-contract "$UPDATE_ORIGINAL_DIR" >/dev/null || return 1
 	_m3_original_kb=$(update_path_size_kb "$UPDATE_ORIGINAL_DIR")
 	case "$_m3_original_kb" in ''|0|*[!0-9]*) return 1 ;; esac
-	update_require_space_kb "$MERVLAN_BACKUP_DIR" "$((_m3_original_kb + active_kb + 8))" 'M3 persistent backup' "$UPDATE_JFFS_RESERVE_KB"
+	update_require_space_kb "$MERVLAN_BACKUP_DIR" "$((_m3_original_kb + active_kb + 8))" 'M3 persistent backup' "$UPDATE_JFFS_RESERVE_KB" return || return 1
+	UPDATE_M3_PREPARATION_STEP="durable backup and Recovery cache preparation"
 	UPDATE_BACKUP_ARCHIVE_OK=0
 	create_durable_preupdate_backup "$UPDATE_ORIGINAL_DIR" mac "$active_kb" || return 1
 	[ "${UPDATE_BACKUP_ARCHIVE_OK:-0}" = 1 ] || return 1
@@ -3675,6 +3737,7 @@ update_m3_hold_clear() {
 # child. Parent initialization must already have happened in the controller.
 update_m3_prepare_prepublication() {
 	local target_dev_tools
+	UPDATE_M3_PREPARATION_STEP="preparation admission"
 	[ "${UPDATE_M3_PREPUBLICATION_ATTEMPTED:-0}" = 0 ] || { UPDATE_M3_PREPUBLICATION_READY=0; return 1; }
 	UPDATE_M3_PREPUBLICATION_ATTEMPTED=1
 	UPDATE_M3_PREPUBLICATION_READY=0
@@ -3692,21 +3755,30 @@ update_m3_prepare_prepublication() {
 	[ "${UPDATE_M3_SOURCE_READY:-0}" = 0 ] && [ "${UPDATE_M3_STAGE_READY:-0}" = 0 ] &&
 	[ "${UPDATE_M3_ORIGINAL_READY:-0}" = 0 ] && [ "${UPDATE_M3_PARENT_LATE_READY:-0}" = 0 ] &&
 	[ "${UPDATE_M3_PROBE_READY:-0}" = 0 ] && [ "${UPDATE_M3_BOOT_READY:-0}" = 0 ] || return 1
-	update_m3_freeze_source && [ "$UPDATE_M3_ARCHIVE_SHA256" = "$UPDATE_M3_ACQUIRE_SHA256" ] &&
-	update_m3_bind_stage && update_m3_parent_late_prepare && update_m3_probe_prepare || return 1
+	UPDATE_M3_PREPARATION_STEP="source verification"
+	update_m3_freeze_source && [ "$UPDATE_M3_ARCHIVE_SHA256" = "$UPDATE_M3_ACQUIRE_SHA256" ] || return 1
+	UPDATE_M3_PREPARATION_STEP="target-tree validation"
+	update_m3_bind_stage || return 1
+	UPDATE_M3_PREPARATION_STEP="private dependency preparation"
+	update_m3_parent_late_prepare && update_m3_probe_prepare || return 1
+	UPDATE_M3_PREPARATION_STEP="original snapshot admission"
 	# The ordinary creator cleans this staging path; do not adopt or remove
 	# unexplained workspace evidence in the integrated preparation path.
 	[ ! -e "$TMP_BASE/preupdate-archive-source" ] &&
 	[ ! -L "$TMP_BASE/preupdate-archive-source" ] || return 1
 	# Filtering the original also changes this normal target-payload indicator.
 	target_dev_tools=$UPDATE_PAYLOAD_DEV_TOOLS
+	UPDATE_M3_PREPARATION_STEP="DHCP Hold verification"
 	update_m3_hold_clear || return 1
+	UPDATE_M3_PREPARATION_STEP="original snapshot admission"
 	if ! update_m3_prepare_original; then
 		UPDATE_PAYLOAD_DEV_TOOLS=$target_dev_tools
 		return 1
 	fi
 	UPDATE_PAYLOAD_DEV_TOOLS=$target_dev_tools
+	UPDATE_M3_PREPARATION_STEP="original boot and backup validation"
 	update_m3_boot_prepare && update_m3_original_code_valid && update_m3_original_generation_valid || return 1
+	UPDATE_M3_PREPARATION_STEP="final preparation verification"
 	update_m3_context_valid && update_m3_parent_late_valid &&
 	[ "${UPDATE_M3_SOURCE_READY:-0}" = 1 ] && [ "${UPDATE_M3_STAGE_READY:-0}" = 1 ] &&
 	[ "${UPDATE_M3_ORIGINAL_READY:-0}" = 1 ] && [ "${UPDATE_M3_PARENT_LATE_READY:-0}" = 1 ] &&
@@ -5243,8 +5315,19 @@ update_m3_runtime_child() {
 				[ ! -L "$MERV_BASE/$path" ] && [ -d "$MERV_BASE/$path" ] || exit 1
 			done
 			# Detect added optional shell inputs as well as missing ones.
-			paths=$(cd "$MERV_BASE" && find functions settings templates ! -type d -name "*.sh" -print) &&
-			paths=$(printf "%s\n" "$paths" | LC_ALL=C sort) &&
+			paths=$(
+				cd "$MERV_BASE" || exit 1
+				unsupported=$(LC_ALL=C find functions settings templates -name "*[!A-Za-z0-9._-]*" -print) &&
+				[ -z "$unsupported" ] && entries=$(find functions settings templates -print) || exit 1
+				while IFS= read -r path; do
+					[ ! -L "$path" ] || exit 1
+					[ -d "$path" ] && continue
+					[ -f "$path" ] || exit 1
+					case "$path" in *.sh) printf "%s\n" "$path" || exit 1 ;; esac
+				done <<M3_RUNTIME_ENTRIES
+$entries
+M3_RUNTIME_ENTRIES
+			) && paths=$(printf "%s\n" "$paths" | LC_ALL=C sort) &&
 			expected=$(awk "\$2 ~ /^(functions|settings|templates)\// && \$2 ~ /[.]sh\$/ { print \$2 }" "$MERV_M3_RT_DIR/code") &&
 			[ "$paths" = "$expected" ] || exit 1
 			while IFS=" " read -r digest path; do
@@ -5703,7 +5786,13 @@ update_m3_run_combined() {
 	nodes=$(merv_node_list "$SETTINGS_FILE") && [ "$nodes" = "$UPDATE_M3_NODES" ] ||
 		fail_update preflight "The configured Node set changed during admission"
 	update_m3_acquire_selected_source || fail_update acquiring "Could not acquire the selected archive"
-	update_m3_prepare_prepublication || fail_update preparing "Could not verify the source and prepare the original rollback"
+	if ! update_m3_prepare_prepublication; then
+		case "$UPDATE_M3_PREPARATION_STEP" in
+			"source verification"|"target-tree validation"|"private dependency preparation"|"original snapshot preparation")
+				UPDATE_M3_SOURCE_FAILURE=1 ;;
+		esac
+		fail_update "$UPDATE_M3_PREPARATION_STEP" "Could not prepare the combined Update."
+	fi
 	update_m3_repair_input_prepare || fail_update repair_input "Could not prepare the authenticated Repair input"
 	update_cleanup_tree "$TMP_BASE/m3-source-check" || :
 	update_cleanup_tree "$TMP_BASE/m3-live-original-check" || :

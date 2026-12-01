@@ -91,9 +91,14 @@ of the Repair input, records `prepared` and `publication-possible`, publishes
 and verifies Repair, then tears down the original, builds and activates the
 target, verifies target runtime, and commits and retires the transaction.
 
-A failure before preparation can clear this run's verified workspace
-records. Unresolved preparation or Repair publication preserves the journal,
-quiesce, and private evidence. After verified publication, a failure before
+A synchronous source or private snapshot preparation failure can retire this
+run's format-1 workspace records before durable backup and Recovery-cache
+preparation begins. The controller checks its live maintenance owner, the
+quiesced journal and matching workspace, and the admitted installed control
+files before cleanup. It confirms both records are absent and releases its
+maintenance ownership. The failed Update still returns nonzero. Interruptions,
+unconfirmed retirement, or possible persistent work retain Recovery protection.
+After verified publication, a failure before
 teardown admission or after the dispatched boot actions have completed can
 attempt qualified original Recovery once. Assembly and activation failures
 retain that same rollback path. A nonzero boot action result after teardown
@@ -195,11 +200,13 @@ preparation readiness. This state is evidence, not child authorization; it
 must be revalidated at the future publication boundary. The comparison retains
 private diagnostic trees and can refuse unsupported tree entries.
 
-Once the authenticated coordinator enters preparation, failure, interruption
-or unexpected exit retains the existing journal, quiesce marker, maintenance
-owner and private evidence. This does not assert that Repair published files.
-The retained state requires an explicit verified recovery before another
-operation. Final comparison reserves space for a filtered live copy and an
+The authenticated preparation marker still fences interruption, unexpected
+exit, and later failures. Only the coordinator's synchronous result from a
+scratch-only step can qualify for retirement. Target-tree and runtime-code
+checks use `find -name` and `-print` followed by shell file tests. The XT8
+BusyBox 1.25.1 build rejected grouped expressions and did not advertise
+`-type`. Both checks reject unsupported names before splitting paths.
+Final comparison reserves space for a filtered live copy and an
 extracted original, with the existing reserve covering measured backup-state
 overhead when that overhead fits within it.
 
