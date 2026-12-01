@@ -1,5 +1,24 @@
 # Deployment checklist
 
+## GitHub publication and archive permissions
+
+For Main, Dev, and custom release branches:
+
+1. Verify staged or committed Git modes against the Emergency Repair manifest
+   and runtime execution contracts. Required executables use Git mode
+   `100755`; source-only files use their intended non-executable mode.
+2. After pushing a release candidate or release, download its actual GitHub
+   codeload archive and verify its structure, expected contents, file
+   identities, and executable permissions.
+3. For Repair cohort files intended as `0644`, accept archive modes `0644` or
+   `0664`; for files intended as `0755`, accept `0755` or `0775`. GitHub archive
+   permissions may differ from final installed permissions.
+4. Treat missing required executable bits as a publication qualification
+   blocker. Confirm the installed permission-normalization mechanisms set the
+   exact intended runtime modes.
+5. Do not approve hardware deployment or release distribution until the
+   archive checks pass.
+
 ## Before deployment
 
 1. Inspect `git status` and `git diff`; preserve unrelated changes.

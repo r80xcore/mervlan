@@ -4,6 +4,26 @@ This folder is the developer reference for understanding, changing, testing,
 and deploying MerVLAN. It is intentionally split by topic so a developer can
 read only the material relevant to a change.
 
+## Mandatory repository file permissions
+
+All developers, contributors, and AI engineering agents must assign and verify
+appropriate file permissions when adding, replacing, or modifying repository
+files.
+
+- Executable runtime entry points and directly invoked scripts retain Git mode
+  `100755`; source-only shell libraries, static resources, and documentation
+  normally use `100644`.
+- Determine permissions from the file's execution contract, not its filename
+  extension.
+- The Emergency Repair manifest is authoritative for the intended installed
+  permissions of its managed files. Keep each managed file's manifest mode
+  consistent with its Git executable status.
+- Verify staged Git modes before committing or pushing new or replaced files.
+  Correct the index explicitly with `git update-index --chmod=+x` or
+  `--chmod=-x` when needed; correct local permissions as appropriate.
+- Correct local filesystem permissions do not guarantee correct committed Git
+  modes.
+
 ## Token-conservative reading order
 
 1. Read this file and follow the focused document route below.
