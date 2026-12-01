@@ -12,7 +12,7 @@ sed -n '/^# BEGIN M3 PREPUBLICATION COORDINATION$/,/^# END M3 PREPUBLICATION COO
 sed -n '/^# LOCAL ARCHIVE HELPERS BEGIN$/,/^# LOCAL ARCHIVE HELPERS END$/p' "$src" >>"$work/helpers"
 sed -n '/^# CORE STAGE VALIDATOR BEGIN$/,/^# CORE STAGE VALIDATOR END$/p' "$src" >>"$work/helpers"
 sed -n '/^update_m3_sha256_init() {/,/^}$/p' "$src" >>"$work/helpers"
-for fn in update_path_absent_authoritative update_m3_sha256 update_tree_valid update_m3_boot_private_dir update_path_size_kb update_require_space_kb; do sed -n "/^$fn() {/,/^}/p" "$src" >>"$work/helpers"; done
+for fn in update_path_absent_authoritative update_m3_sha256 update_tree_valid update_m3_boot_private_dir update_path_size_kb update_require_space_kb update_m3_publication_target_code_valid update_m3_target_state_valid update_m3_recovery_target_valid; do sed -n "/^$fn() {/,/^}/p" "$src" >>"$work/helpers"; done
 sed -n '/^update_m3_target_entries_valid() {/,/^}/p' "$src" >>"$work/helpers"
 sed -n '/^update_m3_trees_equal() (/,/^)/p' "$src" >>"$work/helpers"
 . "$work/helpers"
@@ -151,7 +151,10 @@ rmdir "$_update_private_dir/repair-input/source" "$_update_private_dir/repair-in
 (OWNER_OK=0; reject update_m3_repair_input_prepare)
 (UPDATE_M3_PREPUBLICATION_RUN=wrong; reject update_m3_repair_input_prepare)
 (UPDATE_M3_ARCHIVE_ROOT=package; reject update_m3_repair_input_prepare)
-(UPDATE_M3_MANIFEST_SHA256=wrong; reject update_m3_repair_input_prepare)
+cp -p "$STAGE_DIR/functions/update_mervlan_repair.manifest" "$work/stage-manifest"
+printf '# changed\n' >>"$STAGE_DIR/functions/update_mervlan_repair.manifest"
+(reject update_m3_repair_input_prepare)
+cp -p "$work/stage-manifest" "$STAGE_DIR/functions/update_mervlan_repair.manifest"
 (UPDATE_M3_REPAIR_INPUT_READY=1; reject update_m3_repair_input_valid; [ "$UPDATE_M3_REPAIR_INPUT_READY" = 0 ] || fail inherited-ready)
 cp "$work/journal" "$work/journal-save"
 sed 's/run_id=run1/run_id=wrong/' "$work/journal-save" >"$work/journal"

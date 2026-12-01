@@ -6,7 +6,8 @@ if [ "${1:-}" != child ]; then
   engine=${1:-all}
   case "$engine" in dash|busybox|all) ;; *) exit 2 ;; esac
   for scenario in fence-create fence-sync install-fail hardware-fail setupenable-fail boot-action-fail \
-      mac-active-fail mac-checkpoint-fail verify-fail child-launch child-exec child-grant-fail; do
+      mac-active-fail mac-checkpoint-fail verify-fail child-launch child-exec child-grant-fail \
+      child-install-settled child-install-unsettled; do
     case "$engine" in
       dash) dash "$0" child "$scenario" || exit $? ;;
       busybox) busybox ash "$0" child "$scenario" || exit $? ;;
@@ -67,15 +68,6 @@ mkdir -p "$base/functions" "$base/settings" "$base/templates" "$base/tmp" "$back
 mkdir -p "$TMP_BASE/m3-target-proof"
 chmod 700 "$root" "$state" "$private" "$TMP_BASE" "$TMP_BASE/m3-target-proof"
 printf '%s\n' 'fixture settings' >"$SETTINGS_FILE"
-# Production pins this boot-script identity before publishing the runtime
-# fence. Preserve that production check in the private fault fixture.
-printf '%s %s %s\n%s %s %s\n%s %s %s\n%s %s %s\n' \
-  ./uninstall.sh -rwxr-xr-x b73c9103c9cbb44f831476d94618cfba3b08d13dc5a443d69f9afc7f0236345e \
-  ./install.sh -rwxr-xr-x c85d69bfb60653302dd6d10a5e903041541a39a434dd1dcbabb4678b95a78103 \
-  ./functions/hw_probe.sh -rwxr-xr-x 0e40a6a8b504a640ae9cace1595b8418043470dce2bbde28ab9d8c426ab55351 \
-  ./functions/mervlan_boot.sh -rwxr-xr-x \
-  05942236773c0275f30f81c60d458c3defe7c6eb162912dc742974f9cbf2287d \
-  >"$TMP_BASE/m3-target-proof/inventory"
 printf '%s\n' 'fixture quiesce' >"$MERV_UPDATE_QUIESCE_FILE"
 cp "$SETTINGS_FILE" "$UPDATE_ORIGINAL_DIR/settings/settings.json"
 cp "$SETTINGS_FILE" "$TMP_BASE/m3-backup-original-check/original/settings/settings.json"
@@ -94,6 +86,28 @@ sleep 1
 exit 7
 BOOT
 chmod 755 "$base/functions/hw_probe.sh" "$base/functions/mervlan_boot.sh"
+
+# The sealed inventory carries the fixture's own bytes, as it does in Update.
+for path in uninstall.sh install.sh; do
+  printf '#!/bin/sh\nexit 0\n' >"$base/$path"
+  chmod 755 "$base/$path"
+done
+case "$scenario" in
+  child-install-*)
+    mutating=0
+    [ "$scenario" != child-install-unsettled ] || mutating=1
+    {
+      printf '#!/bin/sh\n'
+      sed -n '/^install_maintenance_exit_handler() {/,/^}/p' "$repo/install.sh"
+      printf 'INSTALL_M3_REINSTALL=1 INSTALL_M3_MUTATING=%s\n' "$mutating"
+      printf "trap 'install_maintenance_exit_handler' EXIT\nexit 1\n"
+    } >"$base/install.sh"
+    ;;
+esac
+for path in uninstall.sh install.sh functions/hw_probe.sh functions/mervlan_boot.sh; do
+  digest=$(sha256sum "$base/$path") || exit 1
+  printf './%s -rwxr-xr-x %s\n' "$path" "${digest%% *}"
+done >"$TMP_BASE/m3-target-proof/inventory"
 
 sed -n '/^update_m3_mac_identity() {/,/^}/p;
   /^update_m3_activation_inode() {/,/^}/p;
@@ -154,11 +168,9 @@ merv_owner_lock_release() { return 0; }
 update_mark_recovery_required() { printf '%s\n' mark-recovery >>"$root/events"; }
 update_m3_target_inventory() { cat "$TMP_BASE/m3-target-proof/inventory"; }
 
-if [ "$scenario" = child-launch ] || [ "$scenario" = child-exec ] || [ "$scenario" = child-grant-fail ]; then
+case "$scenario" in child-*)
   mkdir -p "$dir" "$base/settings" "$base/templates"
-  hw_hash=$(update_m3_sha256 "$base/functions/hw_probe.sh")
-  boot_hash=$(update_m3_sha256 "$base/functions/mervlan_boot.sh")
-  printf '%s %s\n%s %s\n' "$hw_hash" functions/hw_probe.sh "$boot_hash" functions/mervlan_boot.sh >"$dir/code"
+  awk '{print $3, substr($1,3)}' "$TMP_BASE/m3-target-proof/inventory" >"$dir/code"
   UPDATE_M3_RUNTIME_CODE=$(update_m3_sha256 "$dir/code")
   UPDATE_M3_RUNTIME_BOOT=0 UPDATE_M3_RUNTIME_QUIESCE=fault-quiesce
   UPDATE_M3_ACTIVATION_JOURNAL=fault-journal UPDATE_M3_ACTIVATION_BINDING=fault-binding
@@ -167,15 +179,17 @@ if [ "$scenario" = child-launch ] || [ "$scenario" = child-exec ] || [ "$scenari
   UPDATE_RC3_MANAGER_BARRIER_NONCE=fault-manager UPDATE_M3_BOOT_CONTROLLER_HASH=fault-controller
   MERV_UPDATE_OWNER_START=1 MERV_UPDATE_OWNER_NONCE=fault-owner
   MERV_M3_RT_DIR=$dir
+  entry=functions/mervlan_boot.sh action=setupenable
   case "$scenario" in
     child-launch)
       env() { printf '%s\n' env-shim-failed >>"$root/events"; return 127; }
       ;;
     child-grant-fail) : >"$dir/grant.new" ;;
+    child-install-*) entry=install.sh action=reinstall ;;
   esac
   rc=0
-  update_m3_runtime_child functions/mervlan_boot.sh setupenable || rc=$?
-  case "$scenario:$rc" in child-launch:0|child-exec:0|child-grant-fail:0) fail 'runtime child failure reported success' ;; esac
+  _m3_runtime_workers=none
+  update_m3_runtime_child "$entry" "$action" || rc=$?
   [ "$rc" -ne 0 ] || fail 'runtime child returned zero on failure'
   case "$scenario" in
     child-launch)
@@ -194,9 +208,18 @@ if [ "$scenario" = child-launch ] || [ "$scenario" = child-exec ] || [ "$scenari
       [ ! -e "$root/actual-child.argv" ] || fail 'child executed without published grant'
       printf '%s\n' 'PASS grant publication failure refused; child remained unadmitted'
       ;;
+    child-install-settled)
+      [ "$rc:$_m3_runtime_workers" = 76:settled ] || fail 'settled installer failure did not authorize Recovery'
+      printf '%s\n' 'PASS installer EXIT handler reports settled failure'
+      ;;
+    child-install-unsettled)
+      [ "$rc:$_m3_runtime_workers" = 2:uncertain ] || fail 'in-flight installer failure falsely authorized Recovery'
+      printf '%s\n' 'PASS installer mutation failure remains unconfirmed'
+      ;;
   esac
   exit 0
-fi
+  ;;
+esac
 
 # Orchestration child substitute records execution order and gives the actual
 # production coordinator explicit failing child results at each boundary.

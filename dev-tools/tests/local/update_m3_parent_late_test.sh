@@ -53,24 +53,23 @@ if type openssl >/dev/null 2>&1; then
 else
   printf '%s\n' 'SKIP: OpenSSL fallback unavailable on host'
 fi
-# Verify the exact approved current file before attempting negative cases.
-( update_m3_parent_initialize && [ "$UPDATE_M3_PARENT_INITIALIZED" = 1 ] ) || fail 'approved var settings refused'
-rm -rf "$_update_private_dir/parent"
-printf 'echo escaped > "%s/escaped-var"\n' "$root" > "$MERV_BASE/settings/unexpected-var.sh"
-printf '\n. "$MERV_BASE/settings/unexpected-var.sh"\n' >> "$MERV_BASE/settings/var_settings.sh"
-( expect_init_refusal ) || fail 'modified var settings accepted or readiness changed'
-[ ! -e "$root/escaped-var" ] || fail 'unapproved var settings executed import'
-cp "$repo/settings/var_settings.sh" "$MERV_BASE/settings/var_settings.sh"
-rm -rf "$_update_private_dir/parent"
-sed '1s/#/X/' "$repo/settings/var_settings.sh" > "$MERV_BASE/settings/var_settings.sh"
-[ "$(wc -c < "$repo/settings/var_settings.sh")" = "$(wc -c < "$MERV_BASE/settings/var_settings.sh")" ] || fail 'same-size test setup'
-( expect_init_refusal ) || fail 'same-size modified var settings accepted'
-cp "$repo/settings/var_settings.sh" "$MERV_BASE/settings/var_settings.sh"
-rm -rf "$_update_private_dir/parent"
-printf '\n# unknown original\n' >> "$MERV_BASE/settings/var_settings.sh"
-( expect_init_refusal ) || fail 'unknown var settings identity accepted'
-cp "$repo/settings/var_settings.sh" "$MERV_BASE/settings/var_settings.sh"
-rm -rf "$_update_private_dir/parent"
+# A compatible installed generation can be captured, including same-size
+# byte changes. The recorded identity and private copy must agree.
+for kind in same-size changed-size; do
+  case "$kind" in
+    same-size) sed '1s/=/x/' "$frozen/settings/var_settings.sh" >"$MERV_BASE/settings/var_settings.sh"
+      [ "$(wc -c <"$frozen/settings/var_settings.sh")" = "$(wc -c <"$MERV_BASE/settings/var_settings.sh")" ] || fail 'same-size test setup' ;;
+    changed-size) printf '\n# compatible original generation\n' >>"$MERV_BASE/settings/var_settings.sh" ;;
+  esac
+  ( update_m3_parent_initialize && [ "$UPDATE_M3_PARENT_INITIALIZED" = 1 ] &&
+    digest=$(update_m3_sha256 "$MERV_BASE/settings/var_settings.sh") &&
+    [ "$digest" != "$(update_m3_sha256 "$frozen/settings/var_settings.sh")" ] &&
+    update_m3_parent_profile | grep -Fxq "$digest parent settings/var_settings.sh" &&
+    cmp -s "$MERV_BASE/settings/var_settings.sh" "$_update_private_dir/parent/settings/var_settings.sh"
+  ) || fail "$kind original identity was not captured"
+  rm -rf "$_update_private_dir/parent"
+done
+cp "$frozen/settings/var_settings.sh" "$MERV_BASE/settings/var_settings.sh"
 ( sha256sum() { return 1; }; expect_init_refusal ) || fail 'failed hash provider accepted'
 rm -rf "$_update_private_dir/parent"
 ( type() { case "$1" in sha256sum|openssl) return 1 ;; *) command type "$@" ;; esac; }; expect_init_refusal ) || fail 'unavailable hash provider accepted'
@@ -109,12 +108,12 @@ rm -rf "$_update_private_dir/parent"
 ( cp() { /bin/cp "$@" || return 1; printf '\n# changed\n' >> "$1"; }; update_m3_parent_initialize ) && fail 'changed initial source accepted'
 cp "$repo/settings/var_settings.sh" "$MERV_BASE/settings/var_settings.sh"
 rm -rf "$_update_private_dir/parent"
-# An unlisted transitive import cannot fall back to the installed settings.
-printf '\n. "$MERV_BASE/settings/unexpected.sh"\n' >> "$MERV_BASE/settings/lib_identity.sh"
-printf 'echo escaped > "%s/escaped"\n' "$root" > "$MERV_BASE/settings/unexpected.sh"
+# Unlisted transitive imports from a private library cannot reach live data.
+printf '\n. "$MERV_BASE/settings/unexpected.sh"\n' >>"$MERV_BASE/settings/lib_identity.sh"
+printf 'echo escaped > "%s/escaped"\n' "$root" >"$MERV_BASE/settings/unexpected.sh"
 ( update_m3_parent_initialize ) 2>/dev/null && fail 'unexpected transitive import accepted'
 [ ! -e "$root/escaped" ] || fail 'transitive import escaped private closure'
-cp "$repo/settings/lib_identity.sh" "$MERV_BASE/settings/lib_identity.sh"
+cp "$frozen/settings/lib_identity.sh" "$MERV_BASE/settings/lib_identity.sh"
 rm -rf "$_update_private_dir/parent"
 VAR_SETTINGS_LOADED=1 LIB_JSON_LOADED=1 LIB_IDENTITY_LOADED=1
 update_m3_parent_initialize || fail 'controlled initialization failed'

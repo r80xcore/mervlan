@@ -1,4 +1,5 @@
 #!/bin/sh
+# MerVLAN combined Update contract: uninstall-reinstall-v1
 #
 # ============================================================================ #
 #                                                                              #

@@ -43,6 +43,8 @@ export MERV_BASE MERV_STATE_ROOT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 reject() { if "$@"; then fail "unexpected success: $*"; fi; }
 update_m3_parent_initialize || fail parent-initialization
+UPDATE_M3_ORIGINAL_PROBE_SHA256=$(update_m3_sha256 "$MERV_BASE/functions/ssh_hostkey_probe.sh")
+readonly UPDATE_M3_ORIGINAL_PROBE_SHA256
 update_m3_parent_late_prepare || fail parent-late
 env MERV_BASE="$MERV_BASE" LIB_SSH_TRUST_LOADED= MERV_SSH_HOSTKEY_PROBE_CMD= \
   dash -c '. "$MERV_BASE/settings/lib_ssh_trust.sh"; [ "$MERV_SSH_HOSTKEY_PROBE_CMD" = "$MERV_BASE/functions/ssh_hostkey_probe.sh" ]' || fail 'ordinary probe default'

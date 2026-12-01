@@ -1,4 +1,5 @@
 #!/bin/sh
+# MerVLAN combined Update contract: hardware-readback-v1
 #
 # ============================================================================ #
 #                                                                              #

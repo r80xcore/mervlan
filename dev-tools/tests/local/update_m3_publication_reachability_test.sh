@@ -46,12 +46,6 @@ target=$root/target/mervlan-fixture
 original=$root/original
 mkdir "$original"
 [ "$(sha256sum "$repo/functions/update_mervlan_repair.manifest" | cut -d ' ' -f1)" = 3475336656abe00c73d86526f7a385ff7b7328abd9c2a4d3b58f008e40d30c15 ]
-( CDPATH= cd "$repo" && sha256sum -c <<'HASHES'
-eaa9504849390f5caf56edc172210ed59169cfc78919934dc0b2bd47e48ecb5c  functions/mervlan_boot_wrap.sh
-d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16  settings/lib_update_state.sh
-afcb92d9d94b490a2a6a4b1d510d67eaecb1efbe392e9514b6a11076e6751a09  functions/mervlan_recover.sh
-HASHES
-)
 sed '1,2d' "$repo/functions/update_mervlan_repair.manifest" >"$root/cohort"
 while IFS=' ' read -r mode rel; do
   case "$rel" in */*) mkdir -p "$target/${rel%/*}" "$original/${rel%/*}" ;; esac
@@ -69,6 +63,10 @@ done <"$root/cohort"
 tar -czf "$root/target.tar.gz" -C "$root/target" mervlan-fixture
 mkdir "$root/frozen"
 tar -xzf "$root/target.tar.gz" -C "$root/frozen"
+(cd "$root/frozen/mervlan-fixture" && sha256sum functions/mervlan_boot_wrap.sh \
+  settings/lib_update_state.sh functions/mervlan_recover.sh) >"$root/target-identities"
+(cd "$target" && sha256sum -c "$root/target-identities")
+[ "$(sh "$root/frozen/mervlan-fixture/functions/mervlan_recover.sh" --mervlan-update-contract)" = mervlan-update-recovery-v2 ]
 cat >"$root/critical" <<'PATHS'
 functions/mervlan_boot_wrap.sh
 settings/lib_update_state.sh
@@ -88,6 +86,7 @@ done >"$root/plan-functions"
   . "$1/plan-functions"
   STAGE_DIR=$2
   UPDATE_M3_SHA256_PROVIDER=sum
+  UPDATE_M3_MANIFEST_SHA256=$(update_m3_sha256 "$1/frozen/mervlan-fixture/functions/update_mervlan_repair.manifest")
   update_m3_publication_plan
 ' plan "$root" "$target" >"$root/ordered"
 cmp -s "$root/expected-order" "$root/ordered" || fail 'controller replacement order'
@@ -101,11 +100,17 @@ backup_id=mervlan.backup.fixture.tar.gz
 archive=$root/backups/$backup_id
 tar -czf "$archive" -C "$root" original
 printf 'format=1\narchive=%s\nalgorithm=md5\nchecksum=%s\n' "$backup_id" "$(md5sum "$archive" | cut -d ' ' -f1)" >"$archive.meta"
-cp "$repo/functions/mervlan_recover.sh" "$root/backups/recover.sh"
+cp "$root/frozen/mervlan-fixture/functions/mervlan_recover.sh" "$root/backups/recover.sh"
 cp "$root/frozen-b0/settings/lib_update_state.sh" "$root/backups/update_state.sh"
 cp "$repo/settings/lib_maintenance_recovery.sh" "$root/backups/recovery_state.sh"
 chmod 700 "$root/backups/recover.sh"
 chmod 600 "$root/backups/update_state.sh" "$root/backups/recovery_state.sh"
+combined_recovery=$(
+  sha256sum "$root/backups/recover.sh" "$root/backups/update_state.sh" "$target/settings/lib_update_state.sh" \
+    "$root/backups/recovery_state.sh" "$repo/settings/lib_maintenance_recovery.sh" \
+    "$target/settings/lib_identity.sh" "$target/settings/lib_owner_lock.sh" | cut -d ' ' -f1 | paste -sd :
+)
+printf 'combined_recovery=%s\n' "$combined_recovery" >>"$archive.meta"
 sha256sum "$archive" "$archive.meta" >"$root/backup.sha256"
 cached() {
   MERVLAN_RECOVERY_ACTIVE_ROOT="${4:-$root/original}" MERVLAN_RECOVERY_BACKUP_ROOT="$root/backups" \

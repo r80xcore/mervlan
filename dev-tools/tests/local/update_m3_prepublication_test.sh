@@ -22,7 +22,7 @@ if [ "$case_only" = 0 ]; then
   sed -n '/^update_m3_sha256_init() {/,/^}$/p' "$src" >>"$work/helpers"
   sed -n '/^# LOCAL ARCHIVE HELPERS BEGIN$/,/^# LOCAL ARCHIVE HELPERS END$/p' "$src" >>"$work/helpers"
   sed -n '/^# CORE STAGE VALIDATOR BEGIN$/,/^# CORE STAGE VALIDATOR END$/p' "$src" >>"$work/helpers"
-  for fn in update_m3_sha256 update_m3_target_entries_valid update_tree_valid update_path_size_kb update_fs_stats_kb update_filter_source_tree update_rc3_recovery_helpers_ready update_path_absent_authoritative update_m3_hold_clear update_m3_private_candidate update_m3_prepared_legacy_valid update_m3_prepared_candidate_valid update_m3_persist_prepared_candidate; do
+  for fn in update_m3_sha256 update_m3_target_entries_valid update_tree_valid update_path_size_kb update_fs_stats_kb update_filter_source_tree update_rc3_recovery_helpers_ready update_path_absent_authoritative update_m3_hold_clear update_m3_private_candidate update_m3_prepared_legacy_valid update_m3_prepared_candidate_valid update_m3_persist_prepared_candidate update_m3_parent_profile update_m3_publication_parent_valid update_m3_publication_target_code_valid update_m3_target_state_valid; do
     sed -n "/^$fn() {/,/^}/p" "$src" >>"$work/helpers"
   done
   sed -n '/^update_m3_trees_equal() (/,/^)/p' "$src" >>"$work/helpers"
@@ -104,8 +104,20 @@ EBTABLES
   for f in var_settings.sh lib_json.sh lib_ssh.sh lib_ssh_trust.sh lib_identity.sh lib_owner_lock.sh lib_backup_state.sh settings.json; do
     cp "$repo/settings/$f" "$MERV_BASE/settings/$f"
   done
-  printf 'original probe\n' >"$MERV_BASE/functions/ssh_hostkey_probe.sh"
+  for f in settings/lib_action_ack.sh settings/lib_node_reconcile.sh settings/lib_ssid_filter.sh settings/lib_br0_guard.sh \
+    templates/mervlan_templates.sh functions/hw_probe.sh functions/mervlan_boot.sh; do
+    mkdir -p "$MERV_BASE/${f%/*}"
+    cp -p "$repo/$f" "$MERV_BASE/$f"
+  done
   cp "$work/b0-state.sh" "$MERV_BASE/settings/lib_update_state.sh"
+  UPDATE_M3_PARENT_PROFILE=$(
+    for f in var_settings.sh lib_identity.sh lib_owner_lock.sh lib_action_lock.sh log_settings.sh lib_json.sh lib_ssh_trust.sh lib_ssh.sh lib_backup_state.sh lib_radio.sh lib_mervqt.sh lib_update_state.sh lib_maintenance_recovery.sh; do
+      digest=$(update_m3_sha256 "$MERV_BASE/settings/$f") || exit 1
+      printf '%s parent settings/%s\n' "$digest" "$f"
+    done
+  )
+  readonly UPDATE_M3_PARENT_PROFILE
+  printf 'original probe\n' >"$MERV_BASE/functions/ssh_hostkey_probe.sh"
   mkdir -p "$_update_private_dir/parent/settings"
   chmod 700 "$_update_private_dir/parent" "$_update_private_dir/parent/settings"
   cp "$MERV_BASE"/settings/*.sh "$_update_private_dir/parent/settings/"
@@ -122,7 +134,13 @@ archive=$MERVLAN_RECOVERY_BACKUP_ROOT/$2
 RECOVER
   chmod 700 "$MERV_BASE/functions/mervlan_recover.sh"
   cp -pR "$MERV_BASE" "$case_root/build/package"
-  cp "$repo/functions/mervlan_recover.sh" "$case_root/build/package/functions/"
+  while IFS=' ' read -r mode rel; do
+    case "$mode" in 0644|0755)
+      mkdir -p "$case_root/build/package/$(dirname "$rel")"
+      cp "$repo/$rel" "$case_root/build/package/$rel"
+      chmod "$mode" "$case_root/build/package/$rel" ;;
+    esac
+  done <"$repo/functions/update_mervlan_repair.manifest"
   printf target >"$case_root/build/package/functions/target"
   tar -czf "$UPDATE_LOCAL_ARCHIVE" -C "$case_root/build" package
   cp -pR "$case_root/build/package" "$STAGE_DIR"
@@ -130,6 +148,7 @@ RECOVER
   update_m3_boot_controller_valid() { [ "${CONTROLLER_OK:-1}" = 1 ]; }
   update_m3_boot_private_dir() { [ ! -L "$1" ] && [ -d "$1" ] && [ "$(LC_ALL=C ls -ld "$1" | cut -c1-10)" = drwx------ ]; }
   update_m3_parent_late_valid() { :; }
+  error() { printf '%s\n' "$*" >&2; }
   update_require_space_kb() { :; }
   update_fs_stats_kb() { case "$scenario" in low-space) printf '10000|1\n' ;; space-fits) printf '100000|12600\n' ;; space-insufficient) printf '100000|12599\n' ;; space-large-state|listing-*) printf '100000|18000\n' ;; space-large-fits) printf '100000|20000\n' ;; *) printf '10000000|9000000\n' ;; esac; }
   update_path_size_kb() { case "$scenario:$1" in space-fits:"$MERV_BASE"|space-fits:"$UPDATE_ORIGINAL_DIR"|space-insufficient:"$MERV_BASE"|space-insufficient:"$UPDATE_ORIGINAL_DIR"|space-large*:"$MERV_BASE"|space-large*:"$UPDATE_ORIGINAL_DIR"|listing-*:"$MERV_BASE"|listing-*:"$UPDATE_ORIGINAL_DIR") printf '3800\n' ;; *) update_path_size_kb_real "$@" ;; esac; }
@@ -157,6 +176,8 @@ RECOVER
     mkdir "$TMP_BASE/m3-parent-libs"
     chmod 700 "$TMP_BASE/m3-parent-libs"
     cp "$MERV_BASE/settings/lib_node_jobs.sh" "$MERV_BASE/settings/mac_shield_snapshot.sh" "$TMP_BASE/m3-parent-libs/"
+    UPDATE_M3_NODE_JOBS_SHA256=$(update_m3_sha256 "$MERV_BASE/settings/lib_node_jobs.sh")
+    UPDATE_M3_MAC_SNAPSHOT_SHA256=$(update_m3_sha256 "$MERV_BASE/settings/mac_shield_snapshot.sh")
     UPDATE_M3_PARENT_LATE_READY=1
   }
   update_m3_probe_prepare() {
@@ -193,6 +214,7 @@ RECOVER
     update_m3_original_mac_capture "$case_root/backup-build/original" "$3" || return 1
     tar -czf "$UPDATE_BACKUP_FINAL" -C "$case_root/backup-build" original
     printf 'format=1\narchive=%s\nalgorithm=md5\nchecksum=%s\n' "$UPDATE_BACKUP_ID"       "$(md5sum "$UPDATE_BACKUP_FINAL" | cut -d ' ' -f1)" >"$UPDATE_BACKUP_FINAL.meta"
+    printf 'combined_recovery=%s\n' "$UPDATE_M3_RECOVERY_IDENTITIES" >>"$UPDATE_BACKUP_FINAL.meta"
     cp "$UPDATE_BACKUP_FINAL" "$case_root/backup-before"
     cp "$UPDATE_BACKUP_FINAL.meta" "$case_root/meta-before"
     UPDATE_BACKUP_ARCHIVE_OK=1

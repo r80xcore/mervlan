@@ -14,9 +14,6 @@ esac
 update=$repo/functions/update_mervlan.sh
 repair=$repo/functions/update_mervlan_repair.sh
 manifest=$repo/functions/update_mervlan_repair.manifest
-realdigest=$(sha256sum "$repair" | cut -d' ' -f1)
-[ "$(sed -n '/^# BEGIN M3 PREPUBLICATION COORDINATION$/,/^# END M3 PREPUBLICATION COORDINATION$/p' "$update" |
-  grep -c "$realdigest")" = 2 ]
 mkdir -p "$work/target/mervlan-fixture/functions"
 target=$work/target/mervlan-fixture/functions
 sed "s|/tmp/mervlan_tmp/locks|$work/current/locks|g; s|/jffs/addons/mervlan_state|$work/current/state|g" "$repair" |
@@ -24,19 +21,18 @@ sed "s|/tmp/mervlan_tmp/locks|$work/current/locks|g; s|/jffs/addons/mervlan_stat
     print "  echo unexpected-standalone-mutation >&2; exit 90"
   }' >"$target/update_mervlan_repair.sh"
 cp "$manifest" "$target/update_mervlan_repair.manifest"
-digest=$(sha256sum "$target/update_mervlan_repair.sh" | cut -d' ' -f1)
 tar -czf "$work/target.tar.gz" -C "$work/target" mervlan-fixture
 {
   printf '%s\n' '#!/bin/sh'
   sed -n '/^# BEGIN MERVLAN_UPDATE_RC3_MANAGER_PUBLICATION_BARRIER$/,/^# END MERVLAN_UPDATE_RC3_MANAGER_PUBLICATION_BARRIER$/p' "$update"
   for f in update_m3_sha256 update_m3_sha256_init update_m3_boot_private_dir update_m3_boot_controller_valid update_m3_context_valid \
     update_m3_archive_unchanged update_m3_target_entries_valid update_tree_valid update_m3_repair_input_context \
-    update_m3_repair_input_check update_m3_repair_input_valid; do
+    update_m3_repair_input_check update_m3_repair_input_valid update_m3_repair_reader_hashes; do
     sed -n "/^$f() {/,/^}/p" "$update"
   done
   sed -n '/^update_m3_trees_equal() (/,/^)/p' "$update"
   sed -n '/^# BEGIN M3 REPAIR CHILD DELEGATION$/,/^# END M3 REPAIR CHILD DELEGATION$/p' "$update"
-} | sed "s|/tmp/mervlan_tmp/locks|$work/current/locks|g; s|/jffs/addons/mervlan_state|$work/current/state|g; s/$realdigest/$digest/g" >"$work/controller"
+} | sed "s|/tmp/mervlan_tmp/locks|$work/current/locks|g; s|/jffs/addons/mervlan_state|$work/current/state|g" >"$work/controller"
 
 cat >"$work/driver" <<'DRIVER'
 set -eu
@@ -74,9 +70,20 @@ if [ -s "$root/b0-state.patch" ]; then
   /usr/bin/patch -s "$_update_private_dir/parent/settings/lib_update_state.sh" <"$root/b0-state.patch"
 fi
 [ "$(sha256sum "$_update_private_dir/parent/settings/lib_update_state.sh" | cut -d ' ' -f1)" = 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 ]
+# Bind deliberately different but compatible original readers.
+for f in lib_identity lib_owner_lock lib_update_state; do
+  printf '\n# synthetic compatible original generation\n' >>"$_update_private_dir/parent/settings/$f.sh"
+done
 for f in lib_identity lib_owner_lock lib_update_state; do . "$_update_private_dir/parent/settings/$f.sh"; done
 . "$repo/settings/lib_action_lock.sh"
 update_m3_sha256_init || fail 'SHA-256 provider initialization'
+UPDATE_M3_PARENT_PROFILE=$(
+  for f in lib_identity lib_owner_lock lib_update_state; do
+    digest=$(update_m3_sha256 "$_update_private_dir/parent/settings/$f.sh") || exit 1
+    printf '%s parent settings/%s.sh\n' "$digest" "$f"
+  done
+)
+readonly UPDATE_M3_PARENT_PROFILE
 MERV_UPDATE_OWNER=1 MERV_UPDATE_OWNER_PID=$$ UPDATE_MAINTENANCE_LOCK_OWNED=1
 merv_owner_lock_acquire "$UPDATE_MAINTENANCE_LOCK" 1800 0 fixture || fail 'maintenance acquisition'
 MERV_UPDATE_OWNER_START=$MERV_LOCK_START MERV_UPDATE_OWNER_NONCE=$MERV_LOCK_NONCE
@@ -120,7 +127,9 @@ cp "$STAGE_DIR/functions/update_mervlan_repair.manifest" "$input/repair.manifest
 chmod 700 "$input/repair.sh"; chmod 600 "$input/repair.manifest"
 UPDATE_M3_ARCHIVE_SHA256=$(update_m3_sha256 "$ARCHIVE")
 UPDATE_M3_ARCHIVE_BYTES=$(wc -c <"$ARCHIVE" | tr -d '[:space:]')
-UPDATE_M3_ENGINE_SHA256=$(update_m3_sha256 "$input/repair.sh")
+UPDATE_M3_ENGINE_SHA256=$(update_m3_sha256 "$TMP_BASE/m3-source-check/$UPDATE_M3_ARCHIVE_ROOT/functions/update_mervlan_repair.sh")
+UPDATE_M3_MANIFEST_SHA256=$(update_m3_sha256 "$TMP_BASE/m3-source-check/$UPDATE_M3_ARCHIVE_ROOT/functions/update_mervlan_repair.manifest")
+readonly UPDATE_M3_ENGINE_SHA256 UPDATE_M3_MANIFEST_SHA256
 UPDATE_M3_REPAIR_INPUT_ARCHIVE_SHA256=$UPDATE_M3_ARCHIVE_SHA256
 UPDATE_M3_REPAIR_INPUT_RUN=$UPDATE_RUN_ID UPDATE_M3_REPAIR_INPUT_READY=1
 UPDATE_M3_ACQUIRE_SHA256=$UPDATE_M3_ARCHIVE_SHA256 UPDATE_M3_ACQUIRE_ARCHIVE=$ARCHIVE
@@ -172,6 +181,13 @@ env() {
       /usr/bin/env -i PATH="$PATH" "$shell" "$@" 8<&-
       return $? ;;
     manager-lost|action-lost) kind=${scenario%-lost}; mv "$LOCKDIR/mervlan_$kind.lock/owner" "$root/hold" ;;
+    identity-late|owner-reader-late|state-reader-late)
+      case "$scenario" in
+        identity-late) reader=lib_identity ;;
+        owner-reader-late) reader=lib_owner_lock ;;
+        state-reader-late) reader=lib_update_state ;;
+      esac
+      printf 'printf imported > "%s"\n' "$root/unbound-reader-imported" >>"$_update_private_dir/parent/settings/$reader.sh" ;;
     manifest-late) printf x >>"$input/repair.manifest" ;;
     archive-late) printf x >>"$ARCHIVE" ;;
     signal)
@@ -244,6 +260,7 @@ case "$scenario" in
   wrong-journal) cp "$root/journal-before" "$MERV_UPDATE_JOURNAL" ;;
   wrong-quiesce) cp "$root/quiesce-before" "$MERV_UPDATE_QUIESCE_FILE" ;;
 esac
+[ ! -e "$root/unbound-reader-imported" ] || fail 'altered private reader was imported'
 if [ -f "$root/launched" ]; then
   for name in action manager; do cmp -s "$root/$name-before" "$LOCKDIR/mervlan_$name.lock/owner" || fail "$name lock changed"; done
 fi
@@ -256,7 +273,7 @@ cmp -s "$root/journal-before" "$MERV_UPDATE_JOURNAL" && cmp -s "$root/quiesce-be
 DRIVER
 
 for scenario in adaptive full pid generation nonce forged stale mode maintenance-missing maintenance-changed owner-symlink \
-  wrong-journal wrong-quiesce detached marker no-fd manager-lost action-lost manifest-late archive-late \
+  wrong-journal wrong-quiesce detached marker no-fd manager-lost action-lost identity-late owner-reader-late state-reader-late manifest-late archive-late \
   signal zero-without-claim engine manifest archive action-busy manager-busy controller inherited-ready teardown recovery orphan; do
   mkdir "$work/current"
   rc=0

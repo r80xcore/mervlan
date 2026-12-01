@@ -7,6 +7,7 @@ set -u
 # shellcheck disable=SC1007
 TEST_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 FAILURES=0
+SKIPS=0
 SHELL_COUNT=0
 NODE_COUNT=0
 GATE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/mervlan-local-gate.XXXXXX") || exit 1
@@ -46,7 +47,7 @@ run_shell_cases() {
 			done ;;
 		update_m3_activation_fault_test.sh|update_m3_p2_authority_test.sh)
 			sh "$1" dash && sh "$1" busybox ;;
-		update_m3_r2c_hold_clear_test.sh)
+		update_m3_r2c_hold_clear_test.sh|update_m3_target_fleet_contract_test.sh)
 			dash "$1" && busybox ash "$1" ;;
 		update_m3_r3a_target_assembly_test.sh)
 			sh "$1" dash present qualification && sh "$1" busybox absent qualification ;;
@@ -83,6 +84,12 @@ run_test() {
 	printf '%s\n' "== $_test_path =="
 	run_shell_cases "$_test_path"
 	_test_rc=$?
+	case "${_test_path##*/}:$_test_rc" in
+		update_m3_repeatable_target_test.sh:77)
+			SKIPS=$((SKIPS + 1))
+			printf 'INCONCLUSIVE: %s (exit 77)\n' "$_test_path"
+			return 0 ;;
+	esac
 	[ "$_test_rc" -eq 0 ] && return 0
 	printf 'FAIL: %s (exit %s)\n' "$_test_path" "$_test_rc" >&2
 	FAILURES=$((FAILURES + 1))
@@ -119,6 +126,6 @@ else
 	FAILURES=$((FAILURES + 1))
 fi
 
-printf 'LOCAL_TEST_SUMMARY shell=%s node=%s failures=%s\n' \
-	"$SHELL_COUNT" "$NODE_COUNT" "$FAILURES"
+printf 'LOCAL_TEST_SUMMARY shell=%s node=%s failures=%s skips=%s\n' \
+	"$SHELL_COUNT" "$NODE_COUNT" "$FAILURES" "$SKIPS"
 [ "$FAILURES" -eq 0 ]

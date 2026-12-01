@@ -2,17 +2,48 @@
 
 ## Status
 
-The completed RC3 M3 backend passed Luna's independent final host
-qualification. The maintained gate finished with 140 shell scripts,
-5 Node scripts, zero failures, exit status 0, and a runtime of 6,439 seconds.
-The outstanding boundary and cold Recovery checks also passed. The
-architecture lead independently reviewed the full regression log, resource
-measurements, and reconstructed production candidate.
+The combined CLI now binds executable identities to each transaction. It
+captures the installed dependency closure before use and takes the target
+identities from the selected frozen archive. These checks establish byte
+identity for the transaction. The original operating environment, GitHub
+HTTPS source, or operator-supplied archive supplies the corresponding trust.
 
-Controlled XT8 hardware qualification is pending. The first assignment will
-cover standalone Emergency Repair exclusively. Combined CLI Update testing
-requires a separate assignment and the original B0 installation described
-below. The GUI and standalone Repair retain their existing entry points.
+Combined backup metadata carries one bounded `combined_recovery` field
+under the existing journal's metadata digest. It binds the cached Recovery
+executable, the original and target Update and maintenance readers, and the
+two target ownership libraries used during independent retirement. Recovery
+checks the field before importing a cached reader. It verifies original
+runtime inputs from the transaction-bound backup. Ordinary backup metadata
+and the Update journal format are unchanged.
+
+Combined targets declare the existing runtime and fleet contracts in the
+corresponding scripts. The controller checks those declarations and required
+executable modes before publication. The sealed target inventory supplies the
+expected bytes at runtime and fleet dispatch. Compatible edits to the
+installer, uninstaller, boot script, hardware probe, Sync Nodes, or MAC Shield
+library can keep their contract declaration. The installer reserves exit 76
+for a settled combined reinstall failure. Other nonzero exits from that
+child leave completion unconfirmed and retain the Recovery fence.
+
+Combined targets still need the current delegated Repair and Recovery
+contracts, the exact publisher cohort, and the reviewed early boot wrapper.
+A change to the cohort needs coordinated publisher and Repair-engine support.
+A change to the boot wrapper needs renewed approval of its early format-2
+fence, which must hold even during mixed-generation publication and boot.
+
+The B0 qualification below is historical. Luna's maintained gate of 140
+shell and 5 Node scripts, including the additional cold-Recovery evidence,
+applied to the earlier pinned controller. B0 remains a test fixture.
+The current CLI has focused host coverage under Dash and BusyBox ash for
+consecutive combined Updates, changed compatible runtime code, and
+configured-node stage and fleet admission with simulated child outcomes.
+The maintained [repeatability test](../tests/local/update_m3_repeatable_target_test.sh)
+uses private Linux namespaces and the actual CLI. It exits 77 when namespace
+creation is unavailable. The local gate reports that result as inconclusive
+and includes it in the skip count. The [fleet contract test](../tests/local/update_m3_target_fleet_contract_test.sh)
+exercises stage binding and dispatch admission without contacting a node.
+Independent host qualification of this revision is complete; combined XT8
+qualification remains pending. Combined Update is currently a CLI workflow.
 
 ## M3-R4B fleet handoff
 

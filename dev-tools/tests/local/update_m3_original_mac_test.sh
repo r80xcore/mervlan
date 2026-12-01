@@ -55,6 +55,14 @@ fail() { printf 'FAIL %s: %s\n' "$scenario" "$*" >&2; exit 1; }
 info() { :; }
 warn() { :; }
 update_m3_sha256_init || fail "digest provider"
+UPDATE_M3_TARGET_RECOVERY_SHA256=$(update_m3_sha256 "$STAGE_DIR/functions/mervlan_recover.sh")
+UPDATE_M3_RECOVERY_IDENTITIES=$(
+  for file in "$STAGE_DIR/functions/mervlan_recover.sh" "$MERV_BASE/settings/lib_update_state.sh" \
+    "$repo/settings/lib_update_state.sh" "$MERV_BASE/settings/lib_maintenance_recovery.sh" \
+    "$repo/settings/lib_maintenance_recovery.sh" "$repo/settings/lib_identity.sh" "$repo/settings/lib_owner_lock.sh"; do
+    update_m3_sha256 "$file" || exit 1
+  done | paste -sd :
+)
 mkdir "$MERV_BASE/tmp"
 case "$scenario" in
   active-only|structural|identical|checkpoint-empty|copy-fail|payload-*) printf '1 02:00:00:00:00:01 wl0.1 10\n' >"$MERV_MAC_DB_ACTIVE" ;;
@@ -94,7 +102,7 @@ if [ "$scenario" = payload-missing ] || [ "$scenario" = payload-corrupt ]; then
     printf x >>"$root/damaged/original/.backup_state/mac/active.db"
   fi
   tar -czf "$UPDATE_BACKUP_FINAL" -C "$root/damaged" original
-  update_prepare_archive_metadata "$UPDATE_BACKUP_FINAL" "$UPDATE_BACKUP_ID" "$UPDATE_BACKUP_FINAL.meta"
+  update_prepare_archive_metadata "$UPDATE_BACKUP_FINAL" "$UPDATE_BACKUP_ID" "$UPDATE_BACKUP_FINAL.meta" mac
 fi
 merv_update_journal_write "$UPDATE_RUN_ID" backup ref 0 1 1 0 0 \
   "$UPDATE_BACKUP_FINAL" "$TMP_BASE" "$ARCHIVE" "$STAGE_DIR" "$UPDATE_ORIGINAL_DIR"

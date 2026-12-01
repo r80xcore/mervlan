@@ -1,7 +1,7 @@
 #!/bin/sh
 # Standalone MerVLAN Emergency Repair.
 # Standalone Repair never sources files from the installed addon. The
-# Update child entries can load only audited private state readers.
+# Update child entries verify the private readers bound by their controller.
 set -u
 LC_ALL=C; export LC_ALL
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -684,6 +684,16 @@ $argv
 ARGS
     fi
     if [ "$matched" -eq 1 ]; then
+      # Installed CLI launches leave the original script path in the private
+      # controller's argv. Exclude only that authenticated direct parent.
+      if [ -n "${UPDATE_CHILD_OPERATION:-}" ] && [ "$pid" = "${du_pid:-}" ] &&
+         [ "$noncanonical:$matched_count:$matched_arg" = "0:1:$MERV_BASE/functions/update_mervlan.sh" ] &&
+         [ "$(printf '%s\n' "$argv" | sed -n '2,5p')" = "$controller/controller.sh
+--mervlan-private-controller
+$controller
+$matched_arg" ] && update_child_authority_valid; then
+        continue
+      fi
       # A WebUI transport may own the global action lock. Admit only that
       # authenticated dispatcher process; every other recognized mutator blocks.
       if [ "$noncanonical" -eq 0 ] && [ "$ACTION_PARENT" -eq 1 ] && [ "$pid" = "$ACTION_PARENT_PID" ] &&
@@ -1833,7 +1843,7 @@ update_child_authority_valid() {
 update_child_verify() {
   [ "$#" -eq 1 ] || return 1
   case "$1" in adaptive|full) ;; *) return 1 ;; esac
-  local dir controller request input protocol mode extra pair file size
+  local dir controller request input protocol mode extra file size identity owner reader
   local du_run du_pid du_start du_nonce du_action_pid du_action_start du_action_nonce du_manager_nonce
   local du_archive du_archive_hash du_engine du_root du_journal du_quiesce du_locks
   local cohort_hash plan_hash protected_hash
@@ -1859,8 +1869,8 @@ update_child_verify() {
     [ "$(mode_value "$input")" = drwx------ ] || return 1
   done
   IFS=' ' read -r protocol mode du_run du_pid du_start du_nonce du_action_pid du_action_start \
-    du_action_nonce du_manager_nonce du_archive du_archive_hash du_engine du_root du_journal du_quiesce extra <&8 || return 1
-  [ "$protocol" = "mervlan-update-repair-$UPDATE_CHILD_OPERATION-v1" ] && [ "$mode" = "$1" ] && [ -z "$extra" ] &&
+    du_action_nonce du_manager_nonce du_archive du_archive_hash du_engine du_root du_journal du_quiesce identity owner reader extra <&8 || return 1
+  [ "$protocol" = "mervlan-update-repair-$UPDATE_CHILD_OPERATION-v2" ] && [ "$mode" = "$1" ] && [ -z "$extra" ] &&
   update_child_direct_parent "$du_pid" || return 1
   if [ "$UPDATE_CHILD_OPERATION" != verify ]; then
     IFS=' ' read -r cohort_hash plan_hash protected_hash extra <&8 || return 1
@@ -1881,7 +1891,7 @@ update_child_verify() {
   case "$du_root" in mervlan-[A-Za-z0-9._-]*) ;; *) return 1 ;; esac
   case "$du_root" in *..*|*[!A-Za-z0-9._-]*) return 1 ;; esac
   case "$du_archive" in /*/updates."$du_pid"/mervlan.tar.gz) ;; *) return 1 ;; esac
-  for input in "$du_archive_hash" "$du_engine" "$du_journal" "$du_quiesce"; do sha_valid "$input" || return 1; done
+  for input in "$du_archive_hash" "$du_engine" "$du_journal" "$du_quiesce" "$identity" "$owner" "$reader"; do sha_valid "$input" || return 1; done
   input=$dir/source/$du_root/functions
   safe_chain "$input" && safe_chain "$du_locks" && parse_source local "$du_archive" &&
   [ "$(sha256_file "$0")" = "$du_engine" ] &&
@@ -1893,14 +1903,11 @@ update_child_verify() {
 
   # Verify all three original readers before importing any of them. The
   # ordered loads satisfy each source guard without opening installed code.
+  update_child_authority_valid &&
   [ -z "${LIB_IDENTITY_LOADED+x}${LIB_OWNER_LOCK_LOADED+x}${LIB_UPDATE_STATE_LOADED+x}" ] || return 1
-  for pair in \
-    lib_identity.sh:2d479150be7156e88e6d314fe3cd536c6181a46008a36ae1eee0427557baadc0 \
-    lib_owner_lock.sh:255c1d16a1b2e61e403d4dd31cbeda6e18681e3a9819506e9b6b40b59e59721e \
-    lib_update_state.sh:6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284; do
-    file=$controller/parent/settings/${pair%%:*}
-    [ "$(sha256_file "$file")" = "${pair#*:}" ] || return 1
-  done
+  [ "$(sha256_file "$controller/parent/settings/lib_identity.sh")" = "$identity" ] &&
+  [ "$(sha256_file "$controller/parent/settings/lib_owner_lock.sh")" = "$owner" ] &&
+  [ "$(sha256_file "$controller/parent/settings/lib_update_state.sh")" = "$reader" ] || return 1
   for file in lib_identity.sh lib_owner_lock.sh lib_update_state.sh; do
     . "$controller/parent/settings/$file" || return 1
   done
@@ -2019,6 +2026,7 @@ main() {
   esac
 }
 case "${1:-}" in
+--mervlan-update-contract) printf '%s\n' mervlan-update-repair-v2; exit 0 ;;
 --mervlan-update-verify|--mervlan-update-plan|--mervlan-update-publish)
   UPDATE_CHILD_OPERATION=${1#--mervlan-update-}
   shift

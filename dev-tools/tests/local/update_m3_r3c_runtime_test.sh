@@ -491,12 +491,13 @@ R3A_HELPERS
 
 cat >>"$tmp/assertions.sh" <<'R3C_FIXTURE_HELPERS'
 r3c_relocate_target() {
-  local state_identity recovery_file recovery_reader_body
   target=$1
   fixture_root=$(printf '%s\n' "$target" | sed 's|/build/mervlan-b0-target$||')
   [ -n "$fixture_root" ] && [ "$target" = "$fixture_root/build/mervlan-b0-target" ] || return 1
   for file in "$target/install.sh" "$target/uninstall.sh" "$target"/functions/*.sh \
       "$target"/settings/*.sh "$target"/templates/*.sh; do
+    # The early format-2 fence retains its reviewed production identity.
+    [ "$file" != "$target/functions/mervlan_boot_wrap.sh" ] || continue
     [ -f "$file" ] || continue
     sed "s|$fixture_locks|__R3C_LOCKDIR__|g;
          s|$fixture_root/jffs/addons/mervlan_backups|__R3C_BACKUPS__|g;
@@ -544,6 +545,8 @@ r3c_relocate_target() {
   # source inventory, archive, and activation identities.
   for file in "$target/install.sh" "$target/uninstall.sh" "$target"/functions/*.sh \
       "$target"/settings/*.sh "$target"/templates/*.sh; do
+    # The early format-2 fence retains its reviewed production identity.
+    [ "$file" != "$target/functions/mervlan_boot_wrap.sh" ] || continue
     [ -f "$file" ] || continue
     sed '1s|^#!/bin/sh$|#!/bin/busybox ash|; s|/bin/sh|/bin/busybox ash|g' \
       "$file" >"$file.ash" || return 1
@@ -841,18 +844,6 @@ R3C_COMMAND_FUNCTIONS
     [ -f "$file" ] || continue
     busybox ash -n "$file" || return 1
   done
-  state_identity=$(r3c_sha256_file "$target/settings/lib_update_state.sh") || return 1
-  recovery_file=$target/functions/mervlan_recover.sh
-  recovery_reader_body=$(sed -n '/^recovery_load_update_state() {/,/^}/p' "$recovery_file") || return 1
-  [ "$(printf '%s\n' "$recovery_reader_body" | grep -Fc d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16)" = 1 ] &&
-    [ "$(printf '%s\n' "$recovery_reader_body" | grep -Fc 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284)" = 1 ] || return 1
-  sed -i -e "/^recovery_load_update_state() {/,/^}/s|d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16|$state_identity|g" \
-    "$recovery_file" || return 1
-  busybox ash -n "$recovery_file" || return 1
-  recovery_reader_body=$(sed -n '/^recovery_load_update_state() {/,/^}/p' "$recovery_file") || return 1
-  [ "$(printf '%s\n' "$recovery_reader_body" | grep -Fc "$state_identity")" = 1 ] &&
-    [ "$(printf '%s\n' "$recovery_reader_body" | grep -Fc 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284)" = 1 ] &&
-    ! printf '%s\n' "$recovery_reader_body" | grep -F d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16 >/dev/null || return 1
   : >"$fixture_root/runtime-mutations"
   : >"$fixture_root/network-attempts"
   : >"$fixture_root/unexpected-keygen"
@@ -860,60 +851,16 @@ R3C_COMMAND_FUNCTIONS
   echo 'R3C_TARGET_ADAPTATION=relocated paths, BusyBox ash launchers and firmware shims prepared before archive'
 }
 
-r3c_sha256_file() {
-  sha256sum "$1" | awk 'NR == 1 { print $1 }'
-}
+r3c_record_target_identities() (
+  cd "$1" || exit 1
+  sha256sum settings/lib_update_state.sh settings/lib_maintenance_recovery.sh \
+    settings/lib_identity.sh settings/lib_owner_lock.sh functions/mervlan_recover.sh \
+    functions/mervlan_boot_wrap.sh functions/update_mervlan_repair.sh \
+    functions/update_mervlan_repair.manifest install.sh uninstall.sh \
+    functions/hw_probe.sh functions/mervlan_boot.sh functions/sync_nodes.sh \
+    settings/mac_shield_snapshot.sh >"${1%/build/mervlan-b0-target}/r3c-target-identities"
+)
 
-r3c_bind_target_identities() {
-  local target=$1 fixture_root state_identity recovery_identity boot_identity engine_identity manifest_identity
-  local install_identity uninstall_identity hw_probe_identity boot_script_identity recovery_reader_body
-  fixture_root=${target%/build/mervlan-b0-target}
-  [ "$target" = "$fixture_root/build/mervlan-b0-target" ] || return 1
-  state_identity=$(r3c_sha256_file "$target/settings/lib_update_state.sh") || return 1
-  recovery_identity=$(r3c_sha256_file "$target/functions/mervlan_recover.sh") || return 1
-  recovery_reader_body=$(sed -n '/^recovery_load_update_state() {/,/^}/p' \
-    "$target/functions/mervlan_recover.sh") || return 1
-  [ "$(printf '%s\n' "$recovery_reader_body" | grep -Fc "$state_identity")" = 1 ] &&
-    [ "$(printf '%s\n' "$recovery_reader_body" | grep -Fc 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284)" = 1 ] &&
-    ! printf '%s\n' "$recovery_reader_body" | grep -F d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16 >/dev/null || return 1
-  boot_identity=$(r3c_sha256_file "$target/functions/mervlan_boot_wrap.sh") || return 1
-  engine_identity=$(r3c_sha256_file "$target/functions/update_mervlan_repair.sh") || return 1
-  manifest_identity=$(r3c_sha256_file "$target/functions/update_mervlan_repair.manifest") || return 1
-  install_identity=$(r3c_sha256_file "$target/install.sh") || return 1
-  uninstall_identity=$(r3c_sha256_file "$target/uninstall.sh") || return 1
-  hw_probe_identity=$(r3c_sha256_file "$target/functions/hw_probe.sh") || return 1
-  boot_script_identity=$(r3c_sha256_file "$target/functions/mervlan_boot.sh") || return 1
-  M3_R3C_TARGET_SYNC_SHA256=$(r3c_sha256_file "$target/functions/sync_nodes.sh") || return 1
-  M3_R3C_TARGET_MAC_SHA256=$(r3c_sha256_file "$target/settings/mac_shield_snapshot.sh") || return 1
-  export M3_R3C_TARGET_SYNC_SHA256 M3_R3C_TARGET_MAC_SHA256
-  M3_R3C_TARGET_STATE_SHA256=$state_identity
-  M3_R3C_TARGET_RECOVERY_SHA256=$recovery_identity
-  M3_R3C_TARGET_BOOT_SHA256=$boot_identity
-  M3_R3C_TARGET_ENGINE_SHA256=$engine_identity
-  M3_R3C_TARGET_INSTALL_SHA256=$install_identity
-  M3_R3C_TARGET_UNINSTALL_SHA256=$uninstall_identity
-  M3_R3C_TARGET_HW_PROBE_SHA256=$hw_probe_identity
-  M3_R3C_TARGET_BOOT_SCRIPT_SHA256=$boot_script_identity
-  export M3_R3C_TARGET_STATE_SHA256 M3_R3C_TARGET_RECOVERY_SHA256
-  export M3_R3C_TARGET_BOOT_SHA256 M3_R3C_TARGET_ENGINE_SHA256
-  export M3_R3C_TARGET_INSTALL_SHA256 M3_R3C_TARGET_UNINSTALL_SHA256
-  export M3_R3C_TARGET_HW_PROBE_SHA256 M3_R3C_TARGET_BOOT_SCRIPT_SHA256
-  {
-    printf 'settings/lib_update_state.sh=%s\n' "$state_identity"
-    printf 'functions/mervlan_recover.sh=%s\n' "$recovery_identity"
-    printf 'recovery_reader_target_state_pin=%s\n' "$state_identity"
-    printf 'recovery_reader_frozen_b0_state_pin=%s\n' \
-      6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284
-    printf 'functions/mervlan_boot_wrap.sh=%s\n' "$boot_identity"
-    printf 'functions/update_mervlan_repair.sh=%s\n' "$engine_identity"
-    printf 'functions/update_mervlan_repair.manifest=%s\n' "$manifest_identity"
-    printf 'install.sh=%s\n' "$install_identity"
-    printf 'uninstall.sh=%s\n' "$uninstall_identity"
-    printf 'functions/hw_probe.sh=%s\n' "$hw_probe_identity"
-    printf 'functions/mervlan_boot.sh=%s\n' "$boot_script_identity"
-  } >"$fixture_root/r3c-target-identities" || return 1
-  echo 'R3C_IDENTITIES=adapted hashes calculated before archive and exported for generated controller'
-}
 R3C_FIXTURE_HELPERS
 
 if [ "$mode" = activation ]; then
@@ -925,24 +872,32 @@ if [ "$mode" = activation ]; then
   sed -n \
     -e '/^update_pool_state_unresolved() {/,/^}/p' \
     -e '/^update_abort_node_pool() {/,/^}/p' \
+    -e '/^update_m3_run_fleet() {/,/^}/p' \
     -e '/^cleanup_tmp() {/,/^}/p' \
     "$repo/functions/update_mervlan.sh" >>"$tmp/assertions.sh"
   cat >>"$tmp/assertions.sh" <<'R3B_HELPERS'
-r3c_assert_controller_pin() {
-  local file=$1 function_name=$2 expected=$3 stale=$4 body
-  body=$(sed -n "/^$function_name() {/,/^}/p" "$file") || return 1
-  [ "$(printf '%s\n' "$body" | grep -Fc "$expected")" = 1 ] &&
-    ! printf '%s\n' "$body" | grep -F "$stale" >/dev/null
-}
-r3c_assert_cached_reader_pins() {
-  local recovery=$1 state=$2 state_pin=$3 recovery_pin=$4 body
-  [ "$(update_m3_sha256 "$recovery")" = "$recovery_pin" ] &&
-    [ "$(update_m3_sha256 "$state")" = 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 ] || return 1
-  body=$(sed -n '/^recovery_load_update_state() {/,/^}/p' "$recovery") || return 1
-  [ "$(printf '%s\n' "$body" | grep -Fc "$state_pin")" = 1 ] &&
-    [ "$(printf '%s\n' "$body" | grep -Fc 6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284)" = 1 ] &&
-    ! printf '%s\n' "$body" | grep -F d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16 >/dev/null
-}
+r3c_assert_bound_identities() (
+  local fixture_root=$1 file expected verify
+  (cd "$STAGE_DIR" && sha256sum -c "$fixture_root/r3c-target-identities") >/dev/null &&
+  update_m3_archive_unchanged &&
+  update_m3_publication_target_code_valid &&
+  update_m3_publication_recovery_ready &&
+  [ "$(sed -n 's/^combined_recovery=//p' "$UPDATE_BACKUP_FINAL.meta")" = "$UPDATE_M3_RECOVERY_IDENTITIES" ] &&
+  [ "$(update_m3_sha256 "$UPDATE_BACKUP_FINAL.meta")" = "$UPDATE_M3_ORIGINAL_META_SHA256" ] || exit 1
+  # Reuse an unchanged bound digest and verify that altered copies are refused.
+  file=$fixture_root/changed-reader
+  for expected in settings/lib_update_state.sh functions/mervlan_recover.sh; do
+    cp "$STAGE_DIR/$expected" "$file" || exit 1
+    case "$expected" in
+      settings/*) verify=update_m3_target_state_valid ;;
+      functions/*) verify=update_m3_recovery_target_valid ;;
+    esac
+    "$verify" "$file" || exit 1
+    printf '\n# altered reader\n' >>"$file"
+    if "$verify" "$file"; then exit 1; fi
+  done
+  rm -f "$file"
+)
 r3c_runtime_continue() {
   local fixture_root=$1 activation_ready_rc=0 runtime_start runtime_end prerequisite_ms runtime_ms
   local target_rc=0 ready_rc=0 expected actual key expected_mac binding canonical_check
@@ -956,16 +911,10 @@ r3c_runtime_continue() {
     printf 'FAIL R3C relocated MERV_BASE=%s\n' "$MERV_BASE" >&2
     return 1
   }
-  r3c_assert_controller_pin "$M3_R3C_CONTROLLER_FILE" update_m3_target_state_valid \
-    "$M3_R3C_TARGET_STATE_SHA256" d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16 &&
-    r3c_assert_controller_pin "$M3_R3C_CONTROLLER_FILE" update_m3_recovery_target_valid \
-      "$M3_R3C_TARGET_RECOVERY_SHA256" afcb92d9d94b490a2a6a4b1d510d67eaecb1efbe392e9514b6a11076e6751a09 &&
-    r3c_assert_cached_reader_pins "$MERVLAN_BACKUP_DIR/recover.sh" \
-      "$MERVLAN_BACKUP_DIR/update_state.sh" "$M3_R3C_TARGET_STATE_SHA256" \
-      "$M3_R3C_TARGET_RECOVERY_SHA256" || {
-        printf '%s\n' 'FAIL generated controller or cached Recovery pins do not match authenticated relocated fixture bytes' >&2
-        return 1
-      }
+  r3c_assert_bound_identities "$fixture_root" || {
+    printf '%s\n' 'FAIL frozen target, original readers, or Recovery metadata binding' >&2
+    return 1
+  }
   canonical_check='[ "$MERV_BASE" = '"$fixture_root"'/jffs/addons/mervlan ]'
   grep -F "$canonical_check" "$0" >/dev/null || {
     printf 'FAIL canonical controller path check missing: %s\n' "$canonical_check" >&2
@@ -1071,7 +1020,7 @@ r3c_runtime_continue() {
       grep -qx 'state=reconciled' "$fixture_root/reconciled-journal.before-retirement" &&
       grep -qx 'activation_started=1' "$fixture_root/reconciled-journal.before-retirement" || return 1
     grep -Eq '^[^|]+[|][^|]+[|][A-Za-z0-9._:-]+[|].+' "$fixture_root/live-handoff" || return 1
-    [ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/recover.sh")" = "$M3_R3C_TARGET_RECOVERY_SHA256" ] || return 1
+    [ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/recover.sh")" = "$UPDATE_M3_TARGET_RECOVERY_SHA256" ] || return 1
     [ ! -e "$FIXTURE_LOCKDIR/vlan_event.lock" ] && [ ! -L "$FIXTURE_LOCKDIR/vlan_event.lock" ] || return 1
     [ ! -e "$MERV_STATE_ROOT/target-runtime.started" ] &&
       [ ! -e "$MERV_UPDATE_JOURNAL" ] && [ ! -e "$MERV_UPDATE_QUIESCE_FILE" ] &&
@@ -1109,7 +1058,7 @@ r3c_runtime_continue() {
         grep -Fq 'child|runtime|uninstall.sh.reinstall|' "$fixture_root/r3c-timing.log" || return 1
         grep -Fq 'child|runtime|install.sh.reinstall|' "$fixture_root/r3c-timing.log" || return 1
         grep -Eq '^child[|]runtime[|]uninstall[.]sh[.]reinstall[|][0-9]+[|]0$' "$fixture_root/r3c-timing.log" || return 1
-        grep -Eq '^child[|]runtime[|]install[.]sh[.]reinstall[|][0-9]+[|]5$' "$fixture_root/r3c-timing.log" || return 1 ;;
+        grep -Eq '^child[|]runtime[|]install[.]sh[.]reinstall[|][0-9]+[|]76$' "$fixture_root/r3c-timing.log" || return 1 ;;
       verify)
         [ -f "$fixture_root/final-verify-fault-fired" ] || return 1
         grep -Eq '^child[|]runtime[|]uninstall[.]sh[.]reinstall[|][0-9]+[|]0$' "$fixture_root/r3c-timing.log" || return 1
@@ -1311,13 +1260,24 @@ r3c_runtime_continue() {
       "target-committed:1:$binding" ] || return 1
     [ "$(update_m3_sha256 "$UPDATE_BACKUP_FINAL")" = "$UPDATE_M3_ORIGINAL_BACKUP_SHA256" ] &&
       [ "$(update_m3_sha256 "$UPDATE_BACKUP_FINAL.meta")" = "$UPDATE_M3_ORIGINAL_META_SHA256" ] &&
-      [ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/update_state.sh")" = "$M3_R3C_TARGET_STATE_SHA256" ] || return 1
+      [ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/update_state.sh")" = "$UPDATE_M3_TARGET_STATE_SHA256" ] &&
+      [ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/recovery_state.sh")" = "$UPDATE_M3_TARGET_MAINT_SHA256" ] || return 1
     update_m3_target_inventory "$MERV_BASE" | cmp -s - "$fixture_root/target-inventory.before-commit" || return 1
     [ ! -e "$UPDATE_JFFS_STAGE" ] && [ ! -e "$UPDATE_JFFS_OLD" ] &&
       [ ! -e "$MERV_STATE_ROOT/target-runtime.started" ] &&
       [ ! -e "$MERV_UPDATE_QUIESCE_FILE" ] && [ ! -e "$MERV_UPDATE_JOURNAL" ] &&
-      [ ! -e "$MERVLAN_BACKUP_DIR/.mervlan.recovery" ] && [ ! -d "$TMP_BASE" ] || return 1
+      [ ! -e "$MERVLAN_BACKUP_DIR/.mervlan.recovery" ] || return 1
     [ "$UPDATE_M3_TARGET_RETIRED:$UPDATE_RECOVERY_REQUIRED:$UPDATE_PRESERVE_TMP:$UPDATE_QUIESCE_ACTIVE" = 1:0:0:0 ] || return 1
+    [ -d "$TMP_BASE" ] && update_m3_repair_barriers_valid || return 1
+    [ "$UPDATE_MAINTENANCE_LOCK_OWNED:${UPDATE_RC3_MANAGER_BARRIER_OWNED:-0}" = 1:1 ] || return 1
+    # This fixture has no configured Nodes. Admission and worker outcomes for
+    # a configured fleet are covered by the dedicated fleet contract test.
+    UPDATE_M3_NODES= UPDATE_M3_FLEET=none
+    update_m3_run_fleet && [ "$UPDATE_M3_FLEET" = none ] || return 1
+    UPDATE_POOL_ABORT_FAILED=0
+    UPDATE_MAINTENANCE_LOCK_NONCE=$MERV_UPDATE_OWNER_NONCE
+    cleanup_tmp 0 || return 1
+    [ ! -d "$TMP_BASE" ] &&
     [ "$UPDATE_MAINTENANCE_LOCK_OWNED:${UPDATE_RC3_MANAGER_BARRIER_OWNED:-0}" = 0:0 ] || return 1
     [ ! -e "$UPDATE_MAINTENANCE_LOCK/owner" ] &&
       [ ! -e "$UPDATE_RC3_ACTION_BARRIER_PATH/owner" ] &&
@@ -1333,7 +1293,6 @@ r3c_runtime_continue() {
 r3b_activate_target() {
   local fixture_root=$root binding original_inode tree proof backup_hash meta_hash cache_hash reader_hash recovery_state_hash
   local activation_start activation_end activate_rc call_line authority_line mkdir_line
-  M3_R3C_CONTROLLER_FILE=$root/helpers
   tree=$TMP_BASE/updated_tree proof=$TMP_BASE/m3-target-proof
   UPDATE_JFFS_STAGE=$MERVLAN_BACKUP_DIR/.mervlan.new.$$ UPDATE_JFFS_OLD=$MERVLAN_BACKUP_DIR/.mervlan.old.$$
   MERV_MAINTENANCE_RECOVERY_ROOT=$MERVLAN_BACKUP_DIR
@@ -1634,7 +1593,7 @@ r3c_live_rollback_trace() {
     [ -f "$UPDATE_MAINTENANCE_LOCK/owner" ] &&
     [ -f "$UPDATE_RC3_ACTION_BARRIER_PATH/owner" ] &&
     [ -f "$UPDATE_RC3_MANAGER_BARRIER_PATH/owner" ] &&
-    [ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/recover.sh")" = "$M3_R3C_TARGET_RECOVERY_SHA256" ] || return 89
+    [ "$(update_m3_sha256 "$MERVLAN_BACKUP_DIR/recover.sh")" = "$UPDATE_M3_TARGET_RECOVERY_SHA256" ] || return 89
   printf '%s' "$_m3_live_rollback" >>"$M3_R3C_FIXTURE_ROOT/live-handoff" &&
     printf x >>"$M3_R3C_FIXTURE_ROOT/rollback-attempts"
 }
@@ -1651,7 +1610,7 @@ awk -v mode="$mode" '
   /^repo=/ { print "repo=$M3_R3A_REPO"; next }
   /^PATH="\$root\/runtime-bin:\$PATH"$/ {
     print
-    print "M3_R3C_TIMING_LOG=\$root/r3c-timing.log M3_R3C_PROFILE=1 M3_R3C_TIMING_GROUP=fixture"
+    print "M3_R3C_TIMING_LOG=$root/r3c-timing.log M3_R3C_PROFILE=1 M3_R3C_TIMING_GROUP=fixture"
     print "export M3_R3C_TIMING_LOG M3_R3C_PROFILE M3_R3C_TIMING_GROUP"
     next
   }
@@ -1666,7 +1625,7 @@ awk -v mode="$mode" '
     print "  sed -n '\''/^update_normalize_script_permissions() {/,/^}/p'\'' \"$up\""
     print; next
   }
-  /^tar -czf "\$root\/target[.]tar[.]gz"/ { print "r3a_configure_target \"$target\""; print "r3c_bind_target_identities \"$target\" || exit 1"; print; next }
+  /^tar -czf "\$root\/target[.]tar[.]gz"/ { print "r3a_configure_target \"$target\" || exit 1"; print "r3c_record_target_identities \"$target\" || exit 1"; print; next }
   /^step=target-acquisition$/ {
     print "M3_R3C_TIMING_GROUP=source; M3_R3C_PROFILE=1; export M3_R3C_TIMING_GROUP M3_R3C_PROFILE"
     print "r3c_phase_begin source_acquisition_and_stage_preparation"
@@ -1721,8 +1680,6 @@ awk -v mode="$mode" '
   }
   />"\$root\/helpers"$/ {
     print
-    print "sed -i -e \"/^update_m3_target_state_valid() {/,/^}/s|d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16|$M3_R3C_TARGET_STATE_SHA256|g\" -e \"/^update_m3_recovery_target_valid() {/,/^}/s|afcb92d9d94b490a2a6a4b1d510d67eaecb1efbe392e9514b6a11076e6751a09|$M3_R3C_TARGET_RECOVERY_SHA256|g\" -e \"/^update_m3_publication_target_valid() {/,/^}/s|eaa9504849390f5caf56edc172210ed59169cfc78919934dc0b2bd47e48ecb5c|$M3_R3C_TARGET_BOOT_SHA256|g\" -e \"/^update_m3_repair_input_cohort_valid() {/,/^}/s|9a9f90113223430ad28d32652c8d54027169621020889ab1918b578c4cb683fb|$M3_R3C_TARGET_ENGINE_SHA256|g\" -e \"/^update_m3_repair_input_check() {/,/^}/s|9a9f90113223430ad28d32652c8d54027169621020889ab1918b578c4cb683fb|$M3_R3C_TARGET_ENGINE_SHA256|g\" -e \"/^update_m3_repair_input_cohort_valid() {/,/^}/s|$host_digest|$M3_R3C_TARGET_ENGINE_SHA256|g\" -e \"/^update_m3_repair_input_check() {/,/^}/s|$host_digest|$M3_R3C_TARGET_ENGINE_SHA256|g\" -e \"/^update_m3_runtime_target_once() {/,/^}/s|b73c9103c9cbb44f831476d94618cfba3b08d13dc5a443d69f9afc7f0236345e uninstall[.]sh|$M3_R3C_TARGET_UNINSTALL_SHA256 uninstall.sh|g\" -e \"/^update_m3_runtime_target_once() {/,/^}/s|c85d69bfb60653302dd6d10a5e903041541a39a434dd1dcbabb4678b95a78103 install[.]sh|$M3_R3C_TARGET_INSTALL_SHA256 install.sh|g\" -e \"/^update_m3_runtime_target_once() {/,/^}/s|0e40a6a8b504a640ae9cace1595b8418043470dce2bbde28ab9d8c426ab55351 functions/hw_probe[.]sh|$M3_R3C_TARGET_HW_PROBE_SHA256 functions/hw_probe.sh|g\" -e \"/^update_m3_runtime_target_once() {/,/^}/s|05942236773c0275f30f81c60d458c3defe7c6eb162912dc742974f9cbf2287d functions/mervlan_boot[.]sh|$M3_R3C_TARGET_BOOT_SCRIPT_SHA256 functions/mervlan_boot.sh|g\" \"$root/helpers\""
-    print "sed -i -e \"/^update_m3_fleet_code_valid() {/,/^}/s|5c0e8f00484a30948a9c73de5cad1be79c7cae717f24312b90afa7c30be0c6b3|$M3_R3C_TARGET_SYNC_SHA256|g\" -e \"/^update_m3_fleet_code_valid() {/,/^}/s|3a0658e1bb9bfad46868e50c452ac12bda27881189dddaeaa3c6bee5c6727703|$M3_R3C_TARGET_MAC_SHA256|g\" \"$root/helpers\""
     print "cat \"\$M3_R3C_LIVE_TRACE\" >>\"\$root/helpers\""
     print "cat >\"\$root/r3c-live-rollback.sed\" <<R3C_LIVE_ROLLBACK_SED"
     print "/^update_m3_rollback_original() {/a\\"
@@ -1731,7 +1688,6 @@ awk -v mode="$mode" '
     print "sed -i -f \"\$root/r3c-live-rollback.sed\" \"\$root/helpers\""
     print "cat \"$M3_R3A_ASSERTIONS\" >>\"$root/helpers\""
     print "sh \"$M3_R3C_IMPORT_RUNTIME\" \"$up\" \"$root\" \"$root/helpers\" \"$fixture_locks\""
-    print "sed -i -e \"/^update_m3_runtime_target_once() {/,/^}/s|b73c9103c9cbb44f831476d94618cfba3b08d13dc5a443d69f9afc7f0236345e uninstall[.]sh|$M3_R3C_TARGET_UNINSTALL_SHA256 uninstall.sh|g\" -e \"/^update_m3_runtime_target_once() {/,/^}/s|c85d69bfb60653302dd6d10a5e903041541a39a434dd1dcbabb4678b95a78103 install[.]sh|$M3_R3C_TARGET_INSTALL_SHA256 install.sh|g\" -e \"/^update_m3_runtime_target_once() {/,/^}/s|0e40a6a8b504a640ae9cace1595b8418043470dce2bbde28ab9d8c426ab55351 functions/hw_probe[.]sh|$M3_R3C_TARGET_HW_PROBE_SHA256 functions/hw_probe.sh|g\" -e \"/^update_m3_runtime_target_once() {/,/^}/s|05942236773c0275f30f81c60d458c3defe7c6eb162912dc742974f9cbf2287d functions/mervlan_boot[.]sh|$M3_R3C_TARGET_BOOT_SCRIPT_SHA256 functions/mervlan_boot.sh|g\" \"$root/helpers\""
     print "while IFS= read -r fn; do sed \"s/^$fn() /_r3c_original_$fn() /\" \"$root/helpers\" >\"$root/helpers.profile\" && mv \"$root/helpers.profile\" \"$root/helpers\" || exit 1; done <\"$M3_R3C_PROFILE_NAMES\""
     print "cat \"$M3_R3C_PROFILE_SOURCE\" >>\"$root/helpers\""
     print "M3_R3C_CONTROLLER_FILE=$root/helpers; export M3_R3C_CONTROLLER_FILE"

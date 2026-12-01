@@ -16,7 +16,7 @@ up=$repo/functions/update_mervlan.sh
     update_m3_repair_input_context update_m3_repair_input_cohort_valid update_m3_repair_input_check \
     update_m3_repair_input_valid update_tree_valid update_mark_recovery_required update_path_absent_authoritative \
     update_m3_mac_identity update_m3_mac_record update_m3_original_mac_matches update_m3_verify_binding \
-    update_m3_parent_profile update_m3_original_code_valid update_m3_publication_original_valid; do
+    update_m3_parent_profile update_m3_bind_original_publication update_m3_original_code_valid update_m3_publication_original_valid; do
     sed -n "/^$fn() {/,/^}/p" "$up"
   done
   sed -n '/^update_m3_trees_equal() (/,/^)/p' "$up"
@@ -90,6 +90,14 @@ done
 # before reaching the publication boundary. Keep the older boot fixtures apart.
 (umask 077; mkdir -p "$_update_private_dir/parent/settings" "$_update_private_dir/ssh-probe/settings" \
   "$TMP_BASE/m3-parent-libs")
+UPDATE_M3_PARENT_PROFILE=$(
+  for name in var_settings lib_identity lib_owner_lock lib_action_lock log_settings lib_json lib_ssh_trust lib_ssh lib_backup_state lib_radio lib_mervqt lib_update_state lib_maintenance_recovery; do
+    rel=settings/$name.sh
+    digest=$(sha256sum "$FROZEN_B0/$rel") || exit 1
+    printf '%s parent %s\n' "${digest%% *}" "$rel"
+  done
+)
+readonly UPDATE_M3_PARENT_PROFILE
 parent_profile=$(update_m3_parent_profile)
 while IFS=' ' read -r digest area rel; do
   cp -p "$FROZEN_B0/$rel" "$UPDATE_ORIGINAL_DIR/$rel"
@@ -109,6 +117,13 @@ cp -p "$FROZEN_B0/functions/ssh_hostkey_probe.sh" "$_update_private_dir/ssh-prob
 MERV_SSH_HOSTKEY_PROBE_CMD=$_update_private_dir/ssh-probe/launcher.sh
 : >"$MERV_SSH_HOSTKEY_PROBE_CMD"
 cp -pR "$UPDATE_ORIGINAL_DIR" "$MERV_BASE"
+chmod 700 "$MERVLAN_BACKUP_DIR"
+. "$repo/settings/lib_identity.sh"
+. "$repo/settings/lib_owner_lock.sh"
+update_m3_sha256_init || fail 'SHA-256 provider initialization'
+update_m3_bind_original_publication || fail 'original publication binding'
+UPDATE_M3_NODE_JOBS_SHA256=$(update_m3_sha256 "$MERV_BASE/settings/lib_node_jobs.sh")
+UPDATE_M3_MAC_SNAPSHOT_SHA256=$(update_m3_sha256 "$MERV_BASE/settings/mac_shield_snapshot.sh")
 cp -pR "$UPDATE_ORIGINAL_DIR" "$TMP_BASE/m3-backup-original-check/"
 cp -pR "$UPDATE_ORIGINAL_DIR" "$TMP_BASE/m3-live-original-check"
 cp "$UPDATE_ORIGINAL_DIR/functions/mervlan_recover.sh" "$MERVLAN_BACKUP_DIR/recover.sh"
@@ -130,10 +145,21 @@ cp "$STAGE_DIR/functions/update_mervlan_repair.manifest" "$input/repair.manifest
 chmod 700 "$input/repair.sh"
 chmod 600 "$input/repair.manifest"
 
-. "$repo/settings/lib_identity.sh"
-. "$repo/settings/lib_owner_lock.sh"
+# Bind Recovery to the frozen archive's code and the transaction's original readers.
+frozen=$TMP_BASE/m3-source-check/$UPDATE_M3_ARCHIVE_ROOT
+UPDATE_M3_TARGET_RECOVERY_SHA256=$(update_m3_sha256 "$frozen/functions/mervlan_recover.sh")
+UPDATE_M3_TARGET_STATE_SHA256=$(update_m3_sha256 "$frozen/settings/lib_update_state.sh")
+UPDATE_M3_TARGET_MAINT_SHA256=$(update_m3_sha256 "$frozen/settings/lib_maintenance_recovery.sh")
+UPDATE_M3_TARGET_IDENTITY_SHA256=$(update_m3_sha256 "$frozen/settings/lib_identity.sh")
+UPDATE_M3_TARGET_OWNER_SHA256=$(update_m3_sha256 "$frozen/settings/lib_owner_lock.sh")
+UPDATE_M3_ORIGINAL_STATE_SHA256=$(update_m3_sha256 "$MERV_BASE/settings/lib_update_state.sh")
+UPDATE_M3_ORIGINAL_MAINT_SHA256=$(update_m3_sha256 "$MERV_BASE/settings/lib_maintenance_recovery.sh")
+printf 'combined_recovery=%s:%s:%s:%s:%s:%s:%s\n' \
+  "$UPDATE_M3_TARGET_RECOVERY_SHA256" "$UPDATE_M3_ORIGINAL_STATE_SHA256" "$UPDATE_M3_TARGET_STATE_SHA256" \
+  "$UPDATE_M3_ORIGINAL_MAINT_SHA256" "$UPDATE_M3_TARGET_MAINT_SHA256" "$UPDATE_M3_TARGET_IDENTITY_SHA256" \
+  "$UPDATE_M3_TARGET_OWNER_SHA256" >>"$UPDATE_BACKUP_FINAL.meta"
+
 . "$old/lib_update_state.sh"
-update_m3_sha256_init || fail 'SHA-256 provider initialization'
 merv_owner_lock_acquire "$UPDATE_MAINTENANCE_LOCK" 0 0 fixture || fail owner
 MERV_UPDATE_OWNER=1 MERV_UPDATE_OWNER_PID=$$ UPDATE_MAINTENANCE_LOCK_OWNED=1
 MERV_UPDATE_OWNER_START=$MERV_LOCK_START MERV_UPDATE_OWNER_NONCE=$MERV_LOCK_NONCE
@@ -520,14 +546,16 @@ if [ "$scenario" = contract ]; then
 fi
 if [ "$scenario" = cache-partial ]; then
   mv() {
-    case "$*" in *'/.m3-recover.'*'/recover.sh') return 1 ;; esac
+    case "${2:-}:${3:-}" in
+      "$MERVLAN_BACKUP_DIR"/.recover.sh.*:"$MERVLAN_BACKUP_DIR/recover.sh") return 1 ;;
+    esac
     /bin/mv "$@"
   }
   reject prepare_fixture_boundary prepared
   [ "$UPDATE_M3_PUBLICATION_STATE" = format-1-backup ] || fail 'partial cache classification'
   cmp -s "$FROZEN_B0/functions/mervlan_recover.sh" "$MERVLAN_BACKUP_DIR/recover.sh" || fail 'old executable changed'
   cmp -s "$FROZEN_B0/settings/lib_update_state.sh" "$MERVLAN_BACKUP_DIR/update_state.sh" || fail 'reader-first order'
-  [ -z "$(find "$MERVLAN_BACKUP_DIR" -maxdepth 1 -name '.m3-recover.*' -print)" ] || fail 'failed cache temp was not retired'
+  [ -z "$(find "$MERVLAN_BACKUP_DIR" -maxdepth 1 -name '.recover.sh.*' -print)" ] || fail 'failed cache temp was not retired'
   cached check "$UPDATE_BACKUP_ID" || fail 'mixed cache cannot read original'
   # Execute the retained old Recovery format-1 classifier with the B0 reader.
   MERVLAN_RECOVERY_SOURCE_ONLY=1 MERVLAN_RECOVERY_BACKUP_ROOT="$MERVLAN_BACKUP_DIR" \

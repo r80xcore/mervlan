@@ -1,4 +1,5 @@
 #!/bin/sh
+# MerVLAN combined Update contract: install-reinstall-v2
 #
 # ============================================================================ #
 #                                                                              #
@@ -12,7 +13,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                    - File: install.sh || version="0.70"                      #
+#                    - File: install.sh || version="0.71"                      #
 # ============================================================================ #
 # - Purpose:    Enable the MerVLAN addon and set up necessary files            #
 #                                                                              #
@@ -522,7 +523,10 @@ install_maintenance_exit_handler() {
     if [ "$INSTALL_M3_REINSTALL" = 1 ]; then
         # Mutation helpers can collapse an abnormal nested exit into an
         # ordinary failure. Never report a controlled status from this span.
-        case "$INSTALL_M3_MUTATING:$_ime_status" in 1:0|1:1|1:5) exit 2 ;; esac
+        case "$INSTALL_M3_MUTATING:$_ime_status" in
+            1:0|1:1|1:5|*:76) exit 2 ;;
+            0:1|0:5) exit 76 ;;
+        esac
         exit "$_ime_status"
     fi
     if [ "$_ime_status" != "0" ] && [ "$INSTALL_EXTERNAL_CAPTURED" = "1" ]; then

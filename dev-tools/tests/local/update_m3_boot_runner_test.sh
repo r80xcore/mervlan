@@ -159,8 +159,9 @@ fi
 
 if [ "$scenario" = legacy-reader ]; then
   reject update_m3_parent_initialize
-  [ -z "${LIB_UPDATE_STATE_LOADED:-}" ] && [ -z "${VAR_SETTINGS_LOADED:-}" ] || fail 'legacy code imported'
-  printf '%s\n' 'PASS original dependency profile rejects legacy reader before imports'
+  [ "${UPDATE_M3_PARENT_INITIALIZED:-0}" = 0 ] &&
+  [ "${UPDATE_M3_BOOT_READY:-0}" = 0 ] || fail 'legacy reader granted controller or boot readiness'
+  printf '%s\n' 'PASS legacy reader lacking the combined API cannot initialize the controller'
   exit 0
 fi
 update_m3_parent_initialize || fail 'original parent initialization'
@@ -186,7 +187,7 @@ env() {
 case "$scenario" in
   boot-missing) rm "$UPDATE_ORIGINAL_DIR/functions/mervlan_boot.sh" ;;
   boot-unknown) printf '\n# alien boot\n' >>"$UPDATE_ORIGINAL_DIR/functions/mervlan_boot.sh"
-    cp "$UPDATE_ORIGINAL_DIR/functions/mervlan_boot.sh" "$MERV_BASE/functions/" ;;
+    ;;
   mandatory-missing) rm "$UPDATE_ORIGINAL_DIR/settings/lib_json.sh" ;;
   mandatory-changed) printf '\n# changed\n' >>"$_update_private_dir/parent/settings/lib_json.sh" ;;
   symlink) rm "$UPDATE_ORIGINAL_DIR/templates/mervlan_templates.sh"
@@ -194,7 +195,7 @@ case "$scenario" in
   nonregular) rm "$UPDATE_ORIGINAL_DIR/settings/lib_action_ack.sh"
     mkfifo "$UPDATE_ORIGINAL_DIR/settings/lib_action_ack.sh" ;;
   optional-changed) printf '\n# different optional library\n' >>"$UPDATE_ORIGINAL_DIR/settings/lib_action_ack.sh"
-    cp "$UPDATE_ORIGINAL_DIR/settings/lib_action_ack.sh" "$MERV_BASE/settings/" ;;
+    ;;
   mixed-generation) rm "$UPDATE_ORIGINAL_DIR/settings/lib_action_ack.sh" ;;
   bad-controller)
     chmod 755 "$_update_private_dir"

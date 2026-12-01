@@ -382,6 +382,27 @@ r3d_source_controller_checks() {
   update_m3_repair_barriers_valid() { return 0; }
 }
 
+# Materialize the cache at the target-reader handoff and bind it through
+# the metadata digest that the synthetic journal will authenticate.
+r3d_bind_target_cache() (
+  cache=$1 meta=$2 target_settings=$3
+  cp -p "$root/mervlan_recover.r3d.private.sh" "$cache/recover.sh" &&
+  cp -p "$repo/settings/lib_update_state.sh" "$cache/update_state.sh" &&
+  cp -p "$repo/settings/lib_maintenance_recovery.sh" "$cache/recovery_state.sh" &&
+  chmod 700 "$cache/recover.sh" &&
+  chmod 600 "$cache/update_state.sh" "$cache/recovery_state.sh" || exit 1
+  values=$(
+    for file in "$cache/recover.sh" "$root/b0/settings/lib_update_state.sh" "$cache/update_state.sh" \
+      "$root/b0/settings/lib_maintenance_recovery.sh" "$cache/recovery_state.sh" \
+      "$target_settings/lib_identity.sh" "$target_settings/lib_owner_lock.sh"; do
+      digest=$(recovery_update_digest "$file") || exit 1
+      printf '%s:' "$digest"
+    done
+  ) || exit 1
+  printf 'format=1\ncombined_recovery=%s\n' "${values%:}" >"$meta"
+  chmod 600 "$meta"
+)
+
 r3d_commit_fixture() {
   setup_case 1
   rm -f "$JOURNAL" "$QUIESCE"
@@ -390,7 +411,7 @@ r3d_commit_fixture() {
   tmp_base="$root/case/tmp/updates.$$"
   mkdir -p "$tmp_base" "$MERV_BASE/settings"
   printf '%s\n' original-backup >"$original_archive"
-  printf '%s\n' original-metadata >"$original_archive.meta"
+  r3d_bind_target_cache "$MERVLAN_RECOVERY_BACKUP_ROOT" "$original_archive.meta" "$repo/settings" || exit 1
   printf '%s\n' target-archive >"$tmp_base/mervlan.tar.gz"
   archive_hash=$(sha256sum "$tmp_base/mervlan.tar.gz" | awk '{print $1}')
   backup_hash=$(sha256sum "$original_archive" | awk '{print $1}')
@@ -413,10 +434,6 @@ r3d_commit_fixture() {
   export MERVLAN_BACKUP_DIR UPDATE_MAINTENANCE_LOCK UPDATE_RUN_ID TMP_BASE UPDATE_M3_ARCHIVE_SHA256
   export UPDATE_BACKUP_ID UPDATE_M3_ORIGINAL_BACKUP_SHA256 UPDATE_M3_ORIGINAL_META_SHA256
   export UPDATE_ACTIVATION_STARTED UPDATE_NODES_TOUCHED
-  cp -p "$repo/settings/lib_update_state.sh" "$MERVLAN_RECOVERY_BACKUP_ROOT/update_state.sh"
-  chmod 600 "$MERVLAN_RECOVERY_BACKUP_ROOT/update_state.sh"
-  [ "$(sha256sum "$MERVLAN_RECOVERY_BACKUP_ROOT/update_state.sh" | awk '{print $1}')" = \
-    d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16 ] || exit 1
   merv_update_combined_read "$JOURNAL" || exit 1
   original_binding=$MERV_UPDATE_COMBINED_BINDING
   r3d_source_controller_checks
@@ -474,7 +491,7 @@ r3d_commit_interruption_case() {
     MERVLAN_RECOVERY_TMP_ROOT="$MERVLAN_RECOVERY_TMP_ROOT" \
     MERVLAN_RECOVERY_UPDATE_STATE_HELPER="$MERVLAN_RECOVERY_UPDATE_STATE_HELPER" \
     MERVLAN_RECOVERY_STATE_HELPER="$MERVLAN_RECOVERY_STATE_HELPER" \
-    busybox ash "$root/mervlan_recover.r3d.private.sh" restore "$backup_id" yes >"$output" 2>&1 || rc=$?
+    busybox ash "$MERVLAN_RECOVERY_BACKUP_ROOT/recover.sh" restore "$backup_id" yes >"$output" 2>&1 || rc=$?
   [ "$rc" -ne 0 ] && grep -q 'Combined Update state requires its dedicated recovery procedure' "$output" || exit 1
   [ -s "$original_archive" ] && [ -s "$original_archive.meta" ] || exit 1
   printf '%s\n' 'PASS post-rename sync failure left a visible committed target; B0 and original rollback refused it, target reader blocked mutation, and target retirement remains authoritative'
@@ -498,13 +515,10 @@ r3d_independent_retirement_fixture() {
   mkdir -p "$state_root" "$backup_root" "$active_root/settings" "$tmp_root" "$lock_root"
   cp -p "$repo/settings/lib_identity.sh" "$active_root/settings/lib_identity.sh"
   cp -p "$repo/settings/lib_owner_lock.sh" "$active_root/settings/lib_owner_lock.sh"
-  cp -p "$repo/settings/lib_update_state.sh" "$backup_root/update_state.sh"
-  cp -p "$root/mervlan_recover.r3d.private.sh" "$backup_root/recover.sh"
-  chmod 600 "$backup_root/update_state.sh" && chmod 700 "$backup_root/recover.sh"
-  [ "$(sha256sum "$backup_root/update_state.sh" | awk '{print $1}')" = \
-    d9a8b0f30a009a7d7ede5c5adde04ea77a0d53c414b928d6fec65d8cb6a13a16 ] || exit 1
+  printf '\n# compatible bound target\n' >>"$active_root/settings/lib_identity.sh"
+  printf '\n# compatible bound target\n' >>"$active_root/settings/lib_owner_lock.sh"
   printf '%s\n' terminal-original >"$backup_root/mervlan.backup.fixture.tar.gz"
-  printf '%s\n' original-metadata >"$backup_root/mervlan.backup.fixture.tar.gz.meta"
+  r3d_bind_target_cache "$backup_root" "$backup_root/mervlan.backup.fixture.tar.gz.meta" "$active_root/settings" || exit 1
   archive_hash=$(printf '%s\n' target-runtime | sha256sum | awk '{print $1}')
   backup_hash=$(sha256sum "$backup_root/mervlan.backup.fixture.tar.gz" | awk '{print $1}')
   meta_hash=$(sha256sum "$backup_root/mervlan.backup.fixture.tar.gz.meta" | awk '{print $1}')
@@ -566,11 +580,9 @@ if [ "${1:-all}" = fence ]; then
   activation_fence_retire_case after-quiesce-removal-before-journal quiesce-interrupt
 elif [ "${1:-all}" = r3d ]; then
   mkdir -p "$root/b0/settings"
-  git show HEAD:settings/lib_update_state.sh >"$root/b0/settings/lib_update_state.sh"
-  awk '/^diff --git a\/settings\/lib_update_state[.]sh / { active=1; print; next }
-       active && /^diff --git / { exit }
-       active { print }' "$repo/dev-tools/tests/local/fixtures/b0/source.patch" >"$root/b0-state.patch"
-  (cd "$root/b0" && patch -p1 <"$root/b0-state.patch") >/dev/null
+  git -C "$repo" archive f84b598929aa7fd5ce96b3500dfeb5113e576e05 | tar -xf - -C "$root/b0"
+  (cd "$root/b0" && patch -s -p1 <"$repo/dev-tools/tests/local/fixtures/b0/source.patch" &&
+    sha256sum -c "$repo/dev-tools/tests/local/fixtures/b0/SHA256SUMS" >/dev/null) || exit 1
   [ "$(sha256sum "$root/b0/settings/lib_update_state.sh" | awk '{print $1}')" = \
     6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 ] || exit 1
   sed -e 's|<\/proc/sys/kernel/random/boot_id|<"$MERVLAN_RECOVERY_STATE_ROOT/test-boot-id"|g' \

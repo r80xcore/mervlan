@@ -165,7 +165,6 @@ while IFS=' ' read -r mode rel; do
   case "$mode" in 0644|0755) chmod "$mode" "$target/$rel" ;; esac
 done <"$target/functions/update_mervlan_repair.manifest"
 engine=$target/functions/update_mervlan_repair.sh
-old_digest=$(sha256sum "$engine" | cut -d ' ' -f1)
 sed "s|/tmp/mervlan_tmp/locks|$fixture_locks|g; s|/jffs/addons/mervlan_state|$root/state|g;
   s|:=/jffs/addons/mervlan_backups}|:=$root/backups}|;
   s|:=/jffs/addons/mervlan}|:=$live}|;
@@ -190,7 +189,6 @@ sed "s|/tmp/mervlan_tmp/locks|$fixture_locks|g; s|/jffs/addons/mervlan_state|$ro
     }
   ' >"$root/host-engine"
 cat "$root/host-engine" >"$engine"
-host_digest=$(sha256sum "$engine" | cut -d ' ' -f1)
 printf '\nHost fixture target differs from the installed release.\n' >>"$target/changelog.txt"
 tar -czf "$root/target.tar.gz" -C "$root/build" mervlan-b0-target
 printf '#!/bin/sh\nprintf "unexpected retained helper execution\\n" >"%s"\nexit 99\n' \
@@ -225,8 +223,6 @@ up=$repo/functions/update_mervlan.sh
     sed -n "/^$fn() {/,/^}/p" "$up"
   done
 } | sed "s|/tmp/mervlan_tmp/locks|$fixture_locks|g; s|/jffs/addons/mervlan_state|$root/state|g;
-  /UPDATE_M3_ENGINE_SHA256:-/s/$old_digest/$host_digest/;
-  /sha256.*dir\/repair.sh/s/$old_digest/$host_digest/;
   " | sed 's|\$LOCKDIR|$FIXTURE_LOCKDIR|g; s|/bin/sh "$dir/repair.sh"|"$FIXTURE_SHELL" "$dir/repair.sh"|' >"$root/helpers"
 case "$scenario" in teardown-*)
   # Keep device paths unreachable. The launcher still authenticates and
@@ -319,6 +315,17 @@ fail_update() { printf 'FAIL unexpected ordinary Update abort: %s\n' "$*" >&2; e
 
 step=initialize
 update_m3_parent_initialize || exit 1
+update_m3_bind_original_publication && update_m3_publication_original_valid "$MERV_BASE" || exit 1
+# Refuse a changed original executable even when checking the live tree alone.
+(
+  file=$MERV_BASE/functions/update_mervlan.sh
+  cp -p "$file" "$root/original-controller.saved" || exit 1
+  trap 'mv -f "$root/original-controller.saved" "$file"' EXIT
+  printf '\n# modified after original binding\n' >>"$file" || exit 1
+  if update_m3_publication_original_valid "$MERV_BASE"; then exit 1; fi
+) || exit 1
+UPDATE_M3_ORIGINAL_PROBE_SHA256=$(update_m3_sha256 "$MERV_BASE/functions/ssh_hostkey_probe.sh") || exit 1
+readonly UPDATE_M3_ORIGINAL_PROBE_SHA256
 case "$scenario" in teardown-*)
   # Exercise the original DHCP status, lock, release and absence functions
   # with a relocated state root and a deterministic inspection command.
