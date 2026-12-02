@@ -706,6 +706,20 @@ and checks it again before returning status 4. This admission is read-only
 and can accept authoritatively absent volatile state after reboot. Ordinary
 Update and the disabled production combined selectors remain as before.
 
+Native XT8 filter readback observed on 2026-12-01 omitted built-in policy
+declarations from successful `ebtables -t filter -L --Lx` output. Combined
+teardown and runtime verification use the standard listing for built-in
+chain evidence and corroborate chain and ordered rule evidence against the
+executable listing. Empty successful executable output is valid with an
+empty standard inventory. The DHCP Hold admission checks remain separate.
+
+The wireless inventory builder uses the caller's initialized `MAX_SSIDS` or
+reads `Hardware.MAX_SSIDS` from the hardware settings in a fresh shell. It
+requires a positive count before applying the normal slot cap and node
+assignment filter. Recovery also initializes the count from the authenticated
+original settings before mapping interfaces, so the original libraries can
+reuse it during quarantine installation and exact verification after Boot.
+
 #### R2C-3 durable rollback reconciliation
 
 The dormant source-only finalize mode verifies the original restoration and

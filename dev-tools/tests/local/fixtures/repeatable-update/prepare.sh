@@ -54,6 +54,10 @@ cat >"$root/bin/ebtables" <<'EB'
 case "$*" in
   *'-L MERV_'*) exit 1 ;;
   '-t nat -L --Lx') printf '%s\n' 'ebtables -t nat -P PREROUTING ACCEPT' 'ebtables -t nat -P POSTROUTING ACCEPT' 'ebtables -t nat -P OUTPUT ACCEPT' ;;
+  '-t filter -L')
+    printf '%s\n' 'Bridge table: filter' 'Bridge chain: INPUT, entries: 0, policy: ACCEPT' \
+      'Bridge chain: FORWARD, entries: 0, policy: ACCEPT' 'Bridge chain: OUTPUT, entries: 0, policy: ACCEPT' ;;
+  '-t filter -L --Lx') exit 0 ;;
   *) printf '%s\n' 'ebtables -t filter -P INPUT ACCEPT' 'ebtables -t filter -P FORWARD ACCEPT' 'ebtables -t filter -P OUTPUT ACCEPT' ;;
 esac
 EB

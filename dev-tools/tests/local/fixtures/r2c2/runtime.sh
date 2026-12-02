@@ -213,18 +213,20 @@ case "$op" in
     }
     case "${1:-}" in
       ''|--Lx)
+        [ "$format" != normal ] || printf '%s\n' 'Bridge table: filter'
         set -- "$dir"/* ;;
       *) set -- "$dir/$1" ;;
     esac
     for chain do
       [ -f "$chain" ] || exit 1
       name=${chain##*/}
+      case "$name" in INPUT|FORWARD|OUTPUT) policy=ACCEPT ;; *) policy=RETURN ;; esac
       if [ "$format" = restore ]; then
-        printf 'ebtables -t filter -N %s\nebtables -t filter -P %s ACCEPT\n' "$name" "$name"
+        [ "$policy" != RETURN ] || printf 'ebtables -t filter -N %s\n' "$name"
         sed "s/^-A /ebtables -t filter -A /" "$chain" || exit 1
       else
-        printf 'Bridge chain: %s, entries: 0, policy: ACCEPT\n' "$name"
-        cat "$chain" || exit 1
+        printf 'Bridge chain: %s, entries: %s, policy: %s\n' "$name" "$(awk 'END {print NR}' "$chain")" "$policy"
+        sed 's/^-A [^ ]* //' "$chain" || exit 1
       fi
     done ;;
   -N) [ ! -e "$dir/$1" ] && : >"$dir/$1" ;;

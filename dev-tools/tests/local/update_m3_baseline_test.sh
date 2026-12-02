@@ -284,8 +284,10 @@ if [ ! -x "$root/runtime-bin/ebtables" ]; then
   cat >"$root/runtime-bin/ebtables" <<'EBTABLES'
 #!/bin/sh
 case "$*" in
-  '-t filter -L --Lx'|'-t filter -L')
-    printf '%s\n' 'ebtables -t filter -P INPUT ACCEPT' 'ebtables -t filter -P FORWARD ACCEPT' ;;
+  '-t filter -L --Lx') exit 0 ;;
+  '-t filter -L')
+    printf '%s\n' 'Bridge table: filter' 'Bridge chain: INPUT, entries: 0, policy: ACCEPT' \
+      'Bridge chain: FORWARD, entries: 0, policy: ACCEPT' 'Bridge chain: OUTPUT, entries: 0, policy: ACCEPT' ;;
   '-t filter -L INPUT --Lx'|'-t filter -L INPUT')
     printf '%s\n' 'ebtables -t filter -P INPUT ACCEPT' ;;
   '-t filter -L FORWARD --Lx'|'-t filter -L FORWARD')
@@ -331,9 +333,18 @@ case "$scenario" in teardown-*)
   # with a relocated state root and a deterministic inspection command.
   ebtables() {
     case "$*" in
-      '-t filter -L FORWARD --Lx'|'-t filter -L INPUT --Lx'|'-t filter -L --Lx')
-        printf '%s\n' 'ebtables -t filter -P INPUT ACCEPT' 'ebtables -t filter -P FORWARD ACCEPT'
+      '-t filter -L --Lx')
         if [ -f "$root/rule-residue" ]; then cat "$root/rule-residue"; fi ;;
+      '-t filter -L')
+        printf '%s\n' 'Bridge table: filter' 'Bridge chain: INPUT, entries: 0, policy: ACCEPT' \
+          'Bridge chain: OUTPUT, entries: 0, policy: ACCEPT'
+        if [ -f "$root/rule-residue" ]; then
+          printf '%s\n' 'Bridge chain: FORWARD, entries: 1, policy: ACCEPT'
+          sed 's/^ebtables -t filter -A FORWARD //' "$root/rule-residue"
+        else
+          printf '%s\n' 'Bridge chain: FORWARD, entries: 0, policy: ACCEPT'
+        fi ;;
+      '-t filter -L FORWARD --Lx'|'-t filter -L INPUT --Lx') return 0 ;;
       *) return 1 ;;
     esac
   }

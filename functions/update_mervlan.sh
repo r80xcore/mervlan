@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.111"                  #
+#                - File: update_mervlan.sh || version="0.112"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -4719,6 +4719,91 @@ update_m3_teardown_markers_absent() {
 	done
 }
 
+# Keep the paired verifier identical to the one embedded in Recovery.
+_merv_combined_inventory() {
+  local standard executable rc=0
+  standard=$(LC_ALL=C ebtables -t filter -L 2>/dev/null) &&
+  executable=$(LC_ALL=C ebtables -t filter -L --Lx 2>/dev/null) || {
+    printf '%s\n' 'ebtables inventory: listing acquisition failed' >&2
+    return 1
+  }
+  # Standard supplies the built-in chains. --Lx may omit their policies
+  # and may be empty after teardown. Compare evidence per chain, in order.
+  printf '%s\n' "$standard" '__MERVLAN_LX__' "$executable" | LC_ALL=C awk '
+    function builtin(c) { return c ~ /^(INPUT|FORWARD|OUTPUT)$/ }
+    function rule(first, c, view,    i,j,n,a,t,s) {
+      if ($first=="!") { s=" !"; first++ }
+      if ($first !~ /^-[[:alpha:]]|^--[[:alpha:]]/ || c=="") { bad=1; return }
+      for (i=first; i<=NF; i++) {
+        t=$i
+        if (t ~ /^(-j|--jump)$/ && (i==NF || $(i+1) ~ /^-/)) bad=1
+        if (i>first && $(i-1) ~ /^(-s|-d|--mac-source|--mac-destination)$/) {
+          n=split(t,a,":")
+          for (j=1; j<=n && a[j] ~ /^[[:xdigit:]][[:xdigit:]]?$/; j++) {}
+          if (n==6 && j==7) {
+            t=""
+            for (j=1; j<=n; j++)
+              t=t (j==1 ? "" : ":") (length(a[j])==1 ? "0" : "") tolower(a[j])
+          }
+        }
+        s=s " " t
+      }
+      rules[view,c,++count[view,c]]=s
+      names[c]=1
+    }
+    /^__MERVLAN_LX__$/ { if (++lx!=1) bad=1; next }
+    !NF { next }
+    !lx && /^Bridge table: filter[[:space:]]*$/ { if (++table!=1) bad=1; next }
+    !lx && /^Bridge chain:/ {
+      chain=$3; sub(/,$/, "", chain)
+      if (!table || NF!=7 || chain !~ /^[A-Za-z0-9_.:-]+$/ || $3!=chain "," ||
+          $4!="entries:" || $5 !~ /^[0-9]+,$/ || $6!="policy:" ||
+          $7 !~ /^(ACCEPT|DROP|RETURN)$/ || (builtin(chain) && $7=="RETURN") ||
+          ++declared[0,chain]!=1) bad=1
+      entries[chain]=$5+0; policy[chain]=$7; names[chain]=1
+      next
+    }
+    !lx && ($1 ~ /^-/ || $1=="!") { rule(1,chain,0); next }
+    lx && $1=="ebtables" && $2=="-t" && $3=="filter" && $5 ~ /^[A-Za-z0-9_.:-]+$/ {
+      c=$5; names[c]=1
+      if ($4=="-N" && NF==5 && !builtin(c) && ++declared[1,c]==1) next
+      if ($4=="-P" && NF==6 && $6 ~ /^(ACCEPT|DROP|RETURN)$/ && !(c in lx_policy)) {
+        lx_policy[c]=$6; next
+      }
+      if ($4=="-A" && NF>=6) { rule(6,c,1); next }
+    }
+    { bad=1 }
+    END {
+      if (bad || lx!=1 || table!=1 || !declared[0,"INPUT"] ||
+          !declared[0,"FORWARD"] || !declared[0,"OUTPUT"]) exit 2
+      for (c in names)
+        if (!declared[0,c] || (!builtin(c) && !declared[1,c]) ||
+            (c in lx_policy && lx_policy[c]!=policy[c])) exit 2
+      for (c in names) {
+        if (count[0,c]+0!=entries[c] || count[0,c]+0!=count[1,c]+0) exit 3
+        for (i=1; i<=count[0,c]; i++) if (rules[0,c,i]!=rules[1,c,i]) exit 3
+      }
+    }
+  ' || rc=$?
+  case "$rc" in
+    0) printf '%s\n' "$standard" ;;
+    2) printf '%s\n' 'ebtables inventory: malformed or conflicting chain evidence' >&2; return 1 ;;
+    *) printf '%s\n' 'ebtables inventory: conflicting rule identity or count' >&2; return 1 ;;
+  esac
+}
+
+_merv_combined_parent_jumps() {
+  merv_ebtables_verify_parent_jumps "$1" "$2" &&
+  [ "$(merv_ebtables_rule_count_exact "$1" INPUT "-j $2")" = 1 ] &&
+  [ "$(merv_ebtables_rule_count_exact "$1" FORWARD "-j $2")" = 1 ]
+}
+
+_merv_combined_chain_absent() {
+  printf '%s\n' "$1" | awk -v chain="$2" '
+    { for (i=1; i<=NF; i++) { word=$i; sub(/,$/, "", word); if (word==chain) bad=1 } }
+    END { exit bad }'
+}
+
 update_m3_teardown_postconditions() {
 	local expected=$_update_private_dir/teardown.settings cron listing dump db
 	[ ! -L "$SETTINGS_FILE" ] && [ -f "$SETTINGS_FILE" ] &&
@@ -4734,16 +4819,12 @@ update_m3_teardown_postconditions() {
 		END { exit bad }
 	' || return 1
 	update_m3_hold_clear || return 1
-	dump=$(_merv_ebtables_get_dump) || return 1
-	printf '%s\n' "$dump" | awk -v qt="$MERV_QT_CHAIN" -v mac="$MERV_MAC_CHAIN" '
-		/^Bridge table: filter([[:space:]]|$)/ { table=1 }
-		/^ebtables -t filter -[PA] (INPUT|FORWARD|OUTPUT) / { table=1 }
-		{ for (i=1; i<=NF; i++) {
-			word=$i; sub(/,$/, "", word)
-			if (word==qt || word==mac) residual=1
-		} }
-		END { exit !(table && !residual) }
-	' || return 1
+	dump=$(_merv_combined_inventory) || return 1
+	_merv_combined_chain_absent "$dump" "$MERV_QT_CHAIN" &&
+	_merv_combined_chain_absent "$dump" "$MERV_MAC_CHAIN" || {
+		error -c cli,vlan "Teardown inventory: residual quarantine or MAC Shield chain evidence."
+		return 1
+	}
 	for db in "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS"; do
 		merv_owner_lock_path_chain_safe "${db%/*}" &&
 		update_path_absent_authoritative "$db" || return 1
@@ -5453,7 +5534,7 @@ update_m3_runtime_verify() {
 	[ "$(update_m3_sha256 "$dir/hardware.identity")" = "$UPDATE_M3_RUNTIME_HARDWARE" ] || return 1
 	env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin MERV_BASE="$MERV_BASE" MERV_STATE_ROOT="$MERV_STATE_ROOT" \
 		MERV_MAC_DB_ACTIVE="$MERV_MAC_DB_ACTIVE" MERV_MAC_DB_JFFS="$MERV_MAC_DB_JFFS" \
-		/bin/sh -s "$dir" "$cached" "$UPDATE_M3_RUNTIME_BOOT" <<'M3_TARGET_VERIFY' || return 1
+		/bin/sh -s "$dir" "$cached" "$UPDATE_M3_RUNTIME_BOOT" "$0" <<'M3_TARGET_VERIFY' || return 1
 _rr_work=$1 _rr_enabled=$3 _rr_tree=$MERV_BASE _rr_live=$MERV_BASE
 _rr_fail() { printf '[MerVLAN Update] Target runtime verification failed: %s\n' "$1" >&2; exit 1; }
 _rr_authority() { return 1; } # Disallow all publication paths in this reader.
@@ -5500,26 +5581,22 @@ printf '%s\n' "$_rr_cron" | awk -v enabled="$_rr_enabled" -v path="$_rr_live/fun
 	}
 	END { exit !(enabled==1 ? seen==1 && exact==1 : seen==0) }
 ' || _rr_fail cron
-_rr_pairs=$(merv_qt_expected_iface_vid_list) &&
-_rr_dump=$(_merv_ebtables_get_dump) || _rr_fail 'rule inventory'
-for chain in FORWARD INPUT; do
-	printf '%s\n' "$_rr_dump" | awk -v chain="$chain" '
-		$0 ~ "^Bridge chain: " chain "," || $0 ~ "^ebtables -t filter -P " chain " " { n++ }
-		END { exit !(n==1) }
-	' || _rr_fail 'rule inventory'
-done
-_rr_chain_absent() {
-	printf '%s\n' "$_rr_dump" | awk -v chain="$1" '
-		{ for (i=1; i<=NF; i++) { word=$i; sub(/,$/, "", word); if (word==chain) bad=1 } }
-		END { exit bad }'
-}
-if [ -n "$_rr_pairs" ] || ! _rr_chain_absent "$MERV_QT_CHAIN"; then
-	merv_qt_verify_exact "$_rr_dump" || _rr_fail quarantine
+# The controller digest was verified by runtime authority before this spawn.
+sed -n '/^_merv_combined_inventory() {$/,/^}$/p;
+	/^_merv_combined_parent_jumps() {$/,/^}$/p;
+	/^_merv_combined_chain_absent() {$/,/^}$/p' "$4" >"$_rr_work/inventory.sh" &&
+. "$_rr_work/inventory.sh" || _rr_fail 'inventory verifier'
+_rr_pairs=$(merv_qt_expected_iface_vid_list) || _rr_fail 'managed interface mapping'
+_rr_dump=$(_merv_combined_inventory) || _rr_fail 'rule inventory'
+if [ -n "$_rr_pairs" ] || ! _merv_combined_chain_absent "$_rr_dump" "$MERV_QT_CHAIN"; then
+  _merv_combined_parent_jumps "$_rr_dump" "$MERV_QT_CHAIN" || _rr_fail 'quarantine chain evidence'
+  merv_qt_verify_exact "$_rr_dump" || _rr_fail 'quarantine rule identity'
 fi
 if [ "$_rr_enabled" = 1 ]; then
-	merv_mac_shield_verify_exact "$_rr_dump" || _rr_fail 'MAC Shield'
+  _merv_combined_parent_jumps "$_rr_dump" "$MERV_MAC_CHAIN" || _rr_fail 'MAC Shield chain evidence'
+  merv_mac_shield_verify_exact "$_rr_dump" || _rr_fail 'MAC Shield rule identity'
 else
-	_rr_chain_absent "$MERV_MAC_CHAIN" || _rr_fail 'MAC Shield'
+  _merv_combined_chain_absent "$_rr_dump" "$MERV_MAC_CHAIN" || _rr_fail 'MAC Shield chain evidence'
 fi
 M3_TARGET_VERIFY
 	update_m3_runtime_authority

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.40"                #
+#               - File: mac_shield_snapshot.sh || version="0.41"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -27,6 +27,7 @@
 #   lib_mervqt.sh          — ebt_mac_shield_* functions, mervqt_valid_* validators,
 #                            mervqt_mac_lower, merv_mac_best_db
 #   lib_ssid_filter.sh     — get_ssid_slot_value, get_vlan_slot_value
+#   lib_json.sh            — Hardware.MAX_SSIDS lookup in cold contexts
 #   lib_ssh.sh             — merv_ssh_exec, merv_ssh_precheck, ssh_keys_effectively_installed,
 #                            _merv_timeout_run, merv_has, MERV_SSH_TIMEOUT
 #   lib_node_jobs.sh       — bounded 1–5 node pool and validated terminal results
@@ -869,15 +870,22 @@ merv_mac_boot_init() {
 #   - Output is deduplicated: same iface appearing in multiple slots emitted once
 # ============================================================================
 merv_mac_build_expected_iface_vid() {
+  local MAX_SSIDS="${MAX_SSIDS:-}"
   local max_ssids i ssid vlan key rawval val base iface
   local nvram_file ifname_key ifname_raw
 
+  # Slot accessors see this function's hardware context in their substitutions.
+  if [ -z "$MAX_SSIDS" ]; then
+    MAX_SSIDS=$(json_get_section_value Hardware MAX_SSIDS "${HW_SETTINGS_FILE:-${SETTINGS_FILE:-}}") || return 1
+  fi
+  case "$MAX_SSIDS" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$MAX_SSIDS" -gt 0 ] 2>/dev/null || return 1
+
   # Use merv_cap_ssids to get a safe, cap-bounded slot count.
-  # Falls back to 12 if MAX_SSIDS is 0/unset, and never exceeds Limits.MAX_SSID_CAP.
   if type merv_cap_ssids >/dev/null 2>&1; then
-    max_ssids=$(merv_cap_ssids "${MAX_SSIDS:-0}" "${SETTINGS_FILE:-}")
+    max_ssids=$(merv_cap_ssids "$MAX_SSIDS" "${SETTINGS_FILE:-}")
   else
-    max_ssids="${MAX_SSIDS:-12}"
+    max_ssids="$MAX_SSIDS"
     [ "$max_ssids" -gt 16 ] 2>/dev/null && max_ssids=16
   fi
 
