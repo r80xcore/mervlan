@@ -31,17 +31,16 @@ exec /usr/bin/sha256sum "$@"
 SHA
 cat >"$root/bin/rm" <<'RM'
 #!/bin/sh
-case "$FAULT:$*" in
-  stage-fail:*"$STAGE"*) exit 1 ;;
-  forward-stage-fail:*"$FORWARD_STAGE"*) exit 1 ;;
-  forward-old-fail:*"$FORWARD_OLD"*) exit 1 ;;
-  marker-fail:*"$MARKER"*) exit 1 ;;
-  quiesce-fail:*"$QUIESCE"*) exit 1 ;;
-  journal-fail:*"$JOURNAL"*) exit 1 ;;
+case "$FAULT:${1:-}:${2:-}:$#" in
+  "stage-fail:-rf:$STAGE:2"|"forward-stage-fail:-rf:$FORWARD_STAGE:2"|\
+  "forward-old-fail:-rf:$FORWARD_OLD:2"|"marker-fail:-f:$MARKER:2"|\
+  "quiesce-fail:-f:$QUIESCE:2"|"journal-fail:-f:$JOURNAL:2") exit 1 ;;
 esac
 /bin/rm "$@" || exit $?
-case "$FAULT:$*" in
-  stage-interrupt:*"$STAGE"*|marker-interrupt:*"$MARKER"*|quiesce-interrupt:*"$QUIESCE"*|journal-interrupt:*"$JOURNAL"*|forward-stage-interrupt:*"$FORWARD_STAGE"*|forward-old-interrupt:*"$FORWARD_OLD"*)
+case "$FAULT:${1:-}:${2:-}:$#" in
+  "stage-interrupt:-rf:$STAGE:2"|"marker-interrupt:-f:$MARKER:2"|\
+  "quiesce-interrupt:-f:$QUIESCE:2"|"journal-interrupt:-f:$JOURNAL:2"|\
+  "forward-stage-interrupt:-rf:$FORWARD_STAGE:2"|"forward-old-interrupt:-rf:$FORWARD_OLD:2")
     exit 143 ;;
 esac
 RM
@@ -88,18 +87,43 @@ rm() {
     "-f $QUIESCE") printf 'quiesce\n' >>"$ORDER_FILE" ;;
     "-f $JOURNAL") printf 'journal\n' >>"$ORDER_FILE" ;;
   esac
-  case "$FAULT:$*" in
-    stage-fail:*"$STAGE"*|marker-fail:*"$MARKER"*|quiesce-fail:*"$QUIESCE"*|journal-fail:*"$JOURNAL"*|forward-stage-fail:*"$FORWARD_STAGE"*|forward-old-fail:*"$FORWARD_OLD"*) return 1 ;;
+  case "$FAULT:${1:-}:${2:-}:$#" in
+    "stage-fail:-rf:$STAGE:2"|"marker-fail:-f:$MARKER:2"|\
+    "quiesce-fail:-f:$QUIESCE:2"|"journal-fail:-f:$JOURNAL:2"|\
+    "forward-stage-fail:-rf:$FORWARD_STAGE:2"|"forward-old-fail:-rf:$FORWARD_OLD:2") return 1 ;;
   esac
   /bin/rm "$@" || return $?
   case "$*" in "-f $MARKER") FENCE_RETIRE_STARTED=1 ;; esac
-  case "$FAULT:$*" in
-    stage-interrupt:*"$STAGE"*|marker-interrupt:*"$MARKER"*|quiesce-interrupt:*"$QUIESCE"*|journal-interrupt:*"$JOURNAL"*|forward-stage-interrupt:*"$FORWARD_STAGE"*|forward-old-interrupt:*"$FORWARD_OLD"*) return 143 ;;
-  esac
-  case "$FAULT:$*" in
-    fence-boot-interrupt:"-f $runtime_fence/boot"|quiesce-interrupt:"-f $QUIESCE") return 143 ;;
+  case "$FAULT:${1:-}:${2:-}:$#" in
+    "stage-interrupt:-rf:$STAGE:2"|"marker-interrupt:-f:$MARKER:2"|\
+    "quiesce-interrupt:-f:$QUIESCE:2"|"journal-interrupt:-f:$JOURNAL:2"|\
+    "forward-stage-interrupt:-rf:$FORWARD_STAGE:2"|"forward-old-interrupt:-rf:$FORWARD_OLD:2"|\
+    "fence-boot-interrupt:-f:$runtime_fence/boot:2") return 143 ;;
   esac
   return 0
+}
+
+terminal_rm_path_matching_regression() {
+  local match_root="$root/path-matcher-regression" rc
+  mkdir -p "$match_root" || return 1
+  STAGE="$match_root/.mervlan.new.22"
+  FORWARD_STAGE="$match_root/.mervlan.new.2"
+  ORDER_FILE="$match_root/order.log"
+  export STAGE FORWARD_STAGE ORDER_FILE
+  FAULT=forward-stage-fail; export FAULT
+  : >"$STAGE" && : >"$FORWARD_STAGE" || return 1
+
+  "$root/bin/rm" -rf "$STAGE" || return 1
+  [ ! -e "$STAGE" ] && [ -f "$FORWARD_STAGE" ] || return 1
+  : >"$STAGE" || return 1
+  rm -rf "$STAGE" || return 1
+  [ ! -e "$STAGE" ] && [ -f "$FORWARD_STAGE" ] || return 1
+
+  rc=0; "$root/bin/rm" -rf "$FORWARD_STAGE" || rc=$?
+  [ "$rc" = 1 ] && [ -f "$FORWARD_STAGE" ] || return 1
+  rc=0; rm -rf "$FORWARD_STAGE" || rc=$?
+  [ "$rc" = 1 ] && [ -f "$FORWARD_STAGE" ] || return 1
+  printf '%s\n' 'PASS PID-independent rm matcher keeps .new.2 distinct from .new.22'
 }
 
 MERV_BASE=$root/fixture/jffs/addons/mervlan MERV_STATE_ROOT=$root/state
@@ -608,6 +632,7 @@ elif [ "${1:-all}" = r3d ]; then
   [ "${RECOVERY_JFFS_OLD##*.mervlan.old.}" = "$(awk 'BEGIN { for (i=1; i<=64; i++) printf "10" }')" ] || exit 1
   printf '%s\n' 'PASS original Recovery replacement-slot encoding retained its two-decimal-digits-per-hex-nibble behavior'
 else
+terminal_rm_path_matching_regression || exit 1
 commit_case runtime-failure none old
 commit_case candidate-create create old
 commit_case candidate-write write old

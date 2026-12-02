@@ -1,5 +1,6 @@
 #!/bin/sh
 # Standalone MerVLAN Emergency Repair.
+# MerVLAN combined Update contract: owner-mutation-v1
 # Standalone Repair never sources files from the installed addon. The
 # Update child entries verify the private readers bound by their controller.
 set -u
@@ -312,11 +313,37 @@ write_lock_value() {
   }
   return 0
 }
+# Keep this sibling guard compatible with lib_owner_lock.sh and Recovery.
+# Never reclaim a guard left by an interrupted mutation.
+repair_lock_mutate() {
+  local guard="$1.mutation" wait="$2" rc=0
+  shift 2
+  if ! mkdir "$guard" 2>/dev/null; then
+    if [ "$wait" != 1 ] || [ -L "$guard" ] || [ ! -d "$guard" ]; then
+      LOCK_ACQUIRE_REASON=lock_mutation_guard_unavailable
+      return 1
+    fi
+    sleep 1
+    mkdir "$guard" 2>/dev/null || { LOCK_ACQUIRE_REASON=lock_mutation_guard_unavailable; return 1; }
+  fi
+  "$@" || rc=$?
+  rmdir "$guard" 2>/dev/null || { LOCK_ACQUIRE_REASON=lock_mutation_guard_retained; return 1; }
+  return "$rc"
+}
+
 lock_acquire_one() {
-  _lao_lock="$1" _lao_nonce="$2"
+  _lao_lock="$1"
   LOCK_ACQUIRE_REASON=
+  case "$_lao_lock" in
+    */|*/.|*/./*|*..*|*[!A-Za-z0-9_./-]*) LOCK_ACQUIRE_REASON=unsafe_lock_path; return 1 ;;
+  esac
   safe_chain "${_lao_lock%/*}" || { LOCK_ACQUIRE_REASON=unsafe_lock_path; return 1; }
   ensure_dir "${_lao_lock%/*}" || { LOCK_ACQUIRE_REASON=lock_parent_unavailable; return 1; }
+  repair_lock_mutate "$_lao_lock" 0 lock_acquire_one_locked "$@"
+}
+
+lock_acquire_one_locked() {
+  _lao_lock="$1" _lao_nonce="$2"
   _lao_attempt=0
   while ! mkdir "$_lao_lock" 2>/dev/null; do
     if ! exists "$_lao_lock"; then
@@ -392,6 +419,10 @@ lock_acquire_one() {
   return 0
 }
 lock_release_one() {
+  # The release paths use the same validated paths as acquisition.
+  repair_lock_mutate "$1" 1 lock_release_one_locked "$@"
+}
+lock_release_one_locked() {
   _lro_lock="$1" _lro_nonce="$2"
   owner_tuple_matches "$_lro_lock" "$$" "$LOCK_START" "$_lro_nonce" || return 1
   _lro_restore="$_lro_lock.owner.restore.$$.$LOCK_SEQ"

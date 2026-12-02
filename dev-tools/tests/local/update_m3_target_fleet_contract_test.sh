@@ -47,7 +47,7 @@ bind() {
   update_m3_freeze_source && update_m3_bind_stage
 }
 
-for fault in missing symlink non-executable incompatible; do
+for fault in missing symlink non-executable incompatible unguarded-owner-library; do
   mkdir -p "$root/$fault-input/mervlan-fault"
   cp -pR "$root/pkg/mervlan-changed"/. "$root/$fault-input/mervlan-fault/"
   file=$root/$fault-input/mervlan-fault/functions/sync_nodes.sh
@@ -56,6 +56,9 @@ for fault in missing symlink non-executable incompatible; do
     symlink) rm "$file"; ln -s mervlan_boot.sh "$file" ;;
     non-executable) chmod 644 "$file" ;;
     incompatible) sed -i 's/fleet-sync-v1/fleet-sync-v2/' "$file" ;;
+    unguarded-owner-library)
+      sed -i '/^# MerVLAN combined Update contract: owner-mutation-v1$/d' \
+        "$root/$fault-input/mervlan-fault/settings/lib_owner_lock.sh" ;;
   esac
   tar -czf "$root/$fault.tar.gz" -C "$root/$fault-input" mervlan-fault
   if (bind "$fault" "$root/$fault.tar.gz") >"$root/$fault.log" 2>&1; then
@@ -67,7 +70,7 @@ for fault in missing symlink non-executable incompatible; do
     *) grep -Fq 'Target archive lacks a required combined Update runtime or fleet contract' "$root/$fault.log" ||
        { cat "$root/$fault.log" >&2; exit 1; } ;;
   esac
-  printf 'PASS refused %s configured fleet executable before publication\n' "$fault"
+  printf 'PASS refused %s target contract fixture before publication\n' "$fault"
 done
 bind verified "$root/changed.tgz"
 _update_private_dir=$TMP_BASE/controller
@@ -76,7 +79,7 @@ tar -xzf "$ARCHIVE" -C "$_update_private_dir/repair-input/source"
 update_m3_archive_unchanged
 update_m3_publication_target_valid
 printf 'PASS configured Node stage accepted both changed fleet dependencies\n'
-for path in functions/sync_nodes.sh settings/mac_shield_snapshot.sh install.sh; do
+for path in functions/sync_nodes.sh settings/mac_shield_snapshot.sh install.sh settings/lib_owner_lock.sh; do
   cp -p "$STAGE_DIR/$path" "$root/file.before"
   printf '\n# modified after binding\n' >>"$STAGE_DIR/$path"
   if update_m3_publication_target_valid; then

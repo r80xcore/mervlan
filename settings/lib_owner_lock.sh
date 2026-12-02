@@ -1,5 +1,6 @@
 #!/bin/sh
 # MerVLAN canonical v2 owner-record primitives.
+# MerVLAN combined Update contract: owner-mutation-v1
 #
 # This library owns the generic single-owner lifecycle as well as the strict
 # record contract.  Subsystems retain their own policy; in particular, a
@@ -341,12 +342,36 @@ merv_owner_lock_quarantine_restore() {
   mv "$_molqr_src" "$_molqr_lock" 2>/dev/null
 }
 
+# Hold the same sibling directory as standalone Repair and cached Recovery.
+# Only its creator removes it. Interruption leaves it blocking mutations
+# until quiescent reconciliation or loss of the volatile lock root at reboot.
+merv_owner_lock_mutate() {
+  local guard="$1.mutation" wait="$2" rc=0
+  shift 2
+  if ! mkdir "$guard" 2>/dev/null; then
+    [ ! -L "$guard" ] && [ -d "$guard" ] || return 1
+    [ "$wait" = 1 ] || return 3
+    sleep 1
+    mkdir "$guard" 2>/dev/null || return 1
+  fi
+  "$@" || rc=$?
+  rmdir "$guard" 2>/dev/null || return 1
+  return "$rc"
+}
+
+merv_owner_lock_quarantine() {
+  case "${1:-}" in ''|*/) return 1 ;; esac
+  case "${2:-}" in dead|reused) ;; *) return 1 ;; esac
+  merv_owner_lock_path_chain_safe "$1" || return 1
+  merv_owner_lock_mutate "$1" 1 _merv_owner_lock_quarantine_locked "$@"
+}
+
 # Move only the exact lock directory into a sibling quarantine name.  A move is
 # preferred to deletion so a failed acquisition remains inspectable.  The
 # source is snapshotted immediately before the rename and the moved object is
 # verified afterwards; a replacement is restored when possible and otherwise
 # retained beside the new owner.
-merv_owner_lock_quarantine() {
+_merv_owner_lock_quarantine_locked() {
   _molq_lock="${1:-}"; _molq_reason="${2:-quarantine}"
   _molq_expected_pid="${3:-}"; _molq_expected_start="${4:-}"
   _molq_expected_nonce="${5:-}"; _molq_expected_created="${6:-}"
@@ -390,6 +415,8 @@ merv_owner_lock_quarantine() {
       dead:dead|dead:reused|reused:dead|reused:reused) ;;
       *) return 1 ;;
     esac
+  elif [ "$_molq_reason" != acquire-failed ] || [ "$_molq_expected_contract" -eq 1 ]; then
+    return 1
   fi
   _molq_parent=${_molq_lock%/*}; _molq_base=${_molq_lock##*/}
   [ -n "$_molq_parent" ] && [ -n "$_molq_base" ] || return 1
@@ -397,6 +424,7 @@ merv_owner_lock_quarantine() {
   _molq_try=0
   while [ "$_molq_try" -lt 8 ]; do
     _molq_dest="$_molq_parent/.${_molq_base}.${_molq_reason}.$$.${MERV_OWNER_LOCK_TMP_SUFFIX}.${_molq_try}"
+    merv_owner_lock_absent_authoritative "$_molq_dest" || return 1
     # Test-only deterministic race gate. Production has no hook unless both a
     # named fault and an explicitly defined function are present.
     if merv_owner_lock_fault quarantine-window &&
@@ -470,7 +498,7 @@ merv_owner_lock_cleanup_claim() {
   if ! merv_owner_lock_fault cleanup-rmdir && rmdir "$_molcc_lock" 2>/dev/null; then
     return 0
   fi
-  merv_owner_lock_quarantine "$_molcc_lock" acquire-failed
+  _merv_owner_lock_quarantine_locked "$_molcc_lock" acquire-failed
 }
 
 # merv_owner_lock_state_emit <state>
@@ -616,7 +644,7 @@ merv_owner_lock_acquire() {
   _mola_label="${4:-${1##*/}}"; _mola_attempt=0
   _mola_proc="${MERV_OWNER_LOCK_PROC_ROOT:-/proc}"
   MERV_LOCK_NONCE=''; MERV_LOCK_START=''
-  [ -n "$_mola_lock" ] || return 1
+  case "$_mola_lock" in ''|*/) return 1 ;; esac
   merv_owner_lock_path_chain_safe "$_mola_lock" || return 1
   case "$_mola_max" in ''|*[!0-9]*) _mola_max=30 ;; esac
   _mola_parent=${_mola_lock%/*}
@@ -628,6 +656,19 @@ merv_owner_lock_acquire() {
   _mola_nonce="$MERV_IDENTITY_NONCE"
   merv_owner_v2_nonce_valid "$_mola_nonce" || return 1
   merv_owner_lock_parent_prepare "$_mola_lock" || return 1
+  while :; do
+    if merv_owner_lock_mutate "$_mola_lock" 0 _merv_owner_lock_acquire_locked; then
+      return 0
+    else
+      case "$?" in 2|3) ;; *) return 1 ;; esac
+    fi
+    [ "$_mola_attempt" -lt "$_mola_max" ] || return 1
+    sleep 2
+    _mola_attempt=$((_mola_attempt + 1))
+  done
+}
+
+_merv_owner_lock_acquire_locked() {
   while ! mkdir "$_mola_lock" 2>/dev/null; do
     # Keep the parsed owner identity in this shell. Command substitution would
     # hide it and allow quarantine to snapshot a replacement owner instead of
@@ -636,7 +677,7 @@ merv_owner_lock_acquire() {
     _mola_state="$MERV_OWNER_LOCK_STATE"
     case "$_mola_state" in
       dead|reused)
-        merv_owner_lock_quarantine "$_mola_lock" "$_mola_state" \
+        _merv_owner_lock_quarantine_locked "$_mola_lock" "$_mola_state" \
           "$MERV_OWNER_V2_PID" "$MERV_OWNER_V2_PROC_START_TIME" \
           "$MERV_OWNER_V2_NONCE" "$MERV_OWNER_V2_CREATED" \
           "$MERV_OWNER_V2_HEARTBEAT"
@@ -653,11 +694,7 @@ merv_owner_lock_acquire() {
         merv_owner_lock_absent_authoritative "$_mola_lock" || return 1
         continue
         ;;
-      live|incomplete-grace)
-        [ "$_mola_attempt" -lt "$_mola_max" ] || return 1
-        sleep 2
-        _mola_attempt=$((_mola_attempt + 1))
-        ;;
+      live|incomplete-grace) return 2 ;;
       incomplete-expired|incomplete-unknown|malformed|unknown|*)
         return 1
         ;;
@@ -687,9 +724,13 @@ merv_owner_lock_owner_matches() {
 # current process.  If the directory cannot be removed, restore the complete
 # authoritative owner atomically and leave a recoverable, failing lock behind.
 merv_owner_lock_release() {
+  case "${1:-}" in '') return 0 ;; */) return 1 ;; esac
+  merv_owner_lock_path_chain_safe "$1" || return 1
+  merv_owner_lock_mutate "$1" 1 _merv_owner_lock_release_locked "$@"
+}
+
+_merv_owner_lock_release_locked() {
   _molr_lock="${1:-}"; _molr_nonce="${2:-${MERV_LOCK_NONCE:-}}"
-  [ -n "$_molr_lock" ] || return 0
-  merv_owner_lock_path_chain_safe "$_molr_lock" || return 1
   # Only an authoritative absence is an already-completed release. A regular
   # file, symlink, or unreadable parent is an obstruction and remains a
   # failing lifecycle state.

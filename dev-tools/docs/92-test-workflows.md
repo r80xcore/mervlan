@@ -21,17 +21,29 @@ root:
 sh dev-tools/tests/local/run_all.sh
 ```
 
-The maintained runner discovers `*_test.sh` files and invokes them with `sh`,
-then discovers `*_test.mjs` files and invokes them with `node`. Every nonzero
-test exit, including a conventional skip/unavailable code such as 77, counts as
-a failure. If Node.js is unavailable, the runner records a failure for the
-complete gate. It prints shell/Node counts and a failure total, and exits
-nonzero if any failure occurred. These details were checked against
-`dev-tools/tests/local/run_all.sh`; the script is authoritative if it changes.
+The maintained runner discovers `*_test.sh` files and runs their registered
+shell cases, then invokes `*_test.mjs` with `node`. The namespace-dependent
+repeatability case counts exit 77 as inconclusive. Other nonzero test exits
+and missing Node.js count as failures. The runner reports shell, Node,
+failure, and skip counts.
 
 Run both after changing action tokens, polling, terminal state, button locks,
 or loading text. If a harness needs production paths, set an explicit
 `MERV_BASE`; do not rely on the current directory.
+
+For owner mutation changes, run
+`sh dev-tools/tests/local/owner_mutation_concurrency_test.sh`.
+It starts concurrent ordinary, cached Recovery, and standalone Repair workers
+under Dash and BusyBox ash. All ownership paths are disposable fixture paths.
+
+For exact RC3 migration and the public combined Recovery dispatcher, run
+`update_m3_baseline_test.sh` under Dash and BusyBox ash with
+`migration-update`, `migration-repair`,
+`interrupted-preparation independent finalize`, and
+`teardown-ok independent finalize-interrupt`. The maintained gate registers
+both shells and also runs the activation cold Recovery fixture. The latter
+checks transaction identities, same-boot refusal, and recovery after a
+different recorded boot generation with disposable firmware paths.
 
 For standalone Repair scanner changes, run
 `sh dev-tools/tests/local/repair_sequential_scan_contract_test.sh [engine-path]`.

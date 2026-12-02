@@ -64,7 +64,7 @@ export R3B_TEST_RECOVERY_SHELL=$recovery_shell
 cat >"$root/r3b-cold-runner.sh" <<'COLD_RUNNER'
 #!/bin/sh
 set -eu
-  root=$1 controller_locks=$2 backup=$root/jffs/addons/mervlan_backups
+  root=$1 controller_locks=$2 interruption=$3 backup=$root/jffs/addons/mervlan_backups
   state=$root/state active=$root/jffs/addons/mervlan
   forward_stage=$backup/.mervlan.new.$(sed -n "s/^owner_pid=//p" "$state/update.journal")
   forward_old=$backup/.mervlan.old.$(sed -n "s/^owner_pid=//p" "$state/update.journal")
@@ -72,10 +72,11 @@ set -eu
   MERVLAN_RECOVERY_BACKUP_ROOT=$backup MERVLAN_RECOVERY_ACTIVE_ROOT=$active
   MERVLAN_RECOVERY_STATE_ROOT=$state MERVLAN_RECOVERY_TMP_ROOT=$root/independent-tmp
   MERVLAN_RECOVERY_LOCK_OVERRIDE=$controller_locks/r3b-independent/mervlan_maintenance.lock
-  MERVLAN_RECOVERY_SOURCE_ONLY=1 MERVLAN_MAINTENANCE_LOCK_OVERRIDE=$controller_locks/mervlan_maintenance.lock
+  MERVLAN_MAINTENANCE_LOCK_OVERRIDE=$controller_locks/mervlan_maintenance.lock
+  export MERVLAN_RECOVERY_BACKUP_ROOT MERVLAN_RECOVERY_ACTIVE_ROOT MERVLAN_RECOVERY_STATE_ROOT
+  export MERVLAN_RECOVERY_TMP_ROOT MERVLAN_RECOVERY_LOCK_OVERRIDE MERVLAN_MAINTENANCE_LOCK_OVERRIDE
   FIXTURE_LOCKDIR=$controller_locks FIXTURE_SHELL=$R3B_TEST_RECOVERY_SHELL
   mkdir -p "$MERVLAN_RECOVERY_TMP_ROOT" "${MERVLAN_RECOVERY_LOCK_OVERRIDE%/*}"
-  . "$backup/recover.sh"
   . "$root/runtime-fixture.sh"
   runtime_fixture_projection_reset "$root" "$root/expected-original" correct user1.asp || exit 1
   printf 'pass\n' >"$root/runtime-fault"
@@ -117,12 +118,43 @@ set -eu
   backup_id=$(sed -n 's/^backup_id=//p' "$root/r3b-interrupted-journal")
   tar -xzOf "$backup/$backup_id" original/.backup_state/mac/active.db >"$root/r3b-archive-active.db" || exit 1
   expected_active_mac=$(sha256sum "$root/r3b-archive-active.db" | cut -d ' ' -f1) || exit 1
-  recovery_combined_restore independent "$root/runtime/mac_shield.db" finalize || exit 1
+  reject() {
+    local wanted=$1 rc=0
+    shift
+    "$@" >"$root/cli-refusal.log" 2>&1 || rc=$?
+    [ "$rc" = "$wanted" ] && [ ! -e "$MERVLAN_RECOVERY_LOCK_OVERRIDE" ] || exit 1
+  }
+  reject 2 "$FIXTURE_SHELL" "$0" restore-combined
+  reject 2 "$FIXTURE_SHELL" "$0" restore-combined yes "$backup_id"
+  reject 2 "$FIXTURE_SHELL" "$0" restore-combined no
+  reject 1 command env LIB_UPDATE_STATE_LOADED=1 "$FIXTURE_SHELL" "$0" restore-combined yes
+  reject 1 "$FIXTURE_SHELL" "$0" restore "$backup_id" yes
+  reject 1 "$FIXTURE_SHELL" "$0" retire-target
+  cp "$0" "$root/foreign-recover.sh"
+  printf '\n# different running executable\n' >>"$root/foreign-recover.sh"
+  reject 1 "$FIXTURE_SHELL" "$root/foreign-recover.sh" restore-combined yes
+  cp "$backup/update_state.sh" "$root/foreign-reader.sh"
+  printf '\n# different cached reader\n' >>"$root/foreign-reader.sh"
+  reject 1 command env MERVLAN_RECOVERY_UPDATE_STATE_HELPER="$root/foreign-reader.sh" \
+    "$FIXTURE_SHELL" "$0" restore-combined yes
+  cmp -s "$root/r3b-interrupted-journal" "$MERV_UPDATE_JOURNAL" || exit 1
+  sha256sum -c "$root/r3b-retained-before" >/dev/null || exit 1
+  fence="$state/target-runtime.started"
+  IFS= read -r boot </proc/sys/kernel/random/boot_id
+  mkdir "$fence"
+  printf '%s|%s\n' "$boot" "$original_binding" >"$fence/boot"
+  reject 1 "$FIXTURE_SHELL" "$0" restore-combined yes
+  grep -Fq 'Reboot manually' "$root/cli-refusal.log" || exit 1
+  cmp -s "$root/r3b-interrupted-journal" "$MERV_UPDATE_JOURNAL" || exit 1
+  [ "$boot" != 00000000-0000-0000-0000-000000000000 ] || exit 1
+  printf '%s|%s\n' 00000000-0000-0000-0000-000000000000 "$original_binding" >"$fence/boot"
+  set -- restore-combined yes
+  . "$0" || exit 1
   merv_update_combined_read "$root/r3b-terminal-journal" || exit 1
   [ "$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION:$MERV_UPDATE_COMBINED_BINDING" = "reconciled:1:$original_binding" ] || exit 1
   [ ! -e "$forward_stage_state" ] && [ ! -e "$forward_old_state" ] &&
     [ ! -e "$MERVLAN_RECOVERY_BACKUP_ROOT/.mervlan.recovery" ] &&
-    [ ! -e "$MERV_UPDATE_QUIESCE_FILE" ] && [ ! -e "$MERV_UPDATE_JOURNAL" ] || exit 1
+    [ ! -e "$MERV_UPDATE_QUIESCE_FILE" ] && [ ! -e "$MERV_UPDATE_JOURNAL" ] && [ ! -e "$fence" ] || exit 1
   [ "$(sha256sum "$root/runtime/mac_shield.db" | cut -d ' ' -f1)" = "$expected_active_mac" ] || exit 1
   cmp -s "$root/r3b-trust-before" "$state/ssh_trust/known_hosts.v1" || exit 1
   diff -r "$root/expected-original" "$active" >/dev/null || exit 1
@@ -131,17 +163,17 @@ set -eu
   sha256sum -c "$root/r3b-controller-owners-before" >/dev/null || exit 1
   sha256sum -c "$root/r3b-retained-before" >/dev/null || exit 1
   sha256sum -c "$root/r3b-unrelated-before" >/dev/null || exit 1
-  if [ "$3" = between ]; then
+  if [ "$interruption" = between ]; then
     expected_order=$(printf 'forward-stage\nforward-old\nmarker\nquiesce\njournal')
   else
     expected_order=$(printf 'forward-old\nmarker\nquiesce\njournal')
   fi
   [ "$(cat "$order")" = "$expected_order" ] || exit 1
-  printf '%s\n' 'PASS independent cold Recovery restored authenticated original and retired exact forward slots before terminal records'
+  printf '%s\n' 'PASS public cold Recovery enforced CLI, identity and reboot gates, restored the original and retired the transaction in order'
 COLD_RUNNER
 chmod 700 "$root/r3b-cold-runner.sh"
 case "$engine" in
-  dash) dash "$root/r3b-cold-runner.sh" "$root" "$controller_locks" "$interruption" ;;
-  busybox) busybox sh "$root/r3b-cold-runner.sh" "$root" "$controller_locks" "$interruption" ;;
+  dash) dash -c "$(cat "$root/r3b-cold-runner.sh")" "$backup/recover.sh" "$root" "$controller_locks" "$interruption" ;;
+  busybox) busybox ash -c "$(cat "$root/r3b-cold-runner.sh")" "$backup/recover.sh" "$root" "$controller_locks" "$interruption" ;;
 esac
 

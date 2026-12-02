@@ -1414,6 +1414,10 @@ test_owner_lock_contract() {
     fail "generic original stale claim is retained for inspection"
   assert_ok "generic replacement owner releases after failed reclaim" \
     merv_owner_lock_release "$_tol_lock" replacement-owner
+  mkdir "$_tol_lock.mutation" || return 1
+  assert_rc 1 "retained mutation guard blocks fresh acquisition" \
+    merv_owner_lock_acquire "$_tol_lock" 0 0 owner-retained-guard
+  [ ! -e "$_tol_lock" ] && rmdir "$_tol_lock.mutation" || return 1
   rm -rf "${_tol_lock}.race-original" 2>/dev/null || return 1
 }
 

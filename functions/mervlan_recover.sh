@@ -1,11 +1,12 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_recover.sh || version="0.18"                 #
+#                - File: mervlan_recover.sh || version="0.20"                 #
 # ============================================================================ #
 # Standalone emergency recovery from a validated persistent MerVLAN backup.    #
 # This file must remain usable when /jffs/addons/mervlan is missing or broken.  #
 # ============================================================================ #
+# MerVLAN combined Update contract: owner-mutation-v1
 
 : "${MERVLAN_RECOVERY_BACKUP_ROOT:=/jffs/addons/mervlan_backups}"
 : "${MERVLAN_RECOVERY_ACTIVE_ROOT:=/jffs/addons/mervlan}"
@@ -131,7 +132,7 @@ recovery_lock_path_valid() {
     /tmp/mervlan_tmp/locks/mervlan_maintenance.lock|/tmp/mervlan_tmp/selftest.*/*) ;;
     *) return 1 ;;
   esac
-  case "$RECOVERY_LOCK" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+  case "$RECOVERY_LOCK" in */|*..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
   recovery_path_chain_safe "$RECOVERY_LOCK"
 }
 
@@ -227,7 +228,8 @@ recovery_lock_owner_state() {
     [ "$recovery_actual_start" = "$RECOVERY_OWNER_START" ] || { printf 'reused'; return 0; }
     kill -0 "$RECOVERY_OWNER_PID" 2>/dev/null && { printf 'live'; return 0; }
     printf 'unknown'
-  elif [ -e "/proc/$RECOVERY_OWNER_PID/stat" ]; then
+  elif kill -0 "$RECOVERY_OWNER_PID" 2>/dev/null ||
+       ! recovery_path_absent_authoritative "/proc/$RECOVERY_OWNER_PID"; then
     printf 'unknown'
   else
     printf 'dead'
@@ -246,7 +248,8 @@ recovery_lock_quarantine() {
   esac
   recovery_now_value=$(recovery_now 2>/dev/null) || return 1
   recovery_quarantine="${RECOVERY_LOCK}.quarantine.${recovery_quarantine_reason}.$$.${recovery_now_value}.${recovery_quarantine_attempt}"
-  recovery_path_chain_safe "$recovery_quarantine" || return 1
+  recovery_path_chain_safe "$recovery_quarantine" &&
+    recovery_path_absent_authoritative "$recovery_quarantine" || return 1
   mv "$RECOVERY_LOCK" "$recovery_quarantine" 2>/dev/null
 }
 
@@ -281,12 +284,40 @@ recovery_owner_v2_write_atomic() {
   mv -f "$recovery_tmp" "$RECOVERY_LOCK/owner" 2>/dev/null || { rm -f "$recovery_tmp" 2>/dev/null; return 1; }
 }
 
+# Keep this sibling guard compatible with lib_owner_lock.sh and Repair.
+# Never reclaim a guard left by an interrupted mutation.
+recovery_lock_mutate() {
+  local guard="$RECOVERY_LOCK.mutation" wait="$1" rc=0
+  shift
+  if ! mkdir "$guard" 2>/dev/null; then
+    if [ "$wait" != 1 ] || [ -L "$guard" ] || [ ! -d "$guard" ]; then
+      recovery_error "Recovery lock mutation guard unavailable: $guard"
+      return 1
+    fi
+    sleep 1
+    mkdir "$guard" 2>/dev/null || {
+      recovery_error "Recovery lock mutation guard unavailable: $guard"
+      return 1
+    }
+  fi
+  "$@" || rc=$?
+  rmdir "$guard" 2>/dev/null || {
+    recovery_error "Recovery lock mutation guard retained: $guard"
+    return 1
+  }
+  return "$rc"
+}
+
 recovery_acquire_lock() {
   recovery_lock_path_valid || { recovery_error "Unsafe recovery lock path; refusing to run."; return 1; }
   recovery_path_parent_prepare "$RECOVERY_LOCK" || {
     recovery_error "Recovery lock parent is unavailable or obstructed; refusing to run."
     return 1
   }
+  recovery_lock_mutate 0 recovery_acquire_lock_locked
+}
+
+recovery_acquire_lock_locked() {
   recovery_attempt=0
   while ! mkdir "$RECOVERY_LOCK" 2>/dev/null; do
     recovery_lock_state=$(recovery_lock_owner_state)
@@ -329,6 +360,10 @@ recovery_acquire_lock() {
 recovery_release_lock() {
   [ "$RECOVERY_LOCK_OWNED" = "1" ] || return 0
   recovery_lock_path_valid || return 1
+  recovery_lock_mutate 1 recovery_release_lock_locked
+}
+
+recovery_release_lock_locked() {
   [ ! -L "$RECOVERY_LOCK" ] && [ -d "$RECOVERY_LOCK" ] || return 1
   [ ! -L "$RECOVERY_LOCK/owner" ] && [ -f "$RECOVERY_LOCK/owner" ] || return 1
   recovery_owner_v2_read "$RECOVERY_LOCK/owner" || return 1
@@ -576,6 +611,10 @@ recovery_load_update_state() {
       case "$cache_status" in
         0) ;;
         2) # Legacy in-flight transaction written by the fixed RC3 controller.
+          if [ "${1:-}" = combined-independent ] && [ "${MERVLAN_RECOVERY_SOURCE_ONLY:-0}" != 1 ]; then
+            recovery_error "This transaction requires its original Recovery procedure and cached executable."
+            return 1
+          fi
           digest=$(recovery_update_digest "$RECOVERY_UPDATE_STATE_HELPER") || return 1
           case "$digest" in
             6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284|\
@@ -2808,7 +2847,7 @@ recovery_combined_restore_locked() {
   return 3
 }
 
-# Dormant, source-only. Status 3 reports verified files. Status 4 additionally
+# Internal file/runtime modes are source-only. Status 3 reports verified files. Status 4 additionally
 # reports verified runtime for this execution. Both retain Recovery evidence.
 # Finalize returns zero after verified terminal retirement.
 recovery_combined_restore() {
@@ -2818,7 +2857,7 @@ recovery_combined_restore() {
   local run workspace archive_hash id backup_hash meta_hash original_pid original_start original_nonce stat path header
   local runtime_fence="$MERVLAN_RECOVERY_STATE_ROOT/target-runtime.started"
   local runtime_fence_state=absent runtime_fence_boot= runtime_boot_id=
-  [ "${MERVLAN_RECOVERY_SOURCE_ONLY:-0}" = 1 ] || return 1
+  [ "${MERVLAN_RECOVERY_SOURCE_ONLY:-0}" = 1 ] || [ "$context:$runtime" = independent:finalize ] || return 1
   case "$context" in live|independent) ;; *) return 1 ;; esac
   case "$runtime" in files|runtime|finalize) ;; *) return 1 ;; esac
   case "$MERVLAN_RECOVERY_ACTIVE_ROOT" in /|/jffs|/jffs/addons|/tmp|'') return 1 ;; esac
@@ -2976,6 +3015,7 @@ Usage:
   recover.sh list
   recover.sh update-status
   recover.sh retire-target
+  recover.sh restore-combined yes
   recover.sh check <archive-id>
   recover.sh extract-original-mac <archive-id> <new-original-mac.directory-in-recovery-tmp>
   recover.sh restore <archive-id> [yes]
@@ -3003,6 +3043,22 @@ case "$1" in
   list) recovery_list ;;
   update-status) recovery_show_update_state ;;
   retire-target) [ "$#" -eq 1 ] && recovery_retire_target independent ;;
+  restore-combined)
+    if [ "$#" -ne 2 ] || [ "$2" != yes ]; then
+      recovery_error "Usage: recover.sh restore-combined yes"
+      exit 2
+    fi
+    if [ -n "${LIB_UPDATE_STATE_LOADED+x}${LIB_MAINTENANCE_RECOVERY_LOADED+x}" ]; then
+      recovery_error "Start combined Recovery in a clean shell without preloaded readers."
+      exit 1
+    fi
+    if recovery_combined_restore independent /tmp/mervlan_tmp/mac_shield.db finalize; then
+      recovery_log "Original installation and runtime verified. Combined Recovery completed."
+    else
+      recovery_error "Combined Recovery refused or incomplete. Review the diagnostics and run recover.sh update-status before retrying."
+      exit 1
+    fi
+    ;;
   check) [ -n "$2" ] || { recovery_usage >&2; exit 1; }; trap recovery_readonly_cleanup EXIT; recovery_check "$2" ;;
   extract-original-mac)
     trap recovery_readonly_cleanup EXIT

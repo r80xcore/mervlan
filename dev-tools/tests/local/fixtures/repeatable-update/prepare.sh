@@ -15,7 +15,7 @@ target=$root/pkg/mervlan-corrected
 git archive HEAD functions settings templates www docs install.sh uninstall.sh mervlan.asp changelog.txt | tar -xf - -C "$target"
 for path in install.sh uninstall.sh functions/update_mervlan.sh functions/update_mervlan_repair.sh \
   functions/mervlan_recover.sh functions/mervlan_boot.sh functions/hw_probe.sh \
-  functions/sync_nodes.sh settings/mac_shield_snapshot.sh; do
+  functions/sync_nodes.sh settings/mac_shield_snapshot.sh settings/lib_owner_lock.sh; do
   cp -p "$path" "$target/$path"
 done
 while IFS=' ' read -r mode rel; do
@@ -30,13 +30,16 @@ for path in install.sh uninstall.sh functions/mervlan_boot.sh functions/hw_probe
   cat "$changed/$path.fixture" >"$changed/$path"
   rm "$changed/$path.fixture"
 done
+printf '\n# Compatible target owner library with a distinct byte identity.\n' >>"$changed/settings/lib_owner_lock.sh"
 printf '\n_merv_fixture_snapshot_revision() { printf "%s\\n" compatible; }\n' >>"$changed/settings/mac_shield_snapshot.sh"
 tar --owner=0 --group=0 -czf "$root/first.tgz" -C "$root/pkg" mervlan-corrected
 tar --owner=0 --group=0 -czf "$root/changed.tgz" -C "$root/pkg" mervlan-changed
 cp -a "$root/pkg/mervlan-corrected" "$root/pkg/mervlan-incompatible"
 sed -i 's/install-reinstall-v2/install-reinstall-v3/' "$root/pkg/mervlan-incompatible/install.sh"
 tar --owner=0 --group=0 -czf "$root/incompatible.tgz" -C "$root/pkg" mervlan-incompatible
-cp -p functions/update_mervlan.sh "$root/controller.sh"
+# Bootstrap the historical B0 fixture with the last pre-guard controller.
+# The remaining transitions run the corrected, installed controllers.
+git show 2399992eb8240107f1d2894f5d643aba6a4456a6:functions/update_mervlan.sh >"$root/controller.sh"
 cat >"$root/bin/nvram" <<'NVRAM'
 #!/bin/sh
 case "$1:$2" in

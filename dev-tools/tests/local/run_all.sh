@@ -36,7 +36,7 @@ run_shell_cases() {
 	case "${1##*/}" in
 		update_m3_activation_cold_recovery_test.sh)
 			for _engine in dash busybox; do
-				run_fixture "$TEST_DIR/update_m3_r3a_target_assembly_test.sh" "$_engine" present activation || return
+				M3_PUBLIC_COLD_RECOVERY=1 run_fixture "$TEST_DIR/update_m3_r3a_target_assembly_test.sh" "$_engine" present activation || return
 				# The live-rollback part of the producer has already retired
 				# its own transaction. Both cold cases consume snapshots.
 				cp -a "$FIXTURE_ROOT/r3b-independent" "$FIXTURE_ROOT/r3b-between" &&
@@ -44,6 +44,16 @@ run_shell_cases() {
 				sed -i "s|^tmp_base=$FIXTURE_ROOT/r3b-independent/|tmp_base=$FIXTURE_ROOT/r3b-between/|" "$FIXTURE_ROOT/r3b-between/state/update.journal" || return
 				sh "$1" "$_engine" "$FIXTURE_ROOT/r3b-between" "$FIXTURE_LOCKS/r3b-between" between || return
 				sh "$1" "$_engine" "$FIXTURE_ROOT/r3b-independent" "$FIXTURE_LOCKS/r3b-controller" installed || return
+			done ;;
+		update_m3_baseline_test.sh)
+			sh "$1" || return
+			_baseline_test=$1
+			for _engine in dash busybox; do
+				[ "$_engine" = dash ] && set -- dash "$_baseline_test" || set -- busybox ash "$_baseline_test"
+				"$@" migration-update &&
+					"$@" migration-repair &&
+					"$@" interrupted-preparation independent finalize &&
+					"$@" teardown-ok independent finalize-interrupt || return
 			done ;;
 		update_m3_activation_fault_test.sh|update_m3_p2_authority_test.sh)
 			sh "$1" dash && sh "$1" busybox ;;

@@ -31,19 +31,33 @@ A change to the cohort needs coordinated publisher and Repair-engine support.
 A change to the boot wrapper needs renewed approval of its early format-2
 fence, which must hold even during mixed-generation publication and boot.
 
+Update 0.113 requires the mutation guard in its original owner library and
+the `owner-mutation-v1` contract in the target owner library, Repair, and
+Recovery. Original and target bytes remain transaction-bound, and compatible
+targets may have different file digests. The guard protects cooperating
+versions that implement it. Finish any pre-guard transaction with its bound
+Recovery under operational isolation before switching generations. A
+pre-guard executable left running can bypass the guard.
+
 The B0 qualification below is historical. Luna's maintained gate of 140
 shell and 5 Node scripts, including the additional cold-Recovery evidence,
 applied to the earlier pinned controller. B0 remains a test fixture.
-The current CLI has focused host coverage under Dash and BusyBox ash for
-consecutive combined Updates, changed compatible runtime code, and
-configured-node stage and fleet admission with simulated child outcomes.
+Independent focused QC passed the owner-mutation candidate. The
+exact-generation migration components passed under Dash and BusyBox ash.
+Ordinary Update 0.112 with `--repair=off` is the selected MAIN migration,
+pending native qualification of activation and configured NODE settlement.
+After migration, verify the bytes and modes of cached `recover.sh`,
+`update_state.sh`, and `recovery_state.sh` against the installed generation.
+Backup inventory can finish successfully after a cache copy failure. Run
+`update_mervlan.sh inventory rc3-migration` after settlement if a refresh is
+needed, and repeat the identity checks.
+
 The maintained [repeatability test](../tests/local/update_m3_repeatable_target_test.sh)
-uses private Linux namespaces and the actual CLI. It exits 77 when namespace
-creation is unavailable. The local gate reports that result as inconclusive
-and includes it in the skip count. The [fleet contract test](../tests/local/update_m3_target_fleet_contract_test.sh)
+uses private Linux namespaces and the actual CLI. It remains inconclusive on
+the development host, which refuses namespace creation. The local gate
+reports exit 77 in the skip count. The [fleet contract test](../tests/local/update_m3_target_fleet_contract_test.sh)
 exercises stage binding and dispatch admission without contacting a node.
-Independent host qualification of this revision is complete; combined XT8
-qualification remains pending. Combined Update is currently a CLI workflow.
+Combined Update remains a CLI workflow with native qualification pending.
 
 ## M3-R4B fleet handoff
 
@@ -105,8 +119,16 @@ retain that same rollback path. A nonzero boot action result after teardown
 admission leaves completion unconfirmed. The controller preserves evidence
 and directs the operator to reboot manually before the dedicated combined
 Recovery procedure. The reboot instruction is procedural at activation zero.
-The cached `recover.sh update-status` inspects the retained journal, and
-ordinary `recover.sh restore` refuses combined state.
+The cached `recover.sh update-status` inspects the retained journal.
+Recovery 0.20 exposes the independent finalize path as
+`/bin/sh /jffs/addons/mervlan_backups/recover.sh restore-combined yes`.
+Start it in a fresh shell. The transaction authenticates the executable,
+readers, and backup before recovery. The engine verifies MAIN runtime and
+retires the transaction before reporting success. Ordinary
+`recover.sh restore` refuses combined state. For an older in-flight
+transaction, retain its bound cached executable and use its original
+procedure. When Update reports unconfirmed teardown or Recovery reports a
+same-boot runtime fence, reboot manually before retrying.
 
 The runtime and finalization phases own their own rollback attempts.
 An uncertain runtime interruption retains the boot fence for

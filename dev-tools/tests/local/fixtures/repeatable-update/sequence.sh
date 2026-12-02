@@ -15,7 +15,7 @@ update "$live/functions/update_mervlan.sh" changed adaptive
 FULL=1 /bin/sh /qualification/pkg/mervlan-corrected/functions/update_mervlan_repair.sh local /qualification/first.tgz
 update "$live/functions/update_mervlan.sh" changed full
 for path in install.sh uninstall.sh functions/mervlan_boot.sh functions/hw_probe.sh \
-  functions/sync_nodes.sh settings/mac_shield_snapshot.sh; do
+  functions/sync_nodes.sh settings/mac_shield_snapshot.sh settings/lib_owner_lock.sh; do
   cmp -s "$live/$path" "/qualification/pkg/mervlan-changed/$path"
 done
 backups=/jffs/addons/mervlan_backups

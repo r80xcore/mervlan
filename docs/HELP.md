@@ -1027,6 +1027,26 @@ retry. The accepted standalone R3-R2 Repair was qualified on an XT8 MAIN for
 the reported success and selective-repair scenarios. The controlled rollback
 following the eighth publication was not executed in that campaign.
 
+#### Independent Combined Update Recovery
+
+On MAIN, use the transaction-bound cached Recovery executable. Run
+`update-status` in a fresh shell, follow any manual reboot instruction from
+Update or Recovery, then explicitly confirm restoration:
+
+```sh
+/bin/sh /jffs/addons/mervlan_backups/recover.sh update-status
+/bin/sh /jffs/addons/mervlan_backups/recover.sh restore-combined yes
+```
+
+The authenticated transaction selects the original backup. A zero exit
+means the original MAIN installation and runtime were verified and the
+transaction retired. If recovery is refused or incomplete, retain the
+cache, journal, backups, and diagnostics. Inspect the reported reason
+before retrying. For a committed target awaiting retirement, use
+`retire-target`. A transaction started with an earlier cached executable
+must use its original recovery procedure. Replacing the cache during an
+unresolved transaction breaks the identity binding.
+
 #### Backup
 
 | Command | What it does |

@@ -25,11 +25,18 @@ runtime=${3:-files}
 case "$rollback" in ''|live|independent) ;; *) exit 2 ;; esac
 case "$rollback:$runtime" in *:files|:runtime|live:runtime|live:runtime-faults|live:runtime-projection|live:finalize|independent:runtime|independent:runtime-retry|independent:runtime-projection|independent:runtime-projection-retry|independent:finalize|independent:finalize-interrupt) ;; *) exit 2 ;; esac
 case "$scenario" in
+  migration-update|migration-repair) [ "$rollback:$runtime" = :files ] || exit 2 ;;
   normal|pre-write|post-rename|adaptive|full|interrupted-preparation|before-first|prepare-fail|prefix|adaptive-prefix|owner-lost|final-fail|wrong-plan|bad-result|archive-damaged|stage-damaged|backup-damaged) ;;
   teardown-ok|teardown-unconfirmed|teardown-backup|teardown-runner|teardown-library|teardown-barrier|teardown-nonzero|teardown-residual|teardown-partial|teardown-interrupt|teardown-mac) ;;
   *) exit 2 ;;
 esac
 live=$root/jffs/addons/mervlan
+case "$scenario" in
+  migration-*)
+    "$shell" "$repo/dev-tools/tests/local/fixtures/rc3-migration/prepare.sh" \
+      "$repo" "$root" "$fixture_locks" "$shell" "$scenario"
+    ;;
+  *)
 mkdir -p "$live" "$root/build" "$root/backups/mervlan.repair.retained"
 b0=$repo/dev-tools/tests/local/fixtures/b0
 git -C "$repo" archive f84b598929aa7fd5ce96b3500dfeb5113e576e05 \
@@ -189,6 +196,14 @@ sed "s|/tmp/mervlan_tmp/locks|$fixture_locks|g; s|/jffs/addons/mervlan_state|$ro
     }
   ' >"$root/host-engine"
 cat "$root/host-engine" >"$engine"
+case "$rollback:$runtime:${M3_PUBLIC_COLD_RECOVERY:-0}" in
+  independent:finalize*:0|*:*:1)
+    # Relocate the firmware MAC path before the target digest is bound.
+    sed 's@independent /tmp/mervlan_tmp/mac_shield.db finalize@independent "${MERVLAN_RECOVERY_TMP_ROOT%/*}/runtime/mac_shield.db" finalize@' \
+      "$target/functions/mervlan_recover.sh" >"$root/fixture-recover.sh"
+    cat "$root/fixture-recover.sh" >"$target/functions/mervlan_recover.sh"
+    ;;
+esac
 printf '\nHost fixture target differs from the installed release.\n' >>"$target/changelog.txt"
 tar -czf "$root/target.tar.gz" -C "$root/build" mervlan-b0-target
 printf '#!/bin/sh\nprintf "unexpected retained helper execution\\n" >"%s"\nexit 99\n' \
@@ -202,6 +217,8 @@ printf '#!/bin/sh\nprintf "unexpected stale cache execution\\n" >"%s"\nexit 99\n
 chmod 700 "$root/backups/recover.sh"
 printf ':\n' >"$root/backups/update_state.sh"
 chmod 600 "$root/backups/update_state.sh"
+    ;;
+esac
 
 up=$repo/functions/update_mervlan.sh
 {
@@ -252,6 +269,12 @@ BACKUP_DIR=$TMP_BASE/backup
 ARCHIVE=$TMP_BASE/mervlan.tar.gz RAW_ARCHIVE=$TMP_BASE/mervlan.tar
 STAGE_DIR=$TMP_BASE/stage UPDATE_ORIGINAL_DIR=$TMP_BASE/original
 MERVLAN_BACKUP_DIR=$root/backups
+case "$scenario" in
+  migration-*)
+    MERV_STATE_ROOT=${MERV_BASE%/*}/mervlan_state
+    MERVLAN_BACKUP_DIR=${MERV_BASE%/*}/mervlan_backups
+    ;;
+esac
 MERVLAN_BACKUP_DIR_OVERRIDE=$MERVLAN_BACKUP_DIR
 MERV_MAINTENANCE_RECOVERY_ROOT=$MERVLAN_BACKUP_DIR
 MERVLAN_PUBLIC_ROOT_OVERRIDE=$root/public
@@ -389,6 +412,21 @@ if [ "$scenario" = interrupted-preparation ]; then
 fi
 update_m3_prepare_prepublication || exit 1
 [ "${UPDATE_M3_PREPUBLICATION_READY:-0}" = 1 ] && [ "${UPDATE_M3_BOOT_READY:-0}" = 1 ]
+case "$scenario" in
+  migration-*)
+    step=migration-original-side
+    type merv_owner_lock_mutate >/dev/null
+    [ "${UPDATE_M3_ORIGINAL_READY:-0}" = 1 ]
+    update_m3_original_code_valid || exit 1
+    update_m3_publication_recovery_ready || exit 1
+    [ "$(sed -n '1p' "$MERV_UPDATE_JOURNAL")" = format=1 ]
+    sha256sum -c "$root/retained.sha256" >/dev/null
+    merv_update_quiesce_clear && merv_update_journal_clear &&
+      merv_owner_lock_release "$UPDATE_MAINTENANCE_LOCK" "$MERV_UPDATE_OWNER_NONCE" || exit 1
+    printf '%s\n' "PASS $scenario reached guarded original preparation before Repair delegation"
+    exit 0
+    ;;
+esac
 printf '%s\n' 'PASS genuine original preparation, private boot launcher and inventory cache refresh'
 if [ "$scenario" = interrupted-preparation ]; then
   journal_hash=$(update_m3_sha256 "$MERV_UPDATE_JOURNAL")
@@ -898,7 +936,6 @@ cold_restore() {
     MERVLAN_RECOVERY_ACTIVE_ROOT=$1/jffs/addons/mervlan
     MERVLAN_RECOVERY_STATE_ROOT=$1/state
     MERVLAN_RECOVERY_LOCK_OVERRIDE=$3/mervlan_maintenance.lock
-    MERVLAN_RECOVERY_SOURCE_ONLY=1
     sync() {
       if [ "$recovery_scenario" = interrupted-preparation ] &&
          [ ! -e "$root/promotion-sync-failed" ] &&
@@ -909,11 +946,11 @@ cold_restore() {
       fi
       /bin/sync
     }
-    cmp -s "$MERVLAN_RECOVERY_BACKUP_ROOT/recover.sh" "$2/functions/mervlan_recover.sh"
-    . "$MERVLAN_RECOVERY_BACKUP_ROOT/recover.sh"
-    if [ "$5" != files ]; then . "$root/runtime-fixture.sh"; fi
-    recovery_combined_restore independent "$1/runtime/mac_shield.db" "$runtime_mode"
-    ' cold "$root" "$repo" "$fixture_locks" "$shell" "$1" "$scenario" &
+    cmp -s "$0" "$root/fixture-recover.sh"
+    . "$root/runtime-fixture.sh"
+    set -- restore-combined yes
+    . "$0"
+    ' "$root/backups/recover.sh" "$root" "$repo" "$fixture_locks" "$shell" "$1" "$scenario" &
     recovery_pid=$!
     printf '%s\n' "$recovery_pid" >"$root/recovery.pid"
     recovery_rc=0
@@ -930,7 +967,6 @@ cold_restore() {
     MERVLAN_RECOVERY_ACTIVE_ROOT=$1/jffs/addons/mervlan
     MERVLAN_RECOVERY_STATE_ROOT=$1/state
     MERVLAN_RECOVERY_LOCK_OVERRIDE=$3/mervlan_maintenance.lock
-    MERVLAN_RECOVERY_SOURCE_ONLY=1
     sync() {
       if [ "$recovery_scenario" = interrupted-preparation ] &&
          [ ! -e "$root/promotion-sync-failed" ] &&
@@ -941,11 +977,19 @@ cold_restore() {
       fi
       /bin/sync
     }
+    if [ "$runtime_mode" = finalize ]; then
+      cmp -s "$0" "$root/fixture-recover.sh"
+      . "$root/runtime-fixture.sh"
+      set -- restore-combined yes
+      . "$0"
+      exit $?
+    fi
+    MERVLAN_RECOVERY_SOURCE_ONLY=1
     cmp -s "$MERVLAN_RECOVERY_BACKUP_ROOT/recover.sh" "$2/functions/mervlan_recover.sh"
     . "$MERVLAN_RECOVERY_BACKUP_ROOT/recover.sh"
     if [ "$5" != files ]; then . "$root/runtime-fixture.sh"; fi
     recovery_combined_restore independent "$1/runtime/mac_shield.db" "$runtime_mode"
-  ' cold "$root" "$repo" "$fixture_locks" "$shell" "$1" "$scenario"
+  ' "$root/backups/recover.sh" "$root" "$repo" "$fixture_locks" "$shell" "$1" "$scenario"
 }
 
 assert_reconciled_admission_blocked() {

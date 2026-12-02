@@ -37,6 +37,13 @@ avoid sourcing the same library repeatedly.
 - Load `lib_owner_lock.sh` before generic lock acquire/release or v2 owner
   parsing. Its five-field `owner` record is authoritative; compatibility
   sidecars are not parsed for liveness or reclaim.
+- Ownership mutations take an exclusive sibling `<lock>.mutation` directory
+  before classifying a stale owner, publishing a claim, or removing one.
+  Standalone Repair and cached Recovery implement the same guard locally.
+  The guard is held only during a mutation and has no automatic takeover.
+  Interruption can retain the guard, canonical claim, or quarantine. Reconcile
+  a retained guard only with all mutators and their children quiesced, or
+  after a reboot clears the volatile lock root. Retain the ownership evidence.
 - Load `lib_action_lock.sh` for action enter/export/leave. Parent context must
   match PID/start/nonce and must not fall back to self-acquisition.
 - Load `lib_mervqt.sh` before using DHCP Hold or exact rule functions. DHCP

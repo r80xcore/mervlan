@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.112"                  #
+#                - File: update_mervlan.sh || version="0.113"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -2680,8 +2680,8 @@ merv_update_legacy_journal_path || {
 # The service-event handler locks individual event names, so it cannot by
 # itself prevent an update and a restore from running at the same time. The
 # owner library validates the full parent chain before creating anything.
-if ! type merv_owner_lock_acquire >/dev/null 2>&1; then
-	fail_update lock "Owner-aware maintenance lock support is unavailable"
+if ! type merv_owner_lock_mutate >/dev/null 2>&1; then
+	fail_update lock "Compatible maintenance lock mutation support is unavailable"
 fi
 if merv_owner_lock_acquire "$UPDATE_MAINTENANCE_LOCK" 1800 2 "mervlan_maintenance"; then
 	UPDATE_MAINTENANCE_LOCK_OWNED="1"
@@ -3072,6 +3072,9 @@ install.sh install-reinstall-v2 executable
 uninstall.sh uninstall-reinstall-v1 executable
 functions/mervlan_boot.sh boot-actions-v1 executable
 functions/hw_probe.sh hardware-readback-v1 executable
+settings/lib_owner_lock.sh owner-mutation-v1 library
+functions/mervlan_recover.sh owner-mutation-v1 executable
+functions/update_mervlan_repair.sh owner-mutation-v1 executable
 functions/sync_nodes.sh fleet-sync-v1 executable
 settings/mac_shield_snapshot.sh fleet-mac-v1 library
 M3_TARGET_RUNTIME

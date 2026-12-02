@@ -1604,7 +1604,8 @@ export M3_R3A_ASSERTIONS=$tmp/assertions.sh
 M3_R3C_PROFILE_SOURCE=$tmp/r3c-profile-functions.sh
 export M3_R3C_PROFILE_SOURCE
 awk -v mode="$mode" '
-  { if (mode == "activation" && NR > 44) gsub(/\$root\/backups/, "$root/jffs/addons/mervlan_backups") }
+  /^printf .*PASS complete installed baseline/ { standalone_done=1 }
+  { if (mode == "activation" && standalone_done) gsub(/\$root\/backups/, "$root/jffs/addons/mervlan_backups") }
   /^mkdir "\$root\/repair-proc"/ && mode == "activation" { sub(/^mkdir /, "mkdir -p "); print; print "chmod 700 \"$root/jffs/addons/mervlan_backups\""; next }
   /^\[ -z "\$\(ls -A "\$root\/jffs\/addons\/mervlan_backups"\)" \]$/ && mode == "activation" { print; print "mkdir -p \"$root/jffs/addons/mervlan_backups/mervlan.repair.retained\""; next }
   /^repo=/ { print "repo=$M3_R3A_REPO"; next }
