@@ -50,10 +50,14 @@ through the historical Python harness in the reference checkout.
 
 For standalone Repair scanner changes, run
 `sh dev-tools/tests/local/repair_sequential_scan_contract_test.sh [engine-path]`.
-The fixture starts a later synthetic mutator while an earlier PID is being
-read. Initial admission, post-acquisition admission and publication must all
-refuse. Keep the per-PID read and inspection in order. A batch grep shortlist
-can pre-read the later PID and miss this transition.
+The fixture runs under Dash and BusyBox ash. It starts a later synthetic
+mutator while an earlier PID is being read and checks exclusion during
+initial admission, post-acquisition admission, and publication. It also
+covers process exit, PID reuse, the admission budget, runtime lock drain,
+and delegated action ownership. Keep the per-PID inspection in order so
+the scanner sees a writer that starts before its PID is inspected.
+Run `sh dev-tools/tests/local/repair_maintenance_admission_race_test.sh`
+for Heal's deferral and lock cleanup when maintenance wins the race.
 
 ## 2. Static shell checks
 

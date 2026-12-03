@@ -1,5 +1,5 @@
 #!/bin/sh
-# MerVLAN sequential Update manager, version 0.2.
+# MerVLAN sequential Update manager, version 0.3.
 # The action lock spans the request. Each worker owns maintenance in turn.
 
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -89,7 +89,48 @@ case "$mode" in adaptive) full=0 ;; full) full=1 ;; esac
 # the same kind of lock and gives both workers the authenticated parent tuple.
 unset LIB_IDENTITY_LOADED LIB_OWNER_LOCK_LOADED LIB_ACTION_LOCK_LOADED
 . "$MERV_BASE/settings/lib_action_lock.sh" || refuse 'Action ownership is unavailable. Use standalone Repair if the installed libraries are damaged.'
-merv_action_lock_enter "$action_lock" || refuse 'Another action owns admission or its owner is unverifiable.'
+enter_update_action() {
+    local started= uptime unused now
+    case "${MERV_ACTION_LOCK_PARENT_HELD:-0}:${MERV_ACTION_LOCK_PARENT_PID:-}:${MERV_ACTION_LOCK_PARENT_START:-}:${MERV_ACTION_LOCK_PARENT_NONCE:-}" in
+        1:*) merv_action_lock_enter "$action_lock"; return $? ;;
+        0:::) ;;
+        *) return 1 ;;
+    esac
+    merv_action_lock_enter "$action_lock" && return 0
+    while merv_owner_lock_state "$action_lock" >/dev/null; do
+        case "$MERV_OWNER_LOCK_STATE" in
+            live) ;;
+            absent|dead|reused)
+                # The owner may have released before the first recheck.
+                if [ -z "$started" ]; then
+                    merv_action_lock_enter "$action_lock"
+                    return $?
+                fi
+                ;;
+            *) return 1 ;;
+        esac
+        IFS=' ' read -r uptime unused </proc/uptime || return 1
+        now=${uptime%%.*}
+        case "$now" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+        [ "${#now}" -le 9 ] || return 1
+        if [ -z "$started" ]; then
+            started=$now
+            printf '[MerVLAN Update] Waiting for a verified action owner to release admission.\n' >&2
+        fi
+        [ "$now" -ge "$started" ] || return 1
+        [ "$((now - started))" -lt 120 ] || refuse 'Timed out waiting for the action owner after 120 seconds.'
+        if [ "$MERV_OWNER_LOCK_STATE" != live ]; then
+            merv_action_lock_enter "$action_lock" && return 0
+            # Another owner can win after the idle check. Only a verified
+            # live owner justifies waiting again.
+            merv_owner_lock_state "$action_lock" >/dev/null &&
+                [ "$MERV_OWNER_LOCK_STATE" = live ] || return 1
+        fi
+        sleep 1 || return 1
+    done
+    return 1
+}
+enter_update_action || refuse 'Another action owns admission or its owner is unverifiable.'
 action_mode=$MERV_ACTION_LOCK_MODE action_nonce=$MERV_ACTION_LOCK_NONCE action_start=$MERV_ACTION_LOCK_START
 cleanup() {
     cleanup_status=$?

@@ -48,12 +48,12 @@ cat >"$root/hold-owner" <<'HOLD'
 root=$1
 MERV_BASE=$root/addons/mervlan
 . "$MERV_BASE/settings/lib_owner_lock.sh"
-lock=$root/tmp/locks/mervlan_maintenance.lock
+lock=$root/tmp/locks/${3:-mervlan_maintenance}.lock
 merv_owner_lock_acquire "$lock" 0 0 fixture || exit 1
 : >"$root/owner-ready"
 if [ "${2:-}" = wait-log ]; then
   for delay in $(seq 1 100); do
-    grep -q 'reason=live_owner' "$root/output" 2>/dev/null && break
+    grep -Eq 'reason=live_owner|Waiting for a verified action owner' "$root/output" 2>/dev/null && break
     sleep 0.05
   done
 else
@@ -98,6 +98,13 @@ find "$stage" -name '*.sh' -type f -print | while IFS= read -r script; do
     s|MERV_REPAIR_PROC_ROOT:=/proc|MERV_REPAIR_PROC_ROOT:=$root/scan-proc|g;
     s|MERV_REPAIR_TMP_ROOT:=/tmp}|MERV_REPAIR_TMP_ROOT:=$root/tmp}|g" "$script"
 done
+ln -s /proc/uptime "$root/manager-uptime"
+sed -i "s|</proc/uptime|<'$root/manager-uptime'|; /^enter_update_action() {/i\
+sleep() { \\
+  if [ -L '$root/manager-uptime' ]; then /bin/sleep \"\$@\"; else \\
+    IFS='. ' read -r tick rest <'$root/manager-uptime' && \\
+      printf '%s.00 0.00\\\\n' \"\$((tick + 30))\" >'$root/manager-uptime'; fi; \\
+}" "$stage/functions/update_mervlan_manager.sh"
 sed -i "/^    PUBLISHED=/i\    [ \"\$(cat '$root/fault' 2>/dev/null)\" != repair-write ] || return 1" "$stage/functions/update_mervlan_repair.sh"
 cat >>"$stage/settings/lib_ssh.sh" <<SSH
 merv_node_list() { printf '%s\n' '1 192.0.2.1'; }
@@ -176,6 +183,18 @@ prepare() {
 run_update() {
   PATH="$root/bin:/usr/bin:/bin" "$root/bin/sh" "$base/functions/update_mervlan.sh" "$@" >"$root/output" 2>&1
 }
+run_manager() {
+  PATH="$root/bin:/usr/bin:/bin" "$root/bin/sh" "$base/functions/update_mervlan_manager.sh" "$@" >"$root/output" 2>&1
+}
+start_action_holder() {
+  "$root/hold-owner" "$root" wait-log mervlan_action &
+  holder=$!
+  for delay in $(seq 1 100); do
+    [ ! -f "$root/owner-ready" ] || return 0
+    sleep 0.05
+  done
+  fail 'fixture action owner did not publish'
+}
 assert_locks_clear() {
   for lock in mervlan_action mervlan_maintenance mervlan_manager; do
     [ ! -e "$root/tmp/locks/$lock.lock" ] || fail "stale $lock"
@@ -199,7 +218,10 @@ prepare
 printf '\n# older owner code\n' >>"$base/settings/lib_owner_lock.sh"
 sed -i 's/target-updater/old-updater/' "$base/functions/update_mervlan.sh"
 printf '%s\n' old-cache >"$backups/update_state.sh"
+start_action_holder
 run_update update refs/heads/example --logs=clear --repair=adaptive || fail Adaptive
+wait "$holder"
+grep -q 'Waiting for a verified action owner' "$root/output" || fail 'Adaptive did not exercise Manager entry contention'
 grep -q 'replaced=2 ' "$root/output" || fail 'Adaptive did not repair the updater and owner'
 grep -qx old-updater "$root/trace" && grep -qx target-updater "$root/trace" || fail 'fresh target updater did not run'
 grep -qx teardown-previous "$root/trace" && grep -qx sync-node "$root/trace" || fail 'runtime settlement'
@@ -212,7 +234,7 @@ for file in changelog.txt mervlan.asp www/index.html functions/update_mervlan_re
   [ "$(stat -c %a "$base/$file")" = 644 ] || fail "bad mode $file"
 done
 assert_locks_clear
-pass 'pinned Adaptive runs repaired updater and owner, refreshes cache, keeps logs and modes'
+pass 'pinned Adaptive waits at Manager entry and runs the repaired updater, preserving logs and modes'
 
 for repair_mode in off adaptive; do
   for selector in dev example main refs/tags/v0.53.29 "$sha" local; do
@@ -254,12 +276,70 @@ done
 
 prepare
 printf '#!/bin/sh\nexit 91\n' >"$base/functions/update_mervlan.sh"
-PATH="$root/bin:/usr/bin:/bin" "$root/bin/sh" "$base/functions/update_mervlan_manager.sh" \
-  local "$archive" --repair=full >"$root/output" 2>&1 || fail Full
+start_action_holder
+run_manager local "$archive" --repair=full || fail Full
+wait "$holder"
+grep -q 'Waiting for a verified action owner' "$root/output" || fail 'Full did not exercise Manager entry contention'
 grep -q 'replaced=58 ' "$root/output" && [ ! -s "$root/network" ] &&
   grep -qx target-updater "$root/trace" || fail 'Full did not repair the broken updater from the offline archive'
 assert_locks_clear
-pass 'Full local Repair and Update use the frozen archive'
+pass 'Full waits at Manager entry and uses the frozen offline archive'
+
+action="$root/tmp/locks/mervlan_action.lock"
+assert_manager_refusal() {
+  if [ -f "$root/original-action" ]; then
+    cmp -s "$root/original-action" "$action/owner" || fail 'Manager changed the existing owner'
+  else
+    [ -d "$action" ] && [ -z "$(ls -A "$action")" ] || fail 'Manager altered the incomplete claim'
+  fi
+  [ -z "$(find "$root/tmp/locks" -mindepth 1 -maxdepth 1 ! -name mervlan_action.lock -print)" ] &&
+    [ -z "$(find "$root/tmp" -maxdepth 1 -name 'mervlan-sequential-update.*' -print)" ] &&
+    [ -z "$(ls -A "$backups")" ] && [ ! -e "$state/update.journal" ] &&
+    [ ! -s "$root/trace" ] && [ ! -s "$root/network" ] &&
+    diff -qr "$root/before-manager-entry" "$base" || fail 'Manager refusal changed owner or installed state, or started a worker'
+}
+prepare
+cp -pR "$base" "$root/before-manager-entry"
+(
+  export MERV_BASE="$base"
+  . "$base/settings/lib_action_lock.sh"
+  merv_action_lock_enter "$action" || fail 'could not claim fixture action owner'
+  cp "$action/owner" "$root/original-action"
+  # Accelerate only the Manager's fixture clock and keep the live owner in
+  # this shell until the timed-out child has returned.
+  rm "$root/manager-uptime"
+  printf '100.00 0.00\n' >"$root/manager-uptime"
+  if run_manager local "$archive" --repair=adaptive; then fail 'persistent Manager owner admitted'; fi
+  grep -q 'Timed out waiting for the action owner after 120 seconds' "$root/output" || fail 'Manager missed the bounded timeout'
+  assert_manager_refusal
+  rm "$root/manager-uptime"
+  ln -s /proc/uptime "$root/manager-uptime"
+  merv_action_lock_export_child_context || fail 'could not export fixture action parent'
+  if MERV_ACTION_LOCK_PARENT_NONCE=wrong run_manager local "$archive" --repair=adaptive; then fail 'invalid Manager parent admitted'; fi
+  ! grep -q 'Waiting for a verified action owner' "$root/output" || fail 'Manager waited with an invalid parent'
+  assert_manager_refusal
+  run_manager local "$archive" --repair=adaptive || fail 'authenticated Manager parent could not run Repair and Update'
+  cmp -s "$root/original-action" "$action/owner" &&
+    grep -qx target-updater "$root/trace" && [ -f "$base/www/fixture-generation" ] ||
+    fail 'Manager altered the authenticated parent or skipped Update'
+  merv_action_lock_leave "$action" || fail 'fixture action parent cleanup'
+)
+assert_locks_clear
+pass 'Manager times out without taking a persistent owner and preserves an authenticated parent'
+
+prepare
+mkdir "$action"
+rm "$root/original-action"
+for owner in incomplete malformed; do
+  if [ "$owner" = malformed ]; then
+    printf 'pid=bad\n' >"$action/owner"
+    cp "$action/owner" "$root/original-action"
+  fi
+  if run_manager local "$archive" --repair=full; then fail "$owner Manager owner admitted"; fi
+  ! grep -q 'Waiting for a verified action owner' "$root/output" || fail "Manager waited on $owner ownership"
+  assert_manager_refusal
+done
+pass 'Manager refuses incomplete and malformed ownership without waiting'
 
 prepare
 "$root/hold-owner" "$root" wait-log &

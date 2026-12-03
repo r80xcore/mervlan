@@ -180,18 +180,26 @@ cohort=control-plane
 CONTRACT
   sed '1,2d' "$WORK/expected.manifest" >"$COHORT"
 }
-proc_start() (
-  pid=$1; proc_root=${2:-/proc}
-  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  [ -r "$proc_root/$pid/stat" ] || return 1
-  line=; IFS= read -r line <"$proc_root/$pid/stat" || [ -n "$line" ] || return 1
-  case "$line" in *')'*) after=${line##*)} ;; *) return 1 ;; esac
-  IFS=$(printf ' \t')
+# Read the kernel identity in the current shell so a scan does not fork for
+# each stat probe. The command field may itself contain spaces and parentheses.
+proc_identity() {
+  local pid="$1" stat="$2/$1/stat" line after IFS=' '
+  PROC_START= PROC_STATE=
+  case "$pid" in [1-9]*) ;; *) return 1 ;; esac
+  case "$pid" in *[!0-9]*) return 1 ;; esac
+  regular "$stat" && IFS= read -r line 2>/dev/null <"$stat" || return 1
+  case "$line" in "$pid ("*") "*) after=${line##*) } ;; *) return 1 ;; esac
+  case "$after" in [RSDZTWtXxKPI]' '*) ;; *) return 1 ;; esac
+  PROC_STATE=${after%% *}
+  after=${after#* }
+  case "$after" in *[!0-9\ -]*) return 1 ;; esac
   set -- $after
-  tick=${20:-}
-  case "$tick" in ''|*[!0-9]*) return 1 ;; esac
-  case "$tick" in *[1-9]*) : ;; *) return 1 ;; esac
-  printf '%s\n' "$tick"
+  case "${19:-}" in ''|*[!0-9]*) return 1 ;; esac
+  case "${19}" in *[1-9]*) ;; *) return 1 ;; esac
+  PROC_START=${19}
+}
+proc_start() (
+  proc_identity "$1" "${2:-/proc}" && printf '%s\n' "$PROC_START"
 )
 owner_fields_read() {
   _ofr_file="$1"; OWNER_PID= OWNER_START= OWNER_NONCE= OWNER_CREATED= OWNER_HEARTBEAT=
@@ -540,44 +548,101 @@ owner_ok() {
   return 0
 }
 admission_lock_failure() {
-  _alf_stage="$1"
-  case "$LOCK_ACQUIRE_REASON" in
-    live_owner) status ADMISSION "admission=${_alf_stage}_lock_busy reason=live_owner" ;;
-    owner_liveness_unknown) status ADMISSION "admission=${_alf_stage}_lock_busy reason=owner_liveness_unknown" ;;
-    owner_record_incomplete) status ADMISSION "admission=${_alf_stage}_lock_failed reason=owner_record_incomplete" ;;
-    owner_record_invalid) status ADMISSION "admission=${_alf_stage}_lock_failed reason=owner_record_invalid" ;;
-    *) status ADMISSION "admission=${_alf_stage}_lock_failed reason=$LOCK_ACQUIRE_REASON" ;;
-  esac
+  if [ "$LOCK_ACQUIRE_REASON" = live_owner ]; then
+    ADMISSION_BUSY_LOCK=$1
+  else
+    status ADMISSION "lock=$1 reason=$LOCK_ACQUIRE_REASON"
+  fi
   return 1
 }
-acquire_with_wait() {
-  local attempts=0 lock scan_status
-  while :; do
-    scan_status=0
-    scan_processes initial || scan_status=$?
-    case "$scan_status" in
-      0)
-        acquire && return 0
-        release || return 1
-        [ "$LOCK_ACQUIRE_REASON" = live_owner ] || return 1 ;;
-      2) : ;; # Recognized live writer, with the rest of the scan clear.
-      *) stop 'initial legacy mutator exclusion failed' ;;
-    esac
-    # Both kinds of contention share the same budget and wait without
-    # Repair ownership. Unverifiable state never qualifies for a retry.
-    [ "$attempts" -lt 5 ] || return 1
-    standalone_update_fence_clear && action_parent_check && prior_transactions_clear || return 1
-    for lock in "$MERV_REPAIR_ACTION_LOCK" "$MERV_REPAIR_LOCK" "$MERV_REPAIR_MANAGER_LOCK"; do
-      safe_chain "${lock%/*}" &&
-        { standalone_state_absent "$lock" ||
-          { lock_owner_state "$lock" && [ "$LOCK_OWNER_STATE" != unknown ]; }; } || {
-        status ADMISSION 'admission=owner_state_unverifiable'
-        return 1
-      }
-    done
-    attempts=$((attempts + 1))
-    sleep 1
+# Kernel uptime is monotonic across wall-clock adjustments. Whole seconds are
+# sufficient for the admission budget and fit target shell arithmetic.
+admission_clock() {
+  local uptime unused
+  IFS=' ' read -r uptime unused </proc/uptime || return 1
+  admission_now=${uptime%%.*}
+  case "$admission_now" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+  [ "${#admission_now}" -le 9 ]
+}
+admission_time_left() {
+  admission_clock && [ "$admission_now" -ge "$admission_start" ] || {
+    status ADMISSION 'reason=clock_invalid'
+    return 1
+  }
+  [ "$admission_now" -lt "$admission_deadline" ] || {
+    status ADMISSION "reason=timeout admission_elapsed=$((admission_now-admission_start))s blocker=(${blocker:-none})"
+    return 1
+  }
+}
+
+# The same canonical v2 records used by ordinary Update. Never take or
+# reclaim these runtime locks. Manager is checked with the admission owners.
+admission_owners() {
+  local lock parent
+  for lock do
+    parent=${lock%/*}
+    if safe_chain "$parent" && { ! exists "$parent" || [ -r "$parent" ]; }; then
+      exists "$lock" || continue
+      if lock_owner_state "$lock"; then
+        case "$LOCK_OWNER_STATE" in
+          dead|reused) continue ;;
+          live) blocker="lock=${lock##*/} reason=live_owner pid=$OWNER_PID"; continue ;;
+        esac
+      fi
+      # Normal release may remove the record during the read.
+      exists "$lock" || continue
+    fi
+    status ADMISSION "lock=${lock##*/} reason=owner_record_invalid"
+    return 1
   done
+}
+acquire_with_wait() {
+  local admission_now admission_start admission_deadline blocker last_blocker= last_log=0
+  local rc runtime="$MERV_REPAIR_LEGACY_LOCK_ROOT"
+  admission_clock || { status ADMISSION 'reason=clock_invalid'; return 1; }
+  admission_start=$admission_now admission_deadline=$((admission_now + 120))
+  set -- "$runtime/vlan_event.lock" "$runtime/observation/worker.lock" "$runtime/mac_snapshot.lock"
+  standalone_update_fence_clear && prior_transactions_clear || {
+    status ADMISSION 'reason=unresolved_transaction'
+    return 1
+  }
+  while admission_time_left; do
+    action_parent_check || { status ADMISSION 'reason=action_parent_invalid'; return 1; }
+    blocker= rc=0
+    admission_attempt "$@" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      status ADMISSION "action, maintenance and Manager ownership acquired admission_elapsed=$((admission_now-admission_start))s"
+      return 0
+    fi
+    # Workers can depend on Action or Manager ownership. Drop our claims
+    # before waiting. A delegated Action remains with its original parent.
+    release && [ "$rc" -eq 2 ] || return 1
+    admission_time_left || return 1
+    if [ "$blocker" != "$last_blocker" ] || [ "$((admission_now-last_log))" -ge 15 ]; then
+      status WAIT "admission_elapsed=$((admission_now-admission_start))s $blocker"
+      last_blocker=$blocker last_log=$admission_now
+    fi
+    sleep 1 || return 1
+  done
+  return 1
+}
+admission_attempt() {
+  if [ "$ACTION_PARENT" -eq 0 ]; then admission_owners "$MERV_REPAIR_ACTION_LOCK" || return 1; fi
+  admission_owners "$MERV_REPAIR_LOCK" "$MERV_REPAIR_MANAGER_LOCK" "$@" || return 1
+  [ -z "$blocker" ] || return 2
+  scan_processes admission || return $?
+  admission_time_left || return 1
+  if ! acquire; then
+    [ "$LOCK_ACQUIRE_REASON" = live_owner ] || return 1
+    blocker="lock=$ADMISSION_BUSY_LOCK reason=live_owner"
+    return 2
+  fi
+  # Heal checks maintenance under its lock. Observation checks Manager under
+  # its worker lock before starting a generation. Recheck both before publishing.
+  admission_owners "$@" || return 1
+  [ -z "$blocker" ] || return 2
+  scan_processes admission || return $?
+  admission_time_left && owner_ok && prior_transactions_clear && admission_time_left
 }
 acquire() {
   LOCK_ACQUIRE_REASON=
@@ -615,7 +680,6 @@ acquire() {
     status ADMISSION "admission=self_owner_validation_failed reason=$OWNER_CHECK_FAILURE"
     return 1
   }
-  status ADMISSION 'action, maintenance and Manager ownership acquired'
 }
 release() {
   _rel_rc=0
@@ -684,95 +748,128 @@ $1
 EOF
   [ "$_rda_found" -eq 1 ]
 }
-scan_processes() {
-  local contention=0
-  safe_chain "$MERV_REPAIR_PROC_ROOT" && [ -d "$MERV_REPAIR_PROC_ROOT" ] &&
-    [ -r "$MERV_REPAIR_PROC_ROOT" ] && [ -x "$MERV_REPAIR_PROC_ROOT" ] || return 1
-  for entry in "$MERV_REPAIR_PROC_ROOT"/[0-9]*; do
-    exists "$entry" || continue
-    [ -d "$entry" ] && [ ! -L "$entry" ] || return 1
-    pid=${entry##*/}
-    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-    case "$pid" in *[1-9]*) : ;; *) return 1 ;; esac
-    regular "$entry/cmdline" && [ -r "$entry/cmdline" ] || return 1
-    # Important: read each PID only when its turn arrives. Never pre-shortlist.
-    argv=$(tr '\000' '\n' <"$entry/cmdline") || return 1
-    # Every writer name contains .sh. Skip argument parsing only after the
-    # complete cmdline read has succeeded, at this PID's turn in this scan.
-    case "$argv" in *.sh*) : ;; *) continue ;; esac
-    matched=0; matched_count=0; matched_arg=; noncanonical=0
-    # Absolute paths take priority; all other arguments are inspected
-    # as relative candidates, including BARE filenames (the R1 regression).
+classify_process() {
+  local entry="$1" pid="$2" start="$3" argv arg matched matched_count matched_arg noncanonical normalized cwd
+  process_reason=cmdline_unreadable
+  regular "$entry/cmdline" && [ -r "$entry/cmdline" ] || return 1
+  # Read each PID only when its turn arrives, including ordinary processes.
+  argv=$(tr '\000' '\n' 2>/dev/null <"$entry/cmdline") || return 1
+  case "$argv" in *.sh*) ;; *) return 0 ;; esac
+  matched=0; matched_count=0; matched_arg=; noncanonical=0
+  # Absolute paths take priority; all other arguments are inspected
+  # as relative candidates, including BARE filenames (the R1 regression).
+  while IFS= read -r arg || [ -n "$arg" ]; do
+    if ! mutator "$arg"; then
+      case "$arg" in
+        "$MERV_BASE"/*|/./*|/../*|/*/./*|/*/../*|//*|/*//*) writer_basename "$arg" || continue ;;
+        *) continue ;;
+      esac
+      normalized=$(normalize_relative "${arg#/}") || {
+        process_reason=ambiguous_absolute_writer; return 1;
+      }
+      mutator "/$normalized" || continue
+      # Lexical equivalence can block a writer but cannot authenticate an
+      # exception for a dispatcher reached through an alternate spelling.
+      noncanonical=1
+    fi
+    matched=1; matched_count=$((matched_count+1)); matched_arg="$arg"
+  done <<ARGS
+$argv
+ARGS
+  if [ "$matched" -eq 0 ]; then
     while IFS= read -r arg || [ -n "$arg" ]; do
-      if ! mutator "$arg"; then
-        case "$arg" in
-          "$MERV_BASE"/*|/./*|/../*|/*/./*|/*/../*|//*|/*//*) writer_basename "$arg" || continue ;;
-          *) continue ;;
+      relative_candidate "$arg" || continue
+      process_reason=cwd_unverifiable
+      [ -L "$entry/cwd" ] || return 1
+      cwd=$(readlink "$entry/cwd" 2>/dev/null) || return 1
+      safe_chain "$cwd" && [ -d "$cwd" ] && [ ! -L "$cwd" ] || return 1
+      normalized=$(normalize_relative "$arg") || return 1
+      if mutator "${cwd%/}/$normalized"; then
+        matched=1; matched_count=$((matched_count+1)); matched_arg="${cwd%/}/$normalized"
+      else
+        # A known script basename under the addon with unexpected spelling
+        # must not silently pass when it does not resolve to a known writer.
+        case "$cwd" in "$MERV_BASE"|"$MERV_BASE"/*)
+          process_reason=ambiguous_relative_writer; return 1 ;;
         esac
-        normalized=$(normalize_relative "${arg#/}") || {
-          status REFUSED 'ambiguous absolute writer candidate'; return 1;
-        }
-        mutator "/$normalized" || continue
-        # Lexical equivalence can block a writer but cannot authenticate an
-        # exception for a dispatcher reached through an alternate spelling.
-        noncanonical=1
       fi
-      matched=1; matched_count=$((matched_count+1)); matched_arg="$arg"
     done <<ARGS
 $argv
 ARGS
-    if [ "$matched" -eq 0 ]; then
-      while IFS= read -r arg || [ -n "$arg" ]; do
-        relative_candidate "$arg" || continue
-        [ -L "$entry/cwd" ] || return 1
-        cwd=$(readlink "$entry/cwd" 2>/dev/null) || return 1
-        safe_chain "$cwd" && [ -d "$cwd" ] && [ ! -L "$cwd" ] || return 1
-        normalized=$(normalize_relative "$arg") || return 1
-        if mutator "${cwd%/}/$normalized"; then
-          matched=1; matched_count=$((matched_count+1)); matched_arg="${cwd%/}/$normalized"
-        else
-          # A known script basename under the addon with unexpected spelling
-          # must not silently pass when it does not resolve to a known writer.
-          case "$cwd" in "$MERV_BASE"|"$MERV_BASE"/*)
-            status REFUSED 'ambiguous addon-relative writer candidate'; return 1 ;;
-          esac
-        fi
-      done <<ARGS
-$argv
-ARGS
+  fi
+  [ "$matched" -eq 1 ] || return 0
+  # Alternate path spellings can block a writer but grant no exception.
+  if [ "$noncanonical" -eq 0 ] && [ "$matched_count" -eq 1 ] &&
+     [ "$matched_arg" = "$MERV_BASE/functions/service-event-handler.sh" ]; then
+    if [ "$ACTION_PARENT" -eq 1 ] && [ "$pid" = "$ACTION_PARENT_PID" ] &&
+       [ "$start" = "$ACTION_PARENT_START" ]; then
+      return 0
     fi
-    if [ "$matched" -eq 1 ]; then
-      # A WebUI transport may own the global action lock. Admit only that
-      # authenticated dispatcher process; every other recognized mutator blocks.
-      if [ "$noncanonical" -eq 0 ] && [ "$ACTION_PARENT" -eq 1 ] && [ "$pid" = "$ACTION_PARENT_PID" ] &&
-         [ "$matched_count" -eq 1 ] &&
-         [ "$matched_arg" = "$MERV_BASE/functions/service-event-handler.sh" ] &&
-         [ "$(proc_start "$pid" "$MERV_REPAIR_PROC_ROOT" 2>/dev/null)" = "$ACTION_PARENT_START" ]; then
-        continue
-      fi
-      if [ "$noncanonical" -eq 0 ] && [ "$matched_count" -eq 1 ] &&
-         [ "$matched_arg" = "$MERV_BASE/functions/service-event-handler.sh" ] &&
-         readonly_dispatcher_action "$argv"; then
-        continue
-      fi
-      # R1 checks the process generation and liveness for any candidate.
-      # Our lean policy is stricter: unreadable/disappeared/reused identities
-      # also BLOCK, rather than treating a stale observation as safe.
-      start=$(proc_start "$pid" "$MERV_REPAIR_PROC_ROOT" 2>/dev/null) || {
-        status REFUSED 'writer process identity unavailable'; return 1;
-      }
-      kill -0 "$pid" 2>/dev/null || {
-        status REFUSED 'writer process liveness uncertain'; return 1;
-      }
-      [ "$(proc_start "$pid" "$MERV_REPAIR_PROC_ROOT" 2>/dev/null)" = "$start" ] || {
-        status REFUSED 'writer process generation changed'; return 1;
-      }
-      status REFUSED "recognized writer pid=$pid"
-      [ "${1:-}" = initial ] || return 1
-      contention=2
+    readonly_dispatcher_action "$argv" && return 0
+  fi
+  return 2
+}
+
+scan_identity() {
+  local pid="$1" entry="$MERV_REPAIR_PROC_ROOT/$1"
+  proc_identity "$pid" "$MERV_REPAIR_PROC_ROOT" && return 0
+  # A readable identity after a failed sample needs fresh classification.
+  proc_identity "$pid" "$MERV_REPAIR_PROC_ROOT" && return 3
+  if ! exists "$entry" && ! kill -0 "$pid" 2>/dev/null && ! exists "$entry"; then
+    return 4
+  fi
+  status REFUSED "reason=process_identity_unverifiable pid=$pid"
+  return 1
+}
+scan_processes_once() {
+  local entry pid start probe rc process_reason writer=
+  safe_chain "$MERV_REPAIR_PROC_ROOT" && [ -d "$MERV_REPAIR_PROC_ROOT" ] &&
+    [ -r "$MERV_REPAIR_PROC_ROOT" ] && [ -x "$MERV_REPAIR_PROC_ROOT" ] || return 1
+  for entry in "$MERV_REPAIR_PROC_ROOT"/[0-9]*; do
+    if [ "${1:-}" = admission ]; then admission_time_left || return 1; fi
+    pid=${entry##*/}
+    case "$pid" in '[0-9]*') continue ;; esac
+    case "$pid" in [1-9]*) ;; *) return 1 ;; esac
+    case "$pid" in *[!0-9]*) return 1 ;; esac
+    [ ! -L "$entry" ] || return 1
+    probe=0
+    scan_identity "$pid" || probe=$?
+    case "$probe" in 0) ;; 4) continue ;; *) return "$probe" ;; esac
+    case "$PROC_STATE" in Z|X|x) continue ;; esac
+    start=$PROC_START rc=0
+    classify_process "$entry" "$pid" "$start" || rc=$?
+    if [ "$rc" -eq 2 ] && ! kill -0 "$pid" 2>/dev/null; then
+      rc=1 process_reason=process_liveness_unverifiable
     fi
+    probe=0
+    scan_identity "$pid" || probe=$?
+    case "$probe" in 0) ;; 4) continue ;; *) return "$probe" ;; esac
+    [ "$PROC_START" = "$start" ] || return 3
+    case "$PROC_STATE" in Z|X|x) continue ;; esac
+    case "$rc" in
+      0) ;;
+      2) writer=${writer:-$pid} ;;
+      *) status REFUSED "reason=$process_reason pid=$pid"; return 1 ;;
+    esac
   done
-  return "$contention"
+  [ -n "$writer" ] || return 0
+  if [ "${1:-}" = admission ]; then
+    blocker="reason=recognized_writer pid=$writer"
+    return 2
+  fi
+  status REFUSED "reason=recognized_writer pid=$writer"
+  return 1
+}
+scan_processes() {
+  local retry rc
+  for retry in 1 2 3; do
+    rc=0
+    scan_processes_once "$@" || rc=$?
+    [ "$rc" -eq 3 ] || return "$rc"
+    if [ "${1:-}" = admission ]; then admission_time_left || return 1; fi
+  done
+  status REFUSED 'reason=process_generation_unstable'
+  return 1
 }
 capacity_kib() {
   df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}'
@@ -1879,7 +1976,6 @@ repair_run() {
     stop 'action lock parent is malformed or unauthenticated'
   }
   acquire_with_wait || stop 'action, maintenance or Manager ownership is unavailable'
-  scan_processes || stop 'post-acquisition legacy mutator exclusion failed'
   if [ -n "${MERV_REPAIR_UPDATE_WORK:-}" ]; then
     sequential_prepare || stop 'incompatible previous runtime or unresolved maintenance'
   fi

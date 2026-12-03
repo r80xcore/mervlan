@@ -19,6 +19,14 @@ same PID. The updater authenticates that exact owner before loading its
 dependencies. The proof lives in a private temporary directory and boot never
 uses it to resume an interrupted request.
 
+Direct CLI Adaptive and Full requests can wait up to 120 seconds on kernel
+uptime for a verified live action owner at Manager entry. The Manager waits
+without holding action or maintenance ownership and refuses incomplete or
+unverifiable owners. This entry wait is separate from the Repair worker's
+admission budget. WebUI requests still use the dispatcher's nonblocking
+global action lock before launching the Manager. An encoded Adaptive or Full
+request can therefore report contention before the authenticated handoff.
+
 Remote Repair-enabled requests resolve one commit and download that commit
 through each worker's normal acquisition path. The validated original ref
 selects the ordinary payload policy. Development branches retain the two
@@ -36,10 +44,22 @@ Transitions with a changed runtime contract require Repair Off.
 Both archive readers reject GNU or BusyBox tar diagnostics that report
 normalizing a member path during listing.
 
-Repair shares five one-second admission retries between recognized live
-writers and verified live lock owners. It releases any partial ownership
-before waiting, rechecks admission with the staged snapshot, and scans again
-after acquiring ownership.
+Repair uses a 120-second admission budget measured with kernel uptime,
+including time spent classifying processes. It polls canonical live owners
+before scanning, including Heal's `vlan_event.lock`, the observation worker
+lock, and the MAC snapshot lock. It reuses the staged snapshot while waiting.
+After acquiring ownership it rechecks the runtime locks and scans again.
+If it encounters verified contention, it releases its own claims before
+waiting. A sequential Repair worker retains the authenticated parent's
+action context. A cluster snapshot that needs that action owner defers on
+contention and leaves its observation generation pending.
+
+The scanner compares the PID's start time around argv and cwd inspection.
+If the process has exited, it continues with the remaining PIDs. A changed
+generation requires a fresh complete scan. Unverifiable live processes and
+unknown lock ownership still refuse admission. Heal's existing maintenance
+checks defer new work, and the observation worker checks Manager ownership
+under its own worker lock before processing a pending generation.
 
 Install the simplified generation on a settled `32241db8` installation
 using an ordinary Update without a Repair selector. Its ordinary inventory
@@ -51,6 +71,14 @@ it using its original Recovery commands before migrating. Retain the
 independent combined Recovery reader and commands during this migration.
 Retire that compatibility code when support for settling the native M3
 reference has ended.
+
+For the native R3 admission correction, migrate the settled RC3 installation
+with ordinary Update in Repair Off mode to the exact candidate commit or
+archive. The installed sequential Repair and Manager bootstraps must match
+the selected snapshot, and the guarded runtime must match the installed
+cohort. After verifying the installed identities and clear Recovery state,
+use that same source for standalone and sequential overlap qualification
+against the existing five-minute health cron.
 
 ## Historical native M3 reference
 

@@ -305,8 +305,10 @@ def test_success_and_observation():
     f = Fixture()
     try:
         # A read-only dispatcher and an unrelated observation lock do not block Repair.
-        pd = f.proc / '987654'
+        pid = os.getpid()
+        pd = f.proc / str(pid)
         pd.mkdir()
+        (pd / 'stat').write_bytes(Path(f'/proc/{pid}/stat').read_bytes())
         (pd / 'cmdline').write_bytes((str(f.base / 'functions/service-event-handler.sh') +
                                       '\0collectclients_vlanmgr\0').encode())
         (f.locks / 'client_observation.lock').mkdir()
@@ -335,87 +337,85 @@ def test_success_and_observation():
         f.close()
 
 
-def test_lock_conflict_refuses_without_stealing():
-    f = Fixture()
-    try:
-        lock = Path(f.env['MERV_REPAIR_MANAGER_LOCK'])
-        lock.mkdir()
-        (lock / 'pid').write_text('999999\n')
-        before = {rel: (f.base / rel).read_bytes() for rel in f.original}
-        r = f.run()
-        refused(r, 'action, maintenance or Manager ownership is unavailable')
-        assert 'admission=manager_lock_failed reason=owner_record_incomplete' in r.stderr
-        assert lock.is_dir() and (lock / 'pid').read_text() == '999999\n'
-        for rel, data in before.items():
-            assert (f.base / rel).read_bytes() == data
-        assert not list(f.backups.glob('mervlan.repair.*'))
-    finally:
-        f.close()
-
-    f = Fixture()
-    try:
-        lock = Path(f.env['MERV_REPAIR_ACTION_LOCK'])
-        make_live_lock(lock)
-        before = {rel: (f.base / rel).read_bytes() for rel in f.original}
-        r = f.run()
-        refused(r, 'action, maintenance or Manager ownership is unavailable')
-        assert 'admission=action_lock_busy reason=live_owner' in r.stderr
-        assert (lock / 'owner').is_file() and (lock / 'pid').read_text() == str(os.getpid()) + '\n'
-        for rel, data in before.items():
-            assert (f.base / rel).read_bytes() == data
-        assert not list(f.backups.glob('mervlan.repair.*'))
-    finally:
-        f.close()
+def fast_admission_engine(f):
+    # Keep the production deadline and classifier. Advance only the fixture's
+    # monotonic clock on each one-second admission sleep.
+    clock = f.root / 'uptime'
+    clock.write_text('100.00 0.00\n')
+    data = ENGINE.read_bytes()
+    assert data.count(b'</proc/uptime') == 1
+    data = data.replace(b'</proc/uptime', f'<"{clock}"'.encode())
+    engine = f.root / ENGINE.name
+    engine.write_bytes(data)
+    f.make_archive(data)
+    sleep = f.fakebin / 'sleep'
+    sleep.write_text(f'''#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = 1 ] || exit 2
+IFS='. ' read -r seconds rest <"{clock}" || exit 2
+printf '%s.00 0.00\\n' "$((seconds + 30))" >"{clock}"
+''')
+    sleep.chmod(0o755)
+    return engine
 
 
-def test_canonical_owner_record_diagnostics():
-    # The canonical owner record is authoritative; absent compatibility
-    # sidecars do not hide a live owner or permit Repair to take its lock.
-    f = Fixture()
-    try:
-        lock = Path(f.env['MERV_REPAIR_ACTION_LOCK'])
-        make_live_lock(lock, sidecars=False)
-        r = f.run()
-        refused(r, 'action, maintenance or Manager ownership is unavailable')
-        assert 'admission=action_lock_busy reason=live_owner' in r.stderr
-        assert (lock / 'owner').is_file()
-        assert not list(f.backups.glob('mervlan.repair.*'))
-    finally:
-        f.close()
+def assert_untouched_admission(f, preserved_lock=None):
+    f.assert_original()
+    f.assert_protected()
+    assert not list(f.backups.glob('mervlan.repair.*'))
+    assert not list(f.base.glob('**/*.publish.part'))
+    assert set(f.locks.iterdir()) == ({preserved_lock} if preserved_lock else set())
 
-    for mode, expected in (
-        ('incomplete', 'admission=action_lock_failed reason=owner_record_incomplete'),
-        ('malformed', 'admission=action_lock_failed reason=owner_record_invalid'),
-        ('unsafe', 'admission=action_lock_failed reason=lock_object_unsafe'),
+
+def test_persistent_verified_owners_refuse_without_stealing():
+    for key, sidecars in (
+        ('MERV_REPAIR_ACTION_LOCK', True),
+        ('MERV_REPAIR_ACTION_LOCK', False),
+        ('MERV_REPAIR_MANAGER_LOCK', True),
     ):
         f = Fixture()
         try:
-            lock = Path(f.env['MERV_REPAIR_ACTION_LOCK'])
+            lock = Path(f.env[key])
+            owner = make_live_lock(lock, sidecars=sidecars)
+            before = {path.name: path.read_bytes() for path in lock.iterdir()}
+            r = f.run(helper=fast_admission_engine(f))
+            refused(r, 'reason=timeout admission_elapsed=120s')
+            assert '[mervlan-lean] WAIT' in r.stderr
+            assert f"lock={lock.name} reason=live_owner pid={owner['pid']}" in r.stderr
+            assert {path.name: path.read_bytes() for path in lock.iterdir()} == before
+            assert_untouched_admission(f, lock)
+        finally:
+            f.close()
+
+
+def test_unknown_owner_refuses_without_waiting():
+    for key, mode in (
+        ('MERV_REPAIR_MANAGER_LOCK', 'incomplete'),
+        ('MERV_REPAIR_ACTION_LOCK', 'incomplete'),
+        ('MERV_REPAIR_ACTION_LOCK', 'malformed'),
+        ('MERV_REPAIR_ACTION_LOCK', 'unsafe'),
+    ):
+        f = Fixture()
+        try:
+            lock = Path(f.env[key])
             if mode == 'unsafe':
                 lock.write_text('unexpected file object\n')
+                before = lock.read_bytes()
             else:
                 lock.mkdir(mode=0o700)
                 if mode == 'malformed':
                     (lock / 'owner').write_text('pid=not-a-pid\n')
+                else:
+                    (lock / 'pid').write_text('999999\n')
+                before = {path.name: path.read_bytes() for path in lock.iterdir()}
             r = f.run()
-            refused(r, 'action, maintenance or Manager ownership is unavailable')
-            assert expected in r.stderr, f'{mode}: {r.stderr[-2000:]}'
-            assert not list(f.backups.glob('mervlan.repair.*'))
+            refused(r, f'lock={lock.name} reason=owner_record_invalid')
+            assert '[mervlan-lean] WAIT' not in r.stderr
+            after = ({path.name: path.read_bytes() for path in lock.iterdir()}
+                     if lock.is_dir() else lock.read_bytes())
+            assert after == before
+            assert_untouched_admission(f, lock)
         finally:
             f.close()
-
-    f = Fixture()
-    try:
-        lock = Path(f.env['MERV_REPAIR_MANAGER_LOCK'])
-        make_live_lock(lock)
-        r = f.run()
-        refused(r, 'action, maintenance or Manager ownership is unavailable')
-        assert 'admission=manager_lock_busy reason=live_owner' in r.stderr
-        assert not Path(f.env['MERV_REPAIR_ACTION_LOCK']).exists()
-        assert not Path(f.env['MERV_REPAIR_LOCK']).exists()
-        assert lock.is_dir(), 'live Manager owner was altered'
-    finally:
-        f.close()
 
 
 def test_authenticated_action_parent_contract():
@@ -448,9 +448,10 @@ def test_authenticated_action_parent_contract():
         cohort_before = {rel: (current_state(f, rel), (f.base / rel).stat())
                          for _, rel in FILES}
         cmdline.write_bytes(os.fsencode(f.base) + b'/functions/./service-event-handler.sh\0repair\0')
-        r = f.run(env)
-        refused(r, 'action, maintenance or Manager ownership is unavailable')
-        assert r.stderr.count(f"recognized writer pid={owner['pid']}\n") == 6, r.stderr
+        r = f.run(env, helper=fast_admission_engine(f))
+        refused(r, 'reason=timeout admission_elapsed=120s')
+        assert '[mervlan-lean] WAIT' in r.stderr
+        assert f"reason=recognized_writer pid={owner['pid']}" in r.stderr
         assert (lock / 'owner').read_bytes() == owner_before
         assert not Path(f.env['MERV_REPAIR_LOCK']).exists()
         assert not Path(f.env['MERV_REPAIR_MANAGER_LOCK']).exists()
@@ -484,27 +485,45 @@ def test_authenticated_action_parent_contract():
         f.close()
 
 
-def test_transient_live_action_lock_is_a_nonblocking_refusal():
+def test_transient_live_action_lock_drains_and_repair_succeeds():
     f = Fixture()
-    holder = subprocess.Popen(['sleep', '30'])
+    proc = None
     try:
         lock = Path(f.env['MERV_REPAIR_ACTION_LOCK'])
-        make_live_lock(lock, pid=holder.pid, nonce='fixture-transient-owner')
-        started = time.monotonic()
-        r = f.run()
-        elapsed = time.monotonic() - started
-        refused(r, 'action, maintenance or Manager ownership is unavailable')
-        assert 'admission=action_lock_busy reason=live_owner' in r.stderr
-        assert elapsed < 10, f'action lock contention unexpectedly blocked for {elapsed:.2f}s'
-        assert lock.is_dir(), 'live action lock was altered during refusal'
-        assert not list(f.backups.glob('mervlan.repair.*'))
+        make_live_lock(lock, nonce='fixture-transient-owner', sidecars=False)
+        owner = lock / 'owner'
+        before = owner.read_bytes()
+        waiting = f.root / 'admission-waiting'
+        sleep = f.fakebin / 'sleep'
+        sleep.write_text(f'#!/bin/sh\n: >"{waiting}"\nexec /bin/sleep "$@"\n')
+        sleep.chmod(0o755)
+        proc = f.start()
+        deadline = time.monotonic() + 45
+        while not waiting.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert waiting.exists(), 'Repair never waited for the live action owner'
+        assert owner.read_bytes() == before
+        assert_untouched_admission(f, lock)
+        # The fixture process is the verified owner and releases its own lock.
+        owner.unlink()
+        lock.rmdir()
+        _, stderr = proc.communicate(timeout=90)
+        assert proc.returncode == 0, stderr
+        assert '[mervlan-lean] WAIT' in stderr
+        assert f'lock={lock.name} reason=live_owner' in stderr
+        assert stderr.count(' STAGING ') == 1, stderr
+        assert not list(f.locks.iterdir())
+        assert (f.bundle() / 'journal').read_text().endswith('state=committed\n')
+        f.assert_replaced()
+        f.assert_protected()
     finally:
-        holder.terminate()
-        holder.wait(timeout=5)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
         f.close()
 
 
-def test_each_lock_step_reports_failure_and_releases_prior_locks():
+def test_unsafe_lock_paths_refuse_without_claims():
     for stage in ('action', 'maintenance', 'manager'):
         f = Fixture()
         try:
@@ -519,7 +538,10 @@ def test_each_lock_step_reports_failure_and_releases_prior_locks():
                 extra = {'MERV_REPAIR_MANAGER_LOCK': bad_lock}
             r = f.run(extra)
             refused(r, 'action, maintenance or Manager ownership is unavailable')
-            assert f'admission={stage}_lock_failed reason=unsafe_lock_path' in r.stderr
+            assert 'lock=lock reason=owner_record_invalid' in r.stderr
+            assert blocker.read_text() == 'not a directory\n'
+            assert '[mervlan-lean] WAIT' not in r.stderr
+            assert_untouched_admission(f)
             assert not Path(f.env['MERV_REPAIR_ACTION_LOCK']).exists(), \
                 f'{stage} failure retained a previously acquired action lock'
             assert not Path(f.env['MERV_REPAIR_LOCK']).exists(), \
@@ -559,11 +581,11 @@ def test_self_owner_verification_diagnostics():
         gate.touch()
         _, stderr = proc.communicate(timeout=90)
         assert proc.returncode != 0
-        assert 'admission=action_lock_failed reason=self_owner_verification_failed' in stderr, stderr[-3000:]
+        assert 'lock=action reason=self_owner_verification_failed' in stderr, stderr[-3000:]
         assert (action_lock / 'owner').is_file(), 'unverified claim evidence was unexpectedly removed'
         assert not Path(f.env['MERV_REPAIR_LOCK']).exists()
         assert not Path(f.env['MERV_REPAIR_MANAGER_LOCK']).exists()
-        assert not list(f.backups.glob('mervlan.repair.*'))
+        assert_untouched_admission(f, action_lock)
     finally:
         if proc.poll() is None:
             proc.kill(); proc.wait()
@@ -587,6 +609,7 @@ def test_self_owner_verification_diagnostics():
         assert not manager_lock.exists(), 'Manager lock was not released'
         assert action_lock.is_dir() and not (action_lock / 'owner').exists(), \
             'unverifiable action lock evidence was unexpectedly removed'
+        assert_untouched_admission(f, action_lock)
     finally:
         f.close()
 
@@ -936,8 +959,7 @@ esac
                 refused(recovery, 'backup is incomplete or corrupt')
             elif gate == 'damaged-preflush':
                 refused(recovery, 'unknown or unsafe destination state')
-                refused(f.run(), 'previous transaction unresolved' if f.env.get('FULL', '0') == '0'
-                        else 'persistent manifest backup failed')
+                refused(f.run(), 'reason=unresolved_transaction')
             else:
                 ok(recovery)
                 assert (bundle / 'journal').read_text().endswith('state=rolled-back\n')
@@ -977,15 +999,19 @@ def test_legacy_writer_appearing_between_batch_renames():
 for dest do :; done
 /bin/mv "$@" || exit $?
 if [ "$dest" = "$MERV_BASE/changelog.txt" ]; then
-  mkdir "$MERV_REPAIR_PROC_ROOT/987655" || exit 1
-  printf '%s\\000' "$MERV_BASE/functions/./update_mervlan.sh" >"$MERV_REPAIR_PROC_ROOT/987655/cmdline"
+  writer="$MERV_REPAIR_PROC_ROOT/$MERV_TEST_WRITER_PID"
+  mkdir "$writer" && cp "/proc/$MERV_TEST_WRITER_PID/stat" "$writer/stat" || exit 1
+  printf '%s\\000' "$MERV_BASE/functions/./update_mervlan.sh" >"$writer/cmdline"
 fi
 """)
         mv.chmod(0o755)
-        refused(f.run(), 'publication failed')
+        pid = str(os.getpid())
+        r = f.run({'MERV_TEST_WRITER_PID': pid})
+        refused(r, 'publication failed')
+        assert f'reason=recognized_writer pid={pid}' in r.stderr
         assert (f.base / 'changelog.txt').is_file()
         assert current_state(f, 'mervlan.asp') == f.original['mervlan.asp'][0]
-        shutil.rmtree(f.proc / '987655')
+        shutil.rmtree(f.proc / pid)
         f.reboot_tmp()
         bundle = f.bundle()
         recovery = subprocess.run([*TEST_SHELL, bundle / 'recover.sh', 'recover', bundle.name],
@@ -998,16 +1024,19 @@ fi
 
 
 def test_legacy_writer_conflict_and_missing_ready():
-    for pid, relative in (('987655', 'functions/update_mervlan.sh'),
-                           ('987656', 'functions/mervlan_backup.sh'),
-                           ('987657', 'functions/mervlan_recover.sh')):
+    pid = str(os.getpid())
+    for relative in ('functions/update_mervlan.sh', 'functions/mervlan_backup.sh',
+                     'functions/mervlan_recover.sh'):
         f = Fixture()
         try:
             procdir = f.proc / pid
             procdir.mkdir()
+            (procdir / 'stat').write_bytes(Path(f'/proc/{pid}/stat').read_bytes())
             (procdir / 'cmdline').write_bytes((str(f.base / relative) + '\0').encode())
-            r = f.run()
-            refused(r, 'initial legacy mutator exclusion failed')
+            r = f.run(helper=fast_admission_engine(f))
+            refused(r, 'reason=timeout admission_elapsed=120s')
+            assert f'reason=recognized_writer pid={pid}' in r.stderr
+            assert_untouched_admission(f)
         finally:
             f.close()
 
@@ -1024,8 +1053,7 @@ def test_legacy_writer_conflict_and_missing_ready():
         for _, rel in FILES:
             assert current_state(g, rel) == mixed_before[rel]
         r = g.run()
-        refused(r, 'previous transaction unresolved' if g.env.get('FULL', '0') == '0'
-                else 'persistent manifest backup failed; no installed files were replaced')
+        refused(r, 'reason=unresolved_transaction')
         for _, rel in FILES:
             assert current_state(g, rel) == mixed_before[rel], f'new Repair mutated {rel} with a missing prior backup'
     finally:
@@ -1158,7 +1186,7 @@ def test_selective_noop_prior_transaction_and_reverification():
         old.mkdir(parents=True)
         journal = old / 'journal'
         journal.write_text('format=1\nstate=prepared\nstate=publishing\n')
-        refused(f.run({'FULL': '0'}), 'previous transaction unresolved')
+        refused(f.run({'FULL': '0'}), 'reason=unresolved_transaction')
         journal.write_text('format=1\nstate=prepared\n')
         ok(f.run({'FULL': '0'}))
         assert list(f.backups.iterdir()) == [old]
@@ -1573,11 +1601,11 @@ def main():
     tests = [
         test_success_and_observation,
         test_snapshot_engine_mismatch_refuses_before_admission,
-        test_lock_conflict_refuses_without_stealing,
-        test_canonical_owner_record_diagnostics,
+        test_persistent_verified_owners_refuse_without_stealing,
+        test_unknown_owner_refuses_without_waiting,
         test_authenticated_action_parent_contract,
-        test_transient_live_action_lock_is_a_nonblocking_refusal,
-        test_each_lock_step_reports_failure_and_releases_prior_locks,
+        test_transient_live_action_lock_drains_and_repair_succeeds,
+        test_unsafe_lock_paths_refuse_without_claims,
         test_self_owner_verification_diagnostics,
         test_publication_failure_rolls_back,
         test_backup_sync_failure_stops_before_ready_or_publication,
