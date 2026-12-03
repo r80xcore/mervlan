@@ -7192,6 +7192,7 @@
       let updateSpinnerPhase = 0;
       let isUpdateInProgress = false;
       let updateFlowState = "idle";
+      let updateRequestToken = "";
       let updateActionIdleText = "Update now";
       let updateActionIdleDisplay = "none";
 
@@ -7405,6 +7406,23 @@
         updateLogPollInFlight = true;
 
         try {
+          const token = updateRequestToken;
+          if (token) {
+            const progress = await fetch('tmp/progress/' + token + '.json?_=' + Date.now(), { cache: "no-store" })
+              .then(response => response.ok ? response.json() : null).catch(() => null);
+            if (token !== updateRequestToken) return;
+            if (progress && progress.token === token && progress.action === "updateref_vlanmgr" &&
+                (progress.state === "complete" || progress.state === "failed")) {
+              const complete = progress.state === "complete";
+              updateRequestToken = "";
+              logLineEl.textContent = progress.message || (complete ? "Update completed" : "Update failed");
+              logLineEl.classList.add(complete ? "update-log-line--success" : "update-log-line--error");
+              stopUpdateSpinner(complete ? "Update completed" : "Update failed", complete ? "#7bd77b" : "#ff8a8a");
+              setUpdateFlowState(complete ? "success" : "failed");
+              stopUpdateLogPolling();
+              return;
+            }
+          }
           const r = await fetch(PATHS.UPDATE_LOG + "?_=" + Date.now());
           if (!r.ok) {
             if (!lastUpdateLogLine) {
@@ -7444,6 +7462,7 @@
           logLineEl.textContent = lastLine;
           logLineEl.classList.remove("update-log-line--success", "update-log-line--error");
 
+          if (token) return;
           if (lines.slice(-Math.min(5, lines.length)).some(line => /MerVLAN update completed successfully/i.test(line))) {
             logLineEl.classList.add("update-log-line--success");
             stopUpdateSpinner("Update completed", "#7bd77b");
@@ -9782,6 +9801,7 @@
           }
 
           if (submitted === false) {
+            updateRequestToken = "";
             appendCliText(`[${new Date().toLocaleString()}] Parent rejected or deduplicated ${description}.\n`, { scroll: 'force' });
             if (loadingTask) loadingTask.fail('The action was rejected or is already running.');
             releaseActionLock(actionScriptName);
@@ -13568,6 +13588,10 @@
             completeMsg.textContent = "Update complete \u2014 refresh your browser to load the new version.";
             completeMsg.style.display = "block";
           }
+        } else if (updateRequestToken) {
+          setUpdateFlowState("running");
+          startUpdateSpinner();
+          startUpdateLogPolling();
         } else if (retainedUpdateFlowState === "detached" || retainedUpdateFlowState === "timeout") {
           setUpdateFlowState(retainedUpdateFlowState);
           setUpdateStatus("Continue monitoring from INFO", "#ffaa6b");
@@ -14941,11 +14965,8 @@
         if (toggleBtn) toggleBtn.textContent = "Show Changelog";
 
         if (selectedChannel === "custom") {
-          if (repairBeforeUpdate) {
-            repairBeforeUpdate.checked = false;
-            repairBeforeUpdate.disabled = true;
-          }
-          if (repairHint) repairHint.textContent = "Repair-before-update is unavailable for Custom branches. Custom repair is CLI-only.";
+          if (repairBeforeUpdate) repairBeforeUpdate.disabled = false;
+          if (repairHint) repairHint.textContent = "Repair requires a compatible target branch.";
           if (customBranchSection) customBranchSection.style.display = "block";
           if (detailsSection) detailsSection.style.display = "block";
           const comparisonEl = document.getElementById("updateComparisonText");
@@ -15043,17 +15064,24 @@
         closeVersionModal();
       }
 
-      function submitRefUpdateThroughParent(parentWin, ref, logPolicy) {
+      function submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, token) {
         logPolicy = logPolicy === "clear" ? "clear" : "keep";
         const payload = { vlanmgr_update_ref: ref, vlanmgr_update_log_policy: logPolicy };
-        const opts = { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0 };
+        if (!parentWin || parentWin.MVM_SEQUENTIAL_UPDATE !== 1) {
+          if (repairMode !== "off") return false;
+          updateRequestToken = "";
+          token = "";
+        }
+        const opts = { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0, repairMode, updateToken: token };
 
         // New parents encode the ref into the service-event action itself, avoiding
         // custom_settings.txt timing/persistence entirely.
         if (parentWin && typeof parentWin.MVM_updateRef === "function") {
           return parentWin.MVM_updateRef(ref, logPolicy, opts);
         }
-        // Compatibility fallback for older parent pages.
+        // The legacy event has no Repair or correlated completion contract.
+        if (repairMode !== "off") return false;
+        updateRequestToken = "";
         if (parentWin && typeof parentWin.MVM_exec === "function") {
           return parentWin.MVM_exec("updatedev_vlanmgr", payload, opts);
         }
@@ -15061,25 +15089,6 @@
           return parentWin.MVM_updateRelease(ref, opts);
         }
         return false;
-      }
-
-      async function repairUpdateComponentsBeforeUpdate(branch) {
-        const action = branch === "dev" ? "repairdev_vlanmgr" : "repairmain_vlanmgr";
-        let loadingTask = null;
-        const queued = await queueServiceAction(action, {
-          description: "Repairing MerVLAN update components",
-          cooldownMs: 0,
-          loadingOptions: { progressBacked: true, timeoutMs: 300000 },
-          afterSubmit: task => { loadingTask = task; }
-        });
-        if (!queued || !loadingTask || !loadingTask.completion) {
-          return { ok: false, message: "The repair action could not be started." };
-        }
-        const terminal = await loadingTask.completion;
-        if (!terminal || terminal.state !== "complete") {
-          return { ok: false, message: (terminal && terminal.message) || "Repair did not complete successfully." };
-        }
-        return { ok: true };
       }
 
       async function runUpdateFromModal(buttonEl) {
@@ -15129,20 +15138,8 @@
 
         if (selectedChannel !== "custom") rememberUpdateAction(buttonEl);
 
-        const repairRequested = !!(repairBeforeUpdateEl && repairBeforeUpdateEl.checked && selectedChannel !== "custom");
-        if (repairRequested) {
-          const repairBranch = selectedChannel === "dev" ? "dev" : "main";
-          setUpdateFlowState("repairing");
-          const repairStatus = document.getElementById("updateStatusText");
-          if (repairStatus) { repairStatus.textContent = "Repairing update components before update..."; repairStatus.style.color = ""; }
-          const repair = await repairUpdateComponentsBeforeUpdate(repairBranch);
-          if (!repair.ok) {
-            setUpdateFlowState("failed");
-            if (repairStatus) { repairStatus.textContent = repair.message; repairStatus.style.color = "#ff8a8a"; }
-            return;
-          }
-          if (repairStatus) { repairStatus.textContent = "Repair complete. Starting update..."; repairStatus.style.color = "#7bd77b"; }
-        }
+        const repairMode = repairBeforeUpdateEl && repairBeforeUpdateEl.checked ? "adaptive" : "off";
+        updateRequestToken = Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 
         const descBase = (channel === "custom" && latest)
           ? `MerVLAN install from branch: ${latest}`
@@ -15159,7 +15156,7 @@
 
         const parentWin = window.parent;
         if (parentWin && (typeof parentWin.MVM_updateRef === "function" || typeof parentWin.MVM_exec === "function" || typeof parentWin.MVM_updateRelease === "function")) {
-          const submitted = submitRefUpdateThroughParent(parentWin, ref, logPolicy);
+          const submitted = submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, updateRequestToken);
           // Older MVM_exec implementations returned undefined after a successful
           // submit. Only an explicit false is a rejection.
           if (submitted === false) {

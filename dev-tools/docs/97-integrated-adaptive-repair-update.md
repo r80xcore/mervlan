@@ -1,5 +1,63 @@
 # RC3 — Integrated Adaptive Repair and Update
 
+## Sequential Update
+
+The simplified RC3 uses `functions/update_mervlan_manager.sh` to coordinate
+standalone Repair and ordinary Update. Repair Off uses the ordinary updater
+directly. Adaptive and Full complete Repair first, including its durable
+commit and owner cleanup. The Update worker then opens its own maintenance
+transaction from the repaired installation. A failure during Update restores
+that starting state through ordinary Update Recovery. The standalone Repair
+helper can settle interrupted Repair publication and refuses to roll back a
+committed Repair.
+
+The dispatcher or CLI manager owns the existing action lock. The Repair
+worker borrows it and releases its maintenance and Manager ownership before
+the fresh Update worker claims maintenance. The Update launcher validates the
+verified Repair cohort under that lock and execs the repaired updater in the
+same PID. The updater authenticates that exact owner before loading its
+dependencies. The proof lives in a private temporary directory and boot never
+uses it to resume an interrupted request.
+
+Remote Repair-enabled requests resolve one commit and download that commit
+through each worker's normal acquisition path. The validated original ref
+selects the ordinary payload policy. Development branches retain the two
+approved router tools, and main, tags and bare commits use runtime-only
+payloads. Local workers use the same private archive and the existing
+changelog-based payload policy.
+The selected Repair and manager must match their trusted
+installed bootstraps. The manager is delivered by ordinary installation and
+Update. It stays outside the 58-file Repair publication cohort so Repair can
+leave the running controller intact. For the initial supported transition,
+the boot, hook templates, DHCP/L2, settings and durable-state readers must
+match across Repair. Ordinary Update drains runtime owners, tears down those
+hooks and guards, and verifies the MAIN postconditions before touching NODEs.
+Transitions with a changed runtime contract require Repair Off.
+Both archive readers reject GNU or BusyBox tar diagnostics that report
+normalizing a member path during listing.
+
+Repair shares five one-second admission retries between recognized live
+writers and verified live lock owners. It releases any partial ownership
+before waiting, rechecks admission with the staged snapshot, and scans again
+after acquiring ownership.
+
+Install the simplified generation on a settled `32241db8` installation
+using an ordinary Update without a Repair selector. Its ordinary inventory
+refresh can republish the Recovery cache. The first Repair-enabled Update
+checks the cache before writing a new Update journal and refreshes it under
+maintenance ownership if its readers differ. Preserve the exact bound cache,
+journal, sidecars and activation slots for any unresolved M3 run, and settle
+it using its original Recovery commands before migrating. Retain the
+independent combined Recovery reader and commands during this migration.
+Retire that compatibility code when support for settling the native M3
+reference has ended.
+
+## Historical native M3 reference
+
+The following sections document the qualified native M3 reference and its
+Recovery contract. Its forward controller has been retired in the
+simplified generation.
+
 ## Status
 
 The combined CLI now binds executable identities to each transaction. It
@@ -783,11 +841,22 @@ canonical journal was changed or retired is inert diagnostic evidence.
 
 #### M3-R3A verified target assembly
 
-The dormant builder makes an exclusive RAM copy of the approved target after
-verified teardown. It uses the ordinary permission normalizer and overlays
-settings, overrides, and configured keys from the authenticated original.
-The forward MAC database comes from the verified active-first scratch copy.
+Update 0.114 shares the RAM copy, permission normalizer, and preserved-file
+overlays between ordinary and combined Update. The normalizer sets the four
+Repair-managed static files to 0644 when present. Both paths use the
+active-first MAC scratch copy and preserve the absence of configured keys and
+the MAC database. M3 takes its other overlay inputs from the authenticated
+original and proves that applying them did not change the remaining payload.
 The original archive retains its independent rollback records.
+
+In an A-to-B Update, the running controller owns this pre-activation assembly
+contract. B supplies the validated payload and defaults. B's authenticated
+Repair engine may publish before teardown, while teardown still uses pinned A
+code. After activation, B supplies the installer, uninstaller, boot and fleet
+operations through their existing entry points. Changes confined to B's Update
+controller or assembly helpers apply when B starts an Update. A B release that
+requires a different pre-activation contract needs a compatible controller
+before it can depend on that change.
 
 The authenticated private probe reads the assembled settings and keys and
 uses a RAM trust store seeded from the verified original trust records.
@@ -796,8 +865,7 @@ completion. Activation admission checks the assembled content and mode
 inventory under current controller authority. The journal transition
 authenticates the durable backup, and the controller checks it again before
 displacing the original installation.
-Assembly and admission failures retain the workspace for recovery. The
-production selectors remain disabled.
+Combined assembly and admission failures retain the workspace for recovery.
 
 #### M3-R3B persistent activation and interrupted-swap rollback
 

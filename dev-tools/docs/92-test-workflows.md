@@ -36,14 +36,17 @@ For owner mutation changes, run
 It starts concurrent ordinary, cached Recovery, and standalone Repair workers
 under Dash and BusyBox ash. All ownership paths are disposable fixture paths.
 
-For exact RC3 migration and the public combined Recovery dispatcher, run
-`update_m3_baseline_test.sh` under Dash and BusyBox ash with
-`migration-update`, `migration-repair`,
-`interrupted-preparation independent finalize`, and
-`teardown-ok independent finalize-interrupt`. The maintained gate registers
-both shells and also runs the activation cold Recovery fixture. The latter
-checks transaction identities, same-boot refusal, and recovery after a
-different recorded boot generation with disposable firmware paths.
+For sequential Update, run `dash dev-tools/tests/local/update_sequential_contract_test.sh dash`
+and `busybox ash dev-tools/tests/local/update_sequential_contract_test.sh busybox`.
+The fixture runs the real updater and Repair on disposable roots and models
+the device-facing MAIN and NODE commands. Run
+`sh dev-tools/tests/local/repair_update_modal_contract_test.sh` for the
+single-request UI transport. The maintained gate keeps the independent M3
+Recovery retirement checks. The archived M3 forward fixtures reproduce
+their original contracts in the native reference checkout at `32241db8`.
+The maintained coordinated Repair fixture runs its synthetic candidate
+success and rollback cases. The native M3 parent cases remain available
+through the historical Python harness in the reference checkout.
 
 For standalone Repair scanner changes, run
 `sh dev-tools/tests/local/repair_sequential_scan_contract_test.sh [engine-path]`.

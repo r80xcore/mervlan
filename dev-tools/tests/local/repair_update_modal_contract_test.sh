@@ -1,32 +1,24 @@
 #!/bin/sh
-# Static boundary contract: the normal updater follows only a terminal repair
-# completion, with no client-side delay or retry masking dispatcher ownership.
-
+# A single source-bound WebUI request, with a backend-owned terminal result.
 set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
+. "$root/dev-tools/tests/local/js_source_helpers.sh"
+ui=$root/www/index.html
+asp=$root/mervlan.asp
+handler=$root/functions/service-event-handler.sh
+extract_js_function runUpdateFromModal "$ui" | grep -Fq 'submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, updateRequestToken)'
+! grep -Fq 'repairUpdateComponentsBeforeUpdate' "$ui"
+grep -Fq 'progress.token === token && progress.action === "updateref_vlanmgr"' "$ui"
+grep -Fq 'prefix = mode + prefix + "_" + opts.updateToken' "$asp"
+grep -Fq '"--repair=$_encoded_update_mode"' "$handler"
 
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
-UI="$ROOT/www/index.html"
-
-fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
-
-. "$ROOT/dev-tools/tests/local/js_source_helpers.sh"
-
-REPAIR_BLOCK=$(extract_js_function repairUpdateComponentsBeforeUpdate "$UI") || fail 'repair function extraction failed'
-UPDATE_BLOCK=$(extract_js_function runUpdateFromModal "$UI") || fail 'update function extraction failed'
-
-printf '%s\n' "$REPAIR_BLOCK" | grep -Fq 'const terminal = await loadingTask.completion;' || \
-  fail 'repair flow does not await loading completion'
-printf '%s\n' "$REPAIR_BLOCK" | grep -Fq 'terminal.state !== "complete"' || \
-  fail 'repair flow accepts a non-complete terminal state'
-printf '%s\n' "$REPAIR_BLOCK" | grep -Fq 'return { ok: false' || \
-  fail 'repair failure does not return a failed handoff result'
-printf '%s\n' "$UPDATE_BLOCK" | grep -Fq 'const repair = await repairUpdateComponentsBeforeUpdate(repairBranch);' || \
-  fail 'update flow does not await repair result'
-printf '%s\n' "$UPDATE_BLOCK" | grep -Fq 'if (!repair.ok) {' || \
-  fail 'update flow does not stop after repair failure'
-printf '%s\n' "$UPDATE_BLOCK" | grep -Fq 'return;' || \
-  fail 'update flow can continue after repair failure'
-! printf '%s\n' "$REPAIR_BLOCK$UPDATE_BLOCK" | grep -Eq 'setTimeout|sleep|retry' || \
-  fail 'repair-to-update flow contains a client-side timing workaround'
-
-printf 'REPAIR_UPDATE_MODAL_CONTRACT_OK\n'
+. /dev/stdin <<HELPERS
+$(sed -n '/^decode_hex_ascii() {/,/^}/p; /^decode_update_ref_action() {/,/^}/p' "$handler")
+HELPERS
+[ "$(decode_update_ref_action updateref_vlanmgr_k_h_646576)" = 'refs/heads/dev|keep|off|' ]
+[ "$(decode_update_ref_action updateref_vlanmgr_ac_123456abcdef_h_646576)" = 'refs/heads/dev|clear|adaptive|123456abcdef' ]
+[ "$(decode_update_ref_action updateref_vlanmgr_fk_abcdeffedcba_t_7631)" = 'refs/tags/v1|keep|full|abcdeffedcba' ]
+! decode_update_ref_action updateref_vlanmgr_ac_short_h_646576
+! decode_update_ref_action updateref_vlanmgr_ak_123456abcdef_h_6465760a
+! decode_update_ref_action updateref_vlanmgr_xc_123456abcdef_h_646576
+printf '%s\n' 'PASS: Update WebUI sends one validated source, Repair mode and progress token'

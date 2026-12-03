@@ -602,10 +602,10 @@ if [ "${1:-all}" = fence ]; then
   activation_fence_retire_case between-fence-unlink-and-rmdir fence-boot-interrupt
   activation_fence_retire_case after-fence-removal-before-quiesce fence-rmdir-interrupt
   activation_fence_retire_case after-quiesce-removal-before-journal quiesce-interrupt
-elif [ "${1:-all}" = r3d ]; then
+elif [ "${1:-all}" = independent ] || [ "${1:-all}" = r3d ]; then
   mkdir -p "$root/b0/settings"
   git -C "$repo" archive f84b598929aa7fd5ce96b3500dfeb5113e576e05 | tar -xf - -C "$root/b0"
-  (cd "$root/b0" && patch -s -p1 <"$repo/dev-tools/tests/local/fixtures/b0/source.patch" &&
+  (cd "$root/b0" && /usr/bin/patch -s -p1 <"$repo/dev-tools/tests/local/fixtures/b0/source.patch" &&
     sha256sum -c "$repo/dev-tools/tests/local/fixtures/b0/SHA256SUMS" >/dev/null) || exit 1
   [ "$(sha256sum "$root/b0/settings/lib_update_state.sh" | awk '{print $1}')" = \
     6df0540232218cd952cdb91ead1d02fc41b8e821a47d0c561eab88b9e0aba284 ] || exit 1
@@ -623,8 +623,10 @@ elif [ "${1:-all}" = r3d ]; then
       "$root/mervlan_recover.r3d.private.sh" >"$root/recovery-roundtrip.sh"
   cmp -s "$repo/functions/mervlan_recover.sh" "$root/recovery-roundtrip.sh" || exit 1
   printf '%s\n' 'PASS private Recovery adaptations authenticated: boot-ID relocation and two boundary-only interruption points'
-  r3d_commit_interruption_case rename
-  r3d_commit_interruption_case post-sync
+  if [ "$1" = r3d ]; then
+    r3d_commit_interruption_case rename
+    r3d_commit_interruption_case post-sync
+  fi
   r3d_independent_retirement_case 1 before-old
   r3d_independent_retirement_case 0 after-old
   RECOVERY_JFFS_OLD= RECOVERY_JFFS_STAGE=

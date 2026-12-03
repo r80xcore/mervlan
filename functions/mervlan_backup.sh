@@ -567,7 +567,8 @@ mb_verify_archive_integrity() {
 }
 
 mb_install_recovery_helper() {
-  merv_update_legacy_journal_path || return 1
+  local cache
+  merv_update_legacy_journal_path && merv_update_m3_remnants_clear || return 1
   [ -f "$MB_RECOVERY_SOURCE" ] && [ -f "$MB_RECOVERY_STATE_SOURCE" ] && \
     [ -f "$MB_UPDATE_STATE_SOURCE" ] || return 1
   _mb_helper_saved_root="${MERV_MAINTENANCE_RECOVERY_ROOT:-}"
@@ -581,6 +582,10 @@ mb_install_recovery_helper() {
   [ "$_mb_helper_root_rc" -eq 0 ] || return 1
   [ ! -L "$MB_BACKUP_ROOT" ] && [ -d "$MB_BACKUP_ROOT" ] || return 1
   chmod 700 "$MB_BACKUP_ROOT" 2>/dev/null || return 1
+  for cache in "$MB_RECOVERY_SCRIPT" "$MB_RECOVERY_STATE_SCRIPT" "$MB_UPDATE_STATE_SCRIPT"; do
+    [ ! -L "$cache" ] || return 1
+    if [ -e "$cache" ]; then [ -f "$cache" ] || return 1; fi
+  done
   _mb_recovery_state_tmp="$MB_BACKUP_ROOT/.recovery_state.sh.partial.$$"
   rm -f "$_mb_recovery_state_tmp" 2>/dev/null || return 1
   cp -p "$MB_RECOVERY_STATE_SOURCE" "$_mb_recovery_state_tmp" 2>/dev/null || return 1
@@ -2412,6 +2417,28 @@ mb_restore_menu() {
 }
 
 case "$1" in
+  prepare-update-recovery)
+    # Used before the fresh ordinary Update writes its first journal. The
+    # canonical Update owner and clear durable state are both required.
+    # This operation owns no Backup workspace, staging tree or lock.
+    trap - EXIT INT TERM
+    [ "$#" -eq 1 ] && merv_update_owner_context_valid &&
+      merv_update_direct_admission_gate && merv_maintenance_recovery_direct_gate || exit 1
+    if ! { [ ! -L "$MB_RECOVERY_SCRIPT" ] && [ -x "$MB_RECOVERY_SCRIPT" ] &&
+           [ ! -L "$MB_RECOVERY_STATE_SCRIPT" ] && [ ! -L "$MB_UPDATE_STATE_SCRIPT" ] &&
+           cmp -s "$MB_RECOVERY_SOURCE" "$MB_RECOVERY_SCRIPT" &&
+           cmp -s "$MB_RECOVERY_STATE_SOURCE" "$MB_RECOVERY_STATE_SCRIPT" &&
+           cmp -s "$MB_UPDATE_STATE_SOURCE" "$MB_UPDATE_STATE_SCRIPT"; }; then
+      mb_install_recovery_helper &&
+        cmp -s "$MB_RECOVERY_SOURCE" "$MB_RECOVERY_SCRIPT" &&
+        cmp -s "$MB_RECOVERY_STATE_SOURCE" "$MB_RECOVERY_STATE_SCRIPT" &&
+        cmp -s "$MB_UPDATE_STATE_SOURCE" "$MB_UPDATE_STATE_SCRIPT" || exit 1
+    fi
+    _mb_cache_status=$(env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin \
+      MERVLAN_RECOVERY_BACKUP_ROOT="$MB_BACKUP_ROOT" MERVLAN_RECOVERY_STATE_ROOT="$MERV_STATE_ROOT" \
+      /bin/sh "$MB_RECOVERY_SCRIPT" update-status) || exit 1
+    [ "$_mb_cache_status" = ordinary_update_recovery=clear ] || exit 1
+    ;;
   inventory)
     MB_REQUEST_TOKEN=$(mb_make_token "$2")
     MB_OPERATION=backup_inventory

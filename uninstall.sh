@@ -1,5 +1,4 @@
 #!/bin/sh
-# MerVLAN combined Update contract: uninstall-reinstall-v1
 #
 # ============================================================================ #
 #                                                                              #
@@ -194,10 +193,6 @@ MERV_MAINTENANCE_RECOVERY_MARKER="$MERV_MAINTENANCE_RECOVERY_ROOT/.mervlan.recov
 
 MERV_MAINTENANCE_ENTRY_ADMITTED=0
 uninstall_maintenance_admit() {
-    if [ -n "${MERV_M3_RT_DIR:-}" ]; then
-        [ "$ACTION" = reinstall ] && merv_update_m3_target_context_valid uninstall.sh reinstall
-        return $?
-    fi
     # v0.53.26 Update parents inherit the authenticated owner tuple and
     # durable activated/quiesced state but do not export the newer descriptive
     # delegation-kind marker.  Only the public/runtime reinstall child may
@@ -1077,18 +1072,6 @@ if [ -z "$am_page" ]; then
     done
 fi
 
-if [ -n "${MERV_M3_RT_DIR:-}" ]; then
-    merv_update_m3_target_context_valid uninstall.sh reinstall || exit 1
-    if [ -n "$am_page" ]; then
-        printf '%s\n' "$am_page" | LC_ALL=C grep -Eq '^user[0-9]+\.asp$' || exit 1
-        case "$am_page" in *[!A-Za-z0-9.]*) exit 1 ;; esac
-        if [ -e "/www/user/$am_page" ] || [ -L "/www/user/$am_page" ]; then
-            [ ! -L "/www/user/$am_page" ] && [ -f "/www/user/$am_page" ] &&
-            grep -Eq '^[[:space:]]*<!-- mervlan\.asp version="[0-9.]+" -->$' "/www/user/$am_page" &&
-            grep -Fq '"/user/mervlan/index.html?' "/www/user/$am_page" || exit 1
-        fi
-    fi
-fi
 
 logger -t "$LOGTAG" "Uninstalling $ADDON page '$am_page'"
 if [ -n "$am_page" ]; then
@@ -1102,8 +1085,8 @@ fi
 # Bind a writable copy of menuTree.js so navigation edits persist this boot
 if [ ! -f /tmp/menuTree.js ]; then
     # If nobody prepared /tmp/menuTree.js yet this boot, create it now
-    cp /www/require/modules/menuTree.js /tmp/ 2>/dev/null || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
-    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
+    cp /www/require/modules/menuTree.js /tmp/ 2>/dev/null || :
+    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || :
 fi
 
 # 3. Remove our MerVLAN tab entry from LAN
@@ -1112,24 +1095,15 @@ fi
 if [ -f /tmp/menuTree.js ]; then
     # Prefer precise removal using the page URL when available
     if [ -n "$am_page" ]; then
-        sed -i "/url: \"$am_page\".*tabName: \"MerVLAN\"/d" /tmp/menuTree.js || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
+        sed -i "/url: \"$am_page\".*tabName: \"MerVLAN\"/d" /tmp/menuTree.js || :
     else
         # fallback: remove any tab literally called MerVLAN
-        sed -i '/tabName: "MerVLAN"/d' /tmp/menuTree.js || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
+        sed -i '/tabName: "MerVLAN"/d' /tmp/menuTree.js || :
     fi
 
     # Rebind to refresh, same quirk as installer
-    if [ -n "${MERV_M3_RT_DIR:-}" ]; then
-        _uninstall_menu_mounts=$(awk '$5=="/www/require/modules/menuTree.js" { n++ } END { print n+0 }' /proc/self/mountinfo) || exit 1
-        case "$_uninstall_menu_mounts" in
-            0) ;;
-            1) umount /www/require/modules/menuTree.js 2>/dev/null || exit 1 ;;
-            *) exit 1 ;;
-        esac
-    else
         umount /www/require/modules/menuTree.js 2>/dev/null || :
-    fi
-    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
+    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || :
 fi
 
 ########################################
@@ -1138,13 +1112,13 @@ fi
 # Remove the main ASP page
 # Delete the ASP view so the Tools menu no longer loads MerVLAN
 if [ -n "$am_page" ]; then
-    rm -f "/www/user/$am_page" || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
+    rm -f "/www/user/$am_page" || :
     echo "[uninstall] Web UI assets removed"
 fi
 
 # Remove our static asset directory (new path, keep legacy for safety)
-rm -rf /www/user/mervlan 2>/dev/null || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
-rm -rf /www/user/merlin_vlan_manager 2>/dev/null || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
+rm -rf /www/user/mervlan 2>/dev/null || :
+rm -rf /www/user/merlin_vlan_manager 2>/dev/null || :
 
 # Remove service-event and addon hooks via setupdisable for real uninstalls.
 # Reinstall only rebuilds public/runtime publication; its caller owns hooks.
@@ -1220,7 +1194,7 @@ if [ "$ACTION" = "full" ]; then
         exit 1
     }
     rm -rf /jffs/addons/mervlan 2>/dev/null
-    rm -rf /www/user/mervlan 2>/dev/null || [ -z "${MERV_M3_RT_DIR:-}" ] || exit 1
+    rm -rf /www/user/mervlan 2>/dev/null || :
     if [ "$FULL_NODE_CLEANUP_OK" = "1" ]; then
         case "$MERV_STATE_ROOT" in
             /jffs/addons/mervlan_state) rm -rf "$MERV_STATE_ROOT" 2>/dev/null || FULL_NODE_CLEANUP_OK=0 ;;

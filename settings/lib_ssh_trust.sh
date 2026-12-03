@@ -770,10 +770,6 @@ merv_ssh_hostkey_probe() {
         10) MERV_SSH_TRUST_LAST_REASON=unreachable; MERV_SSH_TRUST_LAST_STATUS=unreachable; return 10 ;;
         11) MERV_SSH_TRUST_LAST_REASON=refused; MERV_SSH_TRUST_LAST_STATUS=unreachable; return 11 ;;
         12) MERV_SSH_TRUST_LAST_REASON=probe-key-invalid; MERV_SSH_TRUST_LAST_STATUS=probe-failed; return 7 ;;
-        2) if [ "${UPDATE_M3_PROBE_READY:-0}" = 1 ] &&
-              [ "$MERV_SSH_HOSTKEY_PROBE_CMD" = "${_update_private_dir:-}/ssh-probe/launcher.sh" ]; then
-             MERV_SSH_TRUST_LAST_REASON=probe-local-failed; MERV_SSH_TRUST_LAST_STATUS=probe-failed; return 7
-           fi ;;
       esac
       MERV_SSH_TRUST_LAST_REASON=probe-failed; MERV_SSH_TRUST_LAST_STATUS=probe-failed; return 7
     fi

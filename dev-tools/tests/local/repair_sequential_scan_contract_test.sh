@@ -38,6 +38,7 @@ MERV_REPAIR_ACTION_LOCK="$fixture/locks/mervlan_action.lock"
 MERV_REPAIR_LOCK="$fixture/locks/mervlan_maintenance.lock"
 MERV_REPAIR_MANAGER_LOCK="$fixture/locks/mervlan_manager.lock"
 MERV_REPAIR_LEGACY_LOCK_ROOT="$fixture/locks"
+MERV_REPAIR_BACKUP_ROOT="$fixture/backups"
 export MERV_BASE MERV_REPAIR_PROC_ROOT MERV_REPAIR_OWNER_PROC_ROOT
 export MERV_REPAIR_ACTION_LOCK MERV_REPAIR_LOCK MERV_REPAIR_MANAGER_LOCK MERV_REPAIR_LEGACY_LOCK_ROOT
 . "$4"
@@ -116,6 +117,53 @@ if [ ! -r "$late" ] && scan_processes; then fail 'scanner accepted unreadable cm
 chmod 600 "$late"
 : >"$MERV_REPAIR_PROC_ROOT/900bad"
 if scan_processes; then fail 'scanner accepted a malformed proc entry'; fi
+
+[ "$phase" = initial ] || exit 0
+rm "$MERV_REPAIR_PROC_ROOT/900bad"
+waits=0 transient=0
+sleep() {
+  [ "$1" = 1 ] || fail 'unexpected admission delay'
+  [ ! -e "$MERV_REPAIR_ACTION_LOCK" ] && [ ! -e "$MERV_REPAIR_LOCK" ] &&
+    [ ! -e "$MERV_REPAIR_MANAGER_LOCK" ] || fail 'Repair waited while holding ownership'
+  printf '%s\n' retry >>"$fixture/retries"
+  waits=$((waits + 1))
+  if [ "$transient" -eq 1 ]; then printf 'ordinary\000' >"$late"; fi
+}
+acquire_with_wait && owner_ok && release || fail 'uncontended admission failed'
+[ "$waits" -eq 0 ] || fail 'uncontended admission slept'
+
+transient=1
+cp "$fixture/mutator" "$late"
+acquire_with_wait && owner_ok && release || fail 'transient writer did not clear on rescan'
+[ "$waits" -eq 1 ] || fail 'transient writer did not exercise the wait'
+
+waits=0 transient=0
+cp "$fixture/mutator" "$late"
+if acquire_with_wait; then fail 'persistent writer admitted'; fi
+[ "$waits" -eq 5 ] || fail "persistent writer used $waits retries"
+
+waits=0
+mkdir "$MERV_REPAIR_LOCK"
+printf 'invalid\n' >"$MERV_REPAIR_LOCK/owner"
+if acquire_with_wait; then fail 'writer masked malformed ownership'; fi
+[ "$waits" -eq 0 ] && grep -Fxq invalid "$MERV_REPAIR_LOCK/owner" ||
+  fail 'malformed owner was retried or replaced'
+rm -r "$MERV_REPAIR_LOCK"
+
+mkdir -p "$MERV_REPAIR_BACKUP_ROOT/mervlan.repair.unresolved"
+if acquire_with_wait; then fail 'writer masked unresolved Repair transaction'; fi
+[ "$waits" -eq 0 ] || fail 'unresolved transaction was retried'
+rmdir "$MERV_REPAIR_BACKUP_ROOT/mervlan.repair.unresolved"
+
+: >"$fixture/retries"
+rm "${late%/*}/stat"
+if (acquire_with_wait); then fail 'writer with unavailable identity admitted'; fi
+[ ! -s "$fixture/retries" ] || fail 'unverifiable writer was retried'
+cp "/proc/$$/stat" "${late%/*}/stat"
+rm "$early"
+if (acquire_with_wait); then fail 'writer masked unreadable process state'; fi
+[ ! -s "$fixture/retries" ] || fail 'unreadable process state was retried'
+printf '%s\n' 'PASS: uncontended, transient, persistent and fail-closed admission'
 DRIVER
 
 failures=0

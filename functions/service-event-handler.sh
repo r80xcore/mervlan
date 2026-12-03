@@ -231,8 +231,22 @@ decode_update_ref_action() {
   _ura_encoded="${1#updateref_vlanmgr_}"
   [ "$_ura_encoded" != "$1" ] || return 1
   [ -n "$_ura_encoded" ] && [ "${#_ura_encoded}" -le 260 ] || return 1
-  case "$_ura_encoded" in *[!0-9a-f_kcht_]* ) return 1 ;; esac
+  case "$_ura_encoded" in *[!0-9a-fokht_]* ) return 1 ;; esac
   _ura_policy=keep
+  _ura_mode=off
+  _ura_token=
+  case "$_ura_encoded" in
+    [oaf][kc]_*)
+      _ura_prefix=${_ura_encoded%%_*}
+      case "$_ura_prefix" in a*) _ura_mode=adaptive ;; f*) _ura_mode=full ;; esac
+      case "$_ura_prefix" in *c) _ura_policy=clear ;; esac
+      _ura_encoded=${_ura_encoded#*_}
+      _ura_token=${_ura_encoded%%_*}
+      [ "${#_ura_token}" -eq 12 ] || return 1
+      case "$_ura_token" in *[!0-9a-f]*) return 1 ;; esac
+      _ura_encoded=${_ura_encoded#*_}
+      case "$_ura_encoded" in [ht]_*) ;; *) return 1 ;; esac ;;
+  esac
   _ura_kind="${_ura_encoded%%_*}"
   _ura_hex="${_ura_encoded#*_}"
   [ "$_ura_hex" != "$_ura_encoded" ] || return 1
@@ -247,15 +261,17 @@ decode_update_ref_action() {
   esac
   case "$_ura_kind" in h|t) ;; *) return 1 ;; esac
   _ura_name=$(decode_hex_ascii "$_ura_hex") || return 1
+  [ "${#_ura_hex}" -eq "$((2 * ${#_ura_name}))" ] || return 1
   [ "${#_ura_name}" -le 120 ] || return 1
   _ura_clean=$(printf '%s' "$_ura_name" | tr -cd 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-')
   [ -n "$_ura_name" ] && [ "$_ura_clean" = "$_ura_name" ] || return 1
   case "$_ura_name" in *..*|*//*|/*|*/|.*|*.lock) return 1 ;; esac
 
   case "$_ura_kind" in
-    h) printf 'refs/heads/%s|%s\n' "$_ura_name" "$_ura_policy" ;;
-    t) case "$_ura_name" in v[0-9]*) printf 'refs/tags/%s|%s\n' "$_ura_name" "$_ura_policy" ;; *) return 1 ;; esac ;;
+    h) _ura_ref=refs/heads/$_ura_name ;;
+    t) case "$_ura_name" in v[0-9]*) _ura_ref=refs/tags/$_ura_name ;; *) return 1 ;; esac ;;
   esac
+  printf '%s|%s|%s|%s\n' "$_ura_ref" "$_ura_policy" "$_ura_mode" "$_ura_token"
 }
 
 decode_maintenance_action() {
@@ -864,6 +880,7 @@ dispatch_if_executable() {
   # prevents a stale custom-settings value from leaking into unrelated actions.
   MERV_PROGRESS_TOKEN=""
   case "${RAW:-}" in
+    updateref_vlanmgr_*) MERV_PROGRESS_TOKEN="${_encoded_update_token:-}" ;;
     sync_vlanmgr|syncsettings_vlanmgr|apply_vlanmgr)
       MERV_PROGRESS_TOKEN="$(get_progress_request_token)"
       ;;
@@ -899,6 +916,13 @@ dispatch_if_executable() {
     *_pgt_*) _se_ack_action="${_se_key%%_pgt_*}" ;;
     *) _se_ack_action="$_se_key" ;;
   esac
+  case "$_se_key:${_encoded_update_token:-}" in
+    updateref_vlanmgr_*:?*) _se_ack_action=updateref_vlanmgr ;;
+  esac
+  _se_progress_action=$_se_key
+  if [ "$_se_ack_action" = updateref_vlanmgr ]; then
+    _se_progress_action=$_se_ack_action
+  fi
   _se_repair_action=""
   case "$_se_ack_action:$SCRIPT_PATH" in
     repairmain_vlanmgr:"${MERV_BASE:-/jffs/addons/mervlan}/functions/update_mervlan_repair.sh") _se_repair_action=repairmain_vlanmgr ;;
@@ -908,7 +932,7 @@ dispatch_if_executable() {
   merv_action_lock_enter "$_se_event_lock"
   _se_event_rc=$?
   if [ "$_se_event_rc" -ne 0 ]; then
-    merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_key" "$_se_key" "Preparing action..."
+    merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_progress_action" "$_se_key" "Preparing action..."
     if [ "$_se_event_rc" -eq 3 ]; then
       merv_action_progress_fail "Another action is already running; this event was not started."
     else
@@ -926,7 +950,7 @@ dispatch_if_executable() {
   logger -t "VLANMgr" "handler: event lock acquired action=$_se_key token=${MERV_PROGRESS_TOKEN:-none}"
   _se_global_needed=0
   case "$SCRIPT_PATH" in
-    */mervlan_manager.sh|*/execute_nodes.sh|*/sync_nodes.sh|*/save_settings.sh|*/hw_probe.sh|*/update_mervlan.sh|*/update_mervlan_repair.sh|*/backup_mervlan.sh|*/mervlan_recover.sh|*/mac_refresh.sh|*/mervlan_boot.sh|*/ssh_trust_action.sh|*/mac_client_meta.sh|*/dropbear_sshkey_gen.sh) _se_global_needed=1 ;;
+    */mervlan_manager.sh|*/execute_nodes.sh|*/sync_nodes.sh|*/save_settings.sh|*/hw_probe.sh|*/update_mervlan.sh|*/update_mervlan_manager.sh|*/update_mervlan_repair.sh|*/backup_mervlan.sh|*/mervlan_recover.sh|*/mac_refresh.sh|*/mervlan_boot.sh|*/ssh_trust_action.sh|*/mac_client_meta.sh|*/dropbear_sshkey_gen.sh) _se_global_needed=1 ;;
   esac
   _se_global_nonce=""; _se_global_start=""
   if [ "$_se_global_needed" -eq 1 ]; then
@@ -947,7 +971,7 @@ dispatch_if_executable() {
         fi
         return 75
       fi
-      merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_key" "$_se_key" "Preparing action..."
+      merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_progress_action" "$_se_key" "Preparing action..."
       if [ "$_se_global_rc" -eq 3 ]; then
         merv_action_progress_fail "Another configuration action is already running; this action was not started."
       else
@@ -1061,6 +1085,15 @@ dispatch_if_executable() {
     fi
     if merv_identity_matches "$_se_worker_pid" "$_se_worker_start" 2>/dev/null; then
       kill -TERM "$_se_worker_pid" 2>/dev/null || :
+      if [ "$_se_ack_action" = updateref_vlanmgr ]; then
+        # A sequential manager reaps Repair or Update before its own exit.
+        # Keep the borrowed action owner live through that cleanup.
+        wait "$_se_worker_pid" 2>/dev/null || :
+        if merv_identity_matches "$_se_worker_pid" "$_se_worker_start" 2>/dev/null; then return 1; fi
+        _se_worker_pid=""
+        _se_worker_start=""
+        return 0
+      fi
       _se_n=0
       while [ "$_se_n" -lt 5 ] && merv_identity_matches "$_se_worker_pid" "$_se_worker_start" 2>/dev/null; do
         sleep 1
@@ -1092,11 +1125,17 @@ dispatch_if_executable() {
     if [ "$_se_worker_rc" -ne 0 ]; then
       logger -t "VLANMgr" "handler: supervised worker identity could not be reconciled; retaining dispatcher locks"
       [ "${_se_repair_deferred:-0}" -eq 1 ] && _se_repair_terminal_progress failed || :
+      if [ "$_se_ack_action" = updateref_vlanmgr ]; then
+        merv_action_progress_fail "Update worker cleanup is unconfirmed. Review Recovery status."
+      fi
       trap - EXIT
       exit 75
     fi
     _se_release_owner_locks
     _se_release_rc=$?
+    if [ "$_se_ack_action" = updateref_vlanmgr ]; then
+      merv_action_progress_fail "Update was interrupted. Review the CLI log and Recovery status."
+    fi
     [ "${_se_repair_deferred:-0}" -eq 1 ] && _se_repair_terminal_progress failed || :
     if [ "${_se_ack_stage:-0}" -eq 1 ] && [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_discard_staged >/dev/null 2>&1; then
       action_ack_discard_staged "$MERV_PROGRESS_TOKEN" >/dev/null 2>&1 || :
@@ -1112,6 +1151,9 @@ dispatch_if_executable() {
   trap '_se_release_owner_locks' EXIT
   trap '_se_handle_signal 130' INT
   trap '_se_handle_signal 143' TERM
+  if [ "$_se_ack_action" = updateref_vlanmgr ]; then
+    merv_action_progress_init "$MERV_PROGRESS_TOKEN" "$_se_ack_action" "MerVLAN Update" "Starting Update..."
+  fi
   # ASUSWRT may mount the JFFS tree with execution disabled even when the
   # executable bit is present.  Invoke the shell workers through BusyBox sh so
   # an action cannot disappear with a bare 126 before it publishes its ack.
@@ -1129,7 +1171,7 @@ dispatch_if_executable() {
       # An authenticated child context is part of the launch precondition.
       # Refuse to start any worker when export fails.
       logger -t "VLANMgr" "handler: could not export authenticated global lock context; worker was not launched"
-      merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_key" "$_se_key" "Preparing action..."
+      merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_progress_action" "$_se_key" "Preparing action..."
       merv_action_progress_fail "The action owner context was invalid; no work was started."
       if [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_error >/dev/null 2>&1; then
         action_ack_error "$MERV_PROGRESS_TOKEN" "$_se_ack_action" \
@@ -1236,6 +1278,13 @@ dispatch_if_executable() {
       fi
     else
       _se_repair_terminal_progress failed || logger -t "VLANMgr" "handler: repair cleanup-failure progress publication failed"
+    fi
+  fi
+  if [ "$_se_ack_action" = updateref_vlanmgr ]; then
+    if [ "$_se_script_rc" -eq 0 ] && [ "$_se_release_rc" -eq 0 ]; then
+      merv_action_progress_complete "Update completed."
+    else
+      merv_action_progress_fail "Update did not complete. Review the CLI log and Recovery status."
     fi
   fi
   # A successful WebUI Save may have published a durable node-settings
@@ -1396,18 +1445,19 @@ case "${TYPE}_${EVENT}" in
     dispatch_if_executable "/jffs/addons/mervlan/functions/update_mervlan_repair.sh" dev
     ;;
   updateref_vlanmgr_*)
-    _encoded_update_request="$(decode_update_ref_action "${TYPE}_${EVENT}")"
-    _encoded_update_ref=${_encoded_update_request%%|*}
-    _encoded_update_policy=${_encoded_update_request#*|}
-    case "$_encoded_update_ref|$_encoded_update_policy" in
-      refs/heads/?*'|'keep|refs/heads/?*'|'clear|refs/tags/v[0-9]*'|'keep|refs/tags/v[0-9]*'|'clear)
+    if _encoded_update_request="$(decode_update_ref_action "${TYPE}_${EVENT}")"; then
+      IFS='|' read -r _encoded_update_ref _encoded_update_policy _encoded_update_mode _encoded_update_token <<UPDATE_REQUEST
+$_encoded_update_request
+UPDATE_REQUEST
         logger -t "VLANMgr" "handler: decoded explicit update ref '$_encoded_update_ref' (logs=$_encoded_update_policy)"
-        dispatch_if_executable "/jffs/addons/mervlan/functions/update_mervlan.sh" update "$_encoded_update_ref" "--logs=$_encoded_update_policy"
-        ;;
-      *)
-        logger -t "VLANMgr" "handler: rejected invalid encoded update ref from '${TYPE}_${EVENT}'"
-        ;;
-    esac
+        if [ "$_encoded_update_mode" = off ]; then
+          dispatch_if_executable "/jffs/addons/mervlan/functions/update_mervlan.sh" update "$_encoded_update_ref" "--logs=$_encoded_update_policy"
+        else
+          dispatch_if_executable "/jffs/addons/mervlan/functions/update_mervlan_manager.sh" update "$_encoded_update_ref" "--logs=$_encoded_update_policy" "--repair=$_encoded_update_mode"
+        fi
+    else
+      logger -t "VLANMgr" "handler: rejected invalid encoded update ref from '${TYPE}_${EVENT}'"
+    fi
     ;;
   updaterelease_vlanmgr)
     # Legacy transport: the update worker may consult custom_settings.txt only

@@ -16,7 +16,7 @@ trap 'rc=$?; if [ -n "$worker" ]; then kill "$worker" 2>/dev/null || :; wait "$w
 trap 'exit 1' HUP INT TERM
 cp "$repo/functions/mervlan_recover.sh" "$root/recover.sh"
 # Import the unchanged standalone functions without running the CLI dispatcher.
-sed '/^case "${1:-}" in$/,$d' "$repo/functions/update_mervlan_repair.sh" >"$root/repair-functions"
+sed '/^trap cleanup 0$/,$d' "$repo/functions/update_mervlan_repair.sh" >"$root/repair-functions"
 cat >"$root/await" <<'AWAIT'
 await() {
   local attempts=0

@@ -208,8 +208,9 @@ _log_trim_file() {
 _log_maintenance_lock_acquire() {
     _lmla_lock="$LOGROOT/.maintenance.lock"
     mkdir -p "$LOGROOT" 2>/dev/null || return 1
-    type merv_action_lock_acquire >/dev/null 2>&1 || return 1
-    merv_action_lock_acquire "$_lmla_lock" || return 1
+    type merv_action_lock_enter >/dev/null 2>&1 || return 1
+    # This is a separate lock from the dispatcher-owned action lock.
+    merv_action_lock_enter "$_lmla_lock" self || return 1
     LOG_MAINT_LOCK_NONCE="${MERV_ACTION_LOCK_NONCE:-}"
     LOG_MAINT_LOCK_START="${MERV_ACTION_LOCK_START:-}"
     [ -n "$LOG_MAINT_LOCK_NONCE" ] && [ -n "$LOG_MAINT_LOCK_START" ] || {

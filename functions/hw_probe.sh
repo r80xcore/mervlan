@@ -1,5 +1,4 @@
 #!/bin/sh
-# MerVLAN combined Update contract: hardware-readback-v1
 #
 # ============================================================================ #
 #                                                                              #
@@ -61,12 +60,7 @@ hw_probe_ack_exit() {
 }
 trap 'hw_probe_ack_exit' EXIT
 
-_hp_target_runtime=0
-if [ -n "${MERV_M3_RT_DIR:-}" ]; then
-    [ -z "$ACTION_REQUEST_TOKEN" ] &&
-    merv_update_m3_target_context_valid install.sh reinstall 1 || exit 75
-    _hp_target_runtime=1
-elif type merv_update_mutation_blocked >/dev/null 2>&1 &&
+if type merv_update_mutation_blocked >/dev/null 2>&1 &&
    merv_update_mutation_blocked; then
     error "Hardware profile refresh refused while Update maintenance is active"
     exit 75
@@ -91,10 +85,8 @@ fi
 
 # Retrieve product ID from nvram (used for model-specific detection)
 PRODUCTID=$(nvram get productid)
-_hp_raw_product=$PRODUCTID
 if [ -z "$PRODUCTID" ]; then
     error "Could not get productid"
-    [ "$_hp_target_runtime" = 0 ] || exit 1
 fi
 
 # ============================================================================ #
@@ -514,12 +506,7 @@ ensure_json_store "$HW_TARGET" || {
 # JSON array writing delegated to lib_json.sh via json_set_array
 
 hw_probe_write_failed() {
-    if [ "$_hp_target_runtime" = 0 ]; then
-        warn "$1"
-        return $?
-    fi
     warn "$1"
-    exit 1
 }
 
 # Scalars -> stored as strings for compatibility
@@ -706,10 +693,3 @@ merv_generate_public_hardware_profiles() {
 # is unavailable during boot or installation.
 merv_generate_public_hardware_profiles ||
     hw_probe_write_failed "Could not update public hardware_profiles.json" || exit $?
-if [ "$_hp_target_runtime" = 1 ]; then
-    # PRODUCTID in settings is the resolved model (including ODM aliases).
-    case "$_hp_raw_product:$MODEL" in *[!A-Za-z0-9_.:-]*|:*|*:) exit 1 ;; esac
-    [ "$_OVR_IS_NODE" != 1 ] &&
-    merv_update_m3_target_context_valid install.sh reinstall 1 &&
-    (umask 077; set -C; printf '%s\n' "$_hp_raw_product" "$MODEL" >"$MERV_M3_RT_DIR/hardware.identity") || exit 1
-fi

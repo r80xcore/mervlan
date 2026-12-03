@@ -933,6 +933,21 @@ These commands are useful after editing local web or public files. They do not d
 | `sh functions/update_mervlan.sh local /absolute/path/archive.tar.gz --logs=keep` | Install a local recovery/test archive through the normal Update transaction without downloading from GitHub. |
 | `sh functions/update_mervlan.sh refs/heads/BRANCH` | Install a named custom branch. Replace `BRANCH` with the required branch name. |
 | `sh functions/update_mervlan.sh refs/tags/v0.53.15` | Install a tagged release. Replace the example with the required tag. |
+| `sh functions/update_mervlan.sh update refs/heads/BRANCH --repair=adaptive` | Repair changed components from a compatible target, then run ordinary Update from that commit. |
+| `sh functions/update_mervlan.sh local /absolute/path/archive.tar.gz --repair=full` | Run Full Repair and ordinary Update from the same local archive. |
+
+Repair Off is the default. Adaptive and Full require a compatible Repair
+bootstrap, manager and boot/runtime generation. The updater stops if Repair
+fails or requires recovery. After Repair commits, Update's automatic backup
+records the repaired installation. Power loss between operations leaves that
+installation in place and requires a new Update request.
+
+If the installed updater is damaged, invoke
+`sh functions/update_mervlan_manager.sh update refs/heads/BRANCH --repair=adaptive`
+directly. The WebUI uses this entry point for Repair-enabled requests. If
+the manager or its owner libraries are damaged, use standalone Repair to
+recover the ordinary updater and its libraries, then run ordinary Update to
+reinstall the manager.
 
 Local archives are an advanced recovery path. The path must be absolute, a
 nonempty regular file, and not a symlink. MerVLAN copies it into an
@@ -1027,9 +1042,10 @@ retry. The accepted standalone R3-R2 Repair was qualified on an XT8 MAIN for
 the reported success and selective-repair scenarios. The controlled rollback
 following the eighth publication was not executed in that campaign.
 
-#### Independent Combined Update Recovery
+#### Recovery for an interrupted native RC3 combined Update
 
-On MAIN, use the transaction-bound cached Recovery executable. Run
+Settle a pending native RC3 combined transaction before installing the
+simplified release. On MAIN, use the transaction-bound cached Recovery executable. Run
 `update-status` in a fresh shell, follow any manual reboot instruction from
 Update or Recovery, then explicitly confirm restoration:
 
@@ -1046,6 +1062,10 @@ before retrying. For a committed target awaiting retirement, use
 `retire-target`. A transaction started with an earlier cached executable
 must use its original recovery procedure. Replacing the cache during an
 unresolved transaction breaks the identity binding.
+
+After settlement, install the simplified release by running ordinary Update
+without a Repair selector. The new updater manages the ordinary Recovery
+cache automatically.
 
 #### Backup
 

@@ -443,9 +443,24 @@ def test_authenticated_action_parent_contract():
         assert not Path(f.env['MERV_REPAIR_MANAGER_LOCK']).exists()
         f.assert_replaced()
         f.assert_protected()
+        owner_before = (lock / 'owner').read_bytes()
+        bundle_before = f.bundle()
+        cohort_before = {rel: (current_state(f, rel), (f.base / rel).stat())
+                         for _, rel in FILES}
         cmdline.write_bytes(os.fsencode(f.base) + b'/functions/./service-event-handler.sh\0repair\0')
-        refused(f.run(env), 'initial legacy mutator exclusion failed')
-        assert (lock / 'owner').is_file()
+        r = f.run(env)
+        refused(r, 'action, maintenance or Manager ownership is unavailable')
+        assert r.stderr.count(f"recognized writer pid={owner['pid']}\n") == 6, r.stderr
+        assert (lock / 'owner').read_bytes() == owner_before
+        assert not Path(f.env['MERV_REPAIR_LOCK']).exists()
+        assert not Path(f.env['MERV_REPAIR_MANAGER_LOCK']).exists()
+        assert f.bundle() == bundle_before
+        for _, rel in FILES:
+            data, metadata = cohort_before[rel]
+            assert current_state(f, rel) == data, rel
+            after = (f.base / rel).stat()
+            assert (after.st_ino, after.st_mode) == (metadata.st_ino, metadata.st_mode), rel
+        f.assert_protected()
     finally:
         f.close()
 

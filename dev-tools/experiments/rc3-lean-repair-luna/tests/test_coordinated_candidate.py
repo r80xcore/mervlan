@@ -446,13 +446,14 @@ def main() -> int:
             run_case(shell, "13", "rollback-verified")
             completed += 1
             print(f"PASS {shell} coordinated rollback retains evidence and Update owner", flush=True)
-    for shell in ("dash", "busybox"):
-        run_update_parent_case(shell, "", "published-verified")
-        completed += 1
-        run_update_parent_case(shell, "13", "rollback-verified")
-        completed += 1
-        run_update_parent_case(shell, "", "recovery-required", pause_at="13")
-        completed += 1
+    if os.environ.get("MERV_TEST_CANDIDATE_ONLY") != "1":
+        for shell in ("dash", "busybox"):
+            run_update_parent_case(shell, "", "published-verified")
+            completed += 1
+            run_update_parent_case(shell, "13", "rollback-verified")
+            completed += 1
+            run_update_parent_case(shell, "", "recovery-required", pause_at="13")
+            completed += 1
     print(f"COORDINATED_CANDIDATE_RESULT {completed}/{completed}")
     return 0
 

@@ -249,7 +249,7 @@ function _mvmPrepareAction(actionName, settingsObjOrNull, opts) {
     }
   }
 
-  var isEncodedUpdateRef = /^updateref_vlanmgr_(?:[kc]_)?[ht]_[0-9a-f]+$/.test(encodedAction);
+  var isEncodedUpdateRef = /^updateref_vlanmgr_(?:[kc]_|[oaf][kc]_[0-9a-f]{12}_)?[ht]_[0-9a-f]+$/.test(encodedAction);
   var isMaintenanceAction = /^(backupinventory_vlanmgr|deleteallbackups_vlanmgr|undorestore_vlanmgr|undoupdate_vlanmgr)_[0-9a-f]+$/.test(encodedAction) ||
     /^manualbackup_vlanmgr_[0-9a-f]+_[0-9a-f]+$/.test(encodedAction) ||
     /^(deletebackup_vlanmgr|restorebackup_vlanmgr)_[0-9a-f]+_[am]\.[A-Za-z0-9._-]+$/.test(encodedAction);
@@ -578,10 +578,8 @@ function MVM_collectClients(opts)            { return MVM_exec("collectclients_v
 function MVM_clearCliLog(opts)               { return MVM_exec("clearclilog_vlanmgr",   null,        mvmOptsFor("clearclilog_vlanmgr",   opts)); }
 function MVM_update(opts)                    { return MVM_exec("update_vlanmgr",        null,        mvmOptsFor("update_vlanmgr",        opts)); }
 function MVM_updateDev(opts)                 { return MVM_exec("updatedev_vlanmgr",     null,        mvmOptsFor("updatedev_vlanmgr",     opts)); }
-// Ref-based updates intentionally use the legacy development update event.
-// Older installed service-event handlers already understand this event; the
-// updater consumes vlanmgr_update_ref and replaces the fallback "dev" target.
 function MVM_updateRelease(ref, opts)        { return MVM_updateRef(ref, "keep", opts); }
+window.MVM_SEQUENTIAL_UPDATE = 1;
 function MVM_updateRef(ref, logPolicy, opts) {
   // Backward-compatible two-argument form: MVM_updateRef(ref, opts).
   if (logPolicy && typeof logPolicy === "object") {
@@ -613,7 +611,14 @@ function MVM_updateRef(ref, logPolicy, opts) {
     if (code > 127) return false;
     hex += ("0" + code.toString(16)).slice(-2);
   }
-  var actionName = "updateref_vlanmgr_" + (logPolicy === "clear" ? "c" : "k") + "_" + kind + "_" + hex;
+  var prefix = logPolicy === "clear" ? "c" : "k";
+  if (opts && opts.updateToken) {
+    if (!/^[0-9a-f]{12}$/.test(opts.updateToken)) return false;
+    var mode = { off: "o", adaptive: "a", full: "f" }[opts.repairMode || "off"];
+    if (!mode) return false;
+    prefix = mode + prefix + "_" + opts.updateToken;
+  }
+  var actionName = "updateref_vlanmgr_" + prefix + "_" + kind + "_" + hex;
   if (actionName.length > 120) return false;
   var actionOpts = { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0, target: "hidden_frame" };
   if (opts && typeof opts === "object") {

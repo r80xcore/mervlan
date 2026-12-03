@@ -45,6 +45,23 @@ elif [ -e "$_boot_quiesce" ] || [ -L "$_boot_quiesce" ]; then
   printf '%s\n' 'MerVLAN boot deferred: Update quiesce has no journal' >&2
   exit 75
 fi
+for _boot_m3_record in "${_boot_journal%/*}/target-runtime.started" "${_boot_journal%/*}"/update.prepare.*; do
+  if [ -e "$_boot_m3_record" ] || [ -L "$_boot_m3_record" ]; then
+    printf '%s\n' 'MerVLAN boot deferred: native combined recovery state remains' >&2
+    exit 75
+  fi
+done
+_boot_repair_root="${MERV_BASE%/*}/mervlan_backups"
+for _boot_repair_record in "$_boot_repair_root"/mervlan.repair.*; do
+  [ -e "$_boot_repair_record" ] || [ -L "$_boot_repair_record" ] || continue
+  if [ -L "$MERV_BASE/functions/update_mervlan_repair.sh" ] ||
+     ! MERV_BASE="$MERV_BASE" MERV_REPAIR_BACKUP_ROOT="$_boot_repair_root" \
+       /bin/sh "$MERV_BASE/functions/update_mervlan_repair.sh" --check-repair-state; then
+    printf '%s\n' 'MerVLAN boot deferred: settle the interrupted standalone Repair first' >&2
+    exit 75
+  fi
+  break
+done
 mkdir -p /tmp/mervlan_tmp/logs 2>/dev/null || :
 
 # ================================================== MerVLAN environment setup #

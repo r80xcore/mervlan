@@ -1,5 +1,4 @@
 #!/bin/sh
-# MerVLAN combined Update contract: fleet-sync-v1
 #
 # ============================================================================ #
 #                                                                              #
@@ -48,22 +47,6 @@ if [ "${MERV_MAINTENANCE_SYNC:-0}" = "1" ]; then
 elif merv_update_mutation_blocked; then
     error -c cli,vlan "Sync refused: Update maintenance is active"
     exit 75
-fi
-SYNC_COMBINED=0
-SYNC_COMBINED_UNCONFIRMED=0
-if [ -n "${MERV_COMBINED_SYNC_MANAGER_NONCE:-}" ]; then
-    # Only the retired combined Update may delegate through its own Manager
-    # barrier. The existing maintenance and action owner checks still apply.
-    [ "${MERV_MAINTENANCE_DELEGATION_KIND:-}" = update ] &&
-    merv_update_maintenance_sync_context_valid &&
-    merv_update_state_absent_authoritative "$MERV_UPDATE_JOURNAL" &&
-    merv_update_state_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE" &&
-    merv_update_state_absent_authoritative "$MERV_STATE_ROOT/target-runtime.started" &&
-    merv_owner_v2_matches "$LOCKDIR/mervlan_manager.lock" "$MERV_UPDATE_OWNER_PID" \
-        "$MERV_UPDATE_OWNER_START" "$MERV_COMBINED_SYNC_MANAGER_NONCE" /proc &&
-    [ "${MERV_ACTION_LOCK_PARENT_HELD:-0}" = 1 ] &&
-    [ -r "$MERV_BASE/settings/lib_action_lock.sh" ] || exit 75
-    SYNC_COMBINED=1
 fi
 [ -n "${LIB_MERVQT_LOADED:-}" ] || . "$MERV_BASE/settings/lib_mervqt.sh" 2>/dev/null || {
     error -c cli,vlan "Unable to load the DHCP/L2 safety library; refusing node synchronization"
@@ -341,11 +324,6 @@ sync_handle_signal() {
     SYNC_SIGNAL_HANDLING=1
     trap - INT TERM
     error -c cli,vlan "Sync interrupted (rc=$_sync_signal_status); reconciling tracked node workers"
-    if [ "$SYNC_COMBINED" = 1 ]; then
-        SYNC_COMBINED_UNCONFIRMED=1
-        sync_reconcile_signal_children
-        exit "$_sync_signal_status"
-    fi
     sync_reconcile_signal_children
     if type merv_action_progress_fail >/dev/null 2>&1; then
         merv_action_progress_fail "Synchronization interrupted; tracked workers were stopped"
@@ -420,17 +398,6 @@ _cleanup_sync_tmp() {
             merv_action_progress_fail "Synchronization stopped before completion"
         fi
     fi
-    if [ "$SYNC_COMBINED" = 1 ]; then
-        trap - EXIT
-        case "$_sync_cleanup_rc:$SYNC_COMBINED_UNCONFIRMED:$_sync_pool_abort_failed" in
-            *:1:*|*:*:1)
-                error -c cli,vlan "Fleet worker completion is unconfirmed. Retained Node jobs under $TMPDIR/node_jobs"
-                exit 10
-                ;;
-            0:0:0) [ "${SYNC_COMBINED_COMPLETE:-0}" = 1 ] || exit 1 ;;
-        esac
-        exit "$_sync_cleanup_rc"
-    fi
     return "$_sync_cleanup_rc"
 }
 trap '_cleanup_sync_tmp' EXIT
@@ -452,10 +419,6 @@ trap 'sync_handle_signal 143' TERM
 SYNC_LOCK="$LOCKDIR/sync_nodes.lock"
 SYNC_LOCK_ACQUIRED=0
 SYNC_LOCK_NONCE=""
-if [ "$SYNC_COMBINED" = 1 ] && [ "$DRY_RUN:$SETTINGS_ONLY" != no:0 ]; then
-    warn -c cli,vlan "Combined Update fleet synchronization requires full Sync Nodes with Dry Run disabled"
-    exit 1
-fi
 if [ "$DRY_RUN" != "yes" ] && type merv_owner_lock_acquire >/dev/null 2>&1; then
     mkdir -p "$LOCKDIR" 2>/dev/null || {
         error -c cli,vlan "Sync: lock directory could not be created; refusing synchronization"
@@ -469,7 +432,7 @@ if [ "$DRY_RUN" != "yes" ] && type merv_owner_lock_acquire >/dev/null 2>&1; then
                 ;;
         esac
     fi
-    if [ "$SYNC_COMBINED" != 1 ] && type merv_owner_lock_state >/dev/null 2>&1; then
+    if type merv_owner_lock_state >/dev/null 2>&1; then
         case "$(merv_owner_lock_state "$LOCKDIR/mervlan_manager.lock")" in
             live|unknown)
                 warn -c cli,vlan "Sync: mervlan_manager is applying config — skipping this run"
@@ -991,25 +954,6 @@ ensure_jffs_ready() {
     fi
 }
 
-# Only the command that owns this marker may clear it, after its qualified
-# completion. A later SSH call cannot settle an earlier interrupted mutation.
-sync_remote_mutation_pending() {
-    [ "${SYNC_COMBINED:-0}" = 1 ] && [ -n "${MERV_NODE_JOB_DIR:-}" ] &&
-        { [ -e "$MERV_NODE_JOB_DIR/remote-mutation.pending" ] || [ -L "$MERV_NODE_JOB_DIR/remote-mutation.pending" ]; }
-}
-
-sync_remote_mutation_begin() {
-    [ "${SYNC_COMBINED:-0}" = 1 ] || return 0
-    [ -n "${MERV_NODE_JOB_DIR:-}" ] && ! sync_remote_mutation_pending || return 1
-    ( umask 077; printf '%s\n' "$1" "$REMOTE_MERV_BASE" "$REMOTE_MERV_OLD" >"$MERV_NODE_JOB_DIR/remote-mutation.tmp" ) &&
-        mv "$MERV_NODE_JOB_DIR/remote-mutation.tmp" "$MERV_NODE_JOB_DIR/remote-mutation.pending"
-}
-
-sync_remote_mutation_end() {
-    [ "${SYNC_COMBINED:-0}" = 1 ] || return 0
-    rm -f "$MERV_NODE_JOB_DIR/remote-mutation.pending"
-}
-
 # Normal syncs used one SSH round trip to test connectivity, another to read
 # JFFS, and a third to create the stage.  Combine the non-mutating readiness
 # read with exact-stage preparation; the remediation path still delegates to
@@ -1031,18 +975,15 @@ prepare_remote_sync_stage() {
             printf 'SYNC_STAGE_JFFS_NOT_READY|%s|%s\\n' \"\$jffs_on\" \"\$jffs_scripts\";
         fi
     "
-    sync_remote_mutation_begin stage-prepare || return 1
     _prss_output=$(merv_ssh_exec "$_prss_id" "$_prss_ip" "$_prss_cmd" 2>/dev/null) || {
         merv_ssh_skip_log "$_prss_id" "$_prss_ip" "check JFFS and prepare staged sync directory"
         return 1
     }
-    if [ "${SYNC_COMBINED:-0}" = 1 ] && [ "$_prss_output" = SYNC_STAGE_RECOVERY_PRESENT ]; then
-        sync_remote_mutation_end || return 1
+    if [ "$_prss_output" = SYNC_STAGE_RECOVERY_PRESENT ]; then
         warn -c cli,vlan "NODE$_prss_id has existing recovery records or replacement slots. Inspect them before synchronization."
         return 1
     fi
     if printf '%s\n' "$_prss_output" | grep -qx 'SYNC_STAGE_READY'; then
-        sync_remote_mutation_end || return 1
         info -c cli,vlan "✓ JFFS already enabled on NODE$_prss_id ($_prss_ip)"
         info -c cli,vlan "✓ Ensured remote directories on NODE$_prss_id ($_prss_ip)"
         return 0
@@ -1051,15 +992,11 @@ prepare_remote_sync_stage() {
         error -c cli,vlan "Could not confirm JFFS readiness on NODE$_prss_id ($_prss_ip)"
         return 1
     fi
-    if [ "${SYNC_COMBINED:-0}" = 1 ]; then
-        sync_remote_mutation_end || return 1
-        warn -c cli,vlan "NODE$_prss_id JFFS is not ready for combined Update synchronization"
-        return 1
-    fi
     if ! ensure_jffs_ready "$_prss_ip" "$_prss_id"; then
         return 1
     fi
-    if ! merv_ssh_exec "$_prss_id" "$_prss_ip" "$_prss_checked_stage_cmd" >/dev/null 2>&1; then
+    if ! _prss_output=$(merv_ssh_exec "$_prss_id" "$_prss_ip" "$_prss_checked_stage_cmd" 2>/dev/null) ||
+       [ "$_prss_output" != SYNC_STAGE_READY ]; then
         merv_ssh_skip_log "$_prss_id" "$_prss_ip" "prepare staged sync directory after JFFS remediation"
         return 1
     fi
@@ -1152,9 +1089,7 @@ copy_file_to_node() {
         rm -f "$_cfn_node_hw_src" 2>/dev/null
 
         # Stream prepared file via SSH
-        sync_remote_mutation_begin settings-transfer || return 1
         if merv_ssh_stream_file "$node_id" "$node_ip" "$_cfn_tmp" "$remote_path"; then
-            sync_remote_mutation_end || return 1
             _cfn_exp_size=$(wc -c < "$_cfn_tmp" 2>/dev/null | tr -cd '0-9')
             _cfn_exp_algo=""; _cfn_exp_digest=""
             if merv_has sha256sum; then
@@ -1219,10 +1154,8 @@ copy_batch_to_node() {
     # Local tar streams the listed paths (relative to MERV_BASE); remote tar
     # extracts under the same base. Subdirectories are pre-created in the main
     # loop's mkdir so extraction never fails on a missing path.
-    sync_remote_mutation_begin batch-transfer || return 1
     if (cd "$MERV_BASE" && tar -cf - $batch_files 2>/dev/null) | \
         merv_ssh_stream_stdin "$node_id" "$node_ip" "cd '$REMOTE_MERV_BASE' && tar -xf - 2>/dev/null" 2>/dev/null; then
-        sync_remote_mutation_end || return 1
         info -c cli,vlan "✓ Batch copy successful to NODE${node_id} ($node_ip)"
         return 0
     else
@@ -1792,14 +1725,11 @@ set_node_flag_remote() {
         return 0
     fi
 
-    sync_remote_mutation_begin staged-permissions-and-flags || return 1
-    node_flags=$(merv_ssh_exec "$node_id" "$node_ip" "$remote_cmd" 2>/dev/null) ||
-        [ "${SYNC_COMBINED:-0}" != 1 ] || return 1
+    node_flags=$(merv_ssh_exec "$node_id" "$node_ip" "$remote_cmd" 2>/dev/null) || return 1
     node_flag_value=$(echo "$node_flags" | tail -n 2 | head -n 1 | tr -d '\r\n')
     node_id_value=$(echo "$node_flags" | tail -n 1 | tr -d '\r\n')
 
     if [ "$node_flag_value" = "1" ] && [ "$node_id_value" = "$node_id" ]; then
-        sync_remote_mutation_end || return 1
         info -c cli,vlan "✓ Set staged permissions, IS_NODE=1, and NODE_ID=$node_id on NODE${node_id} ($node_ip)"
         return 0
     fi
@@ -1929,9 +1859,7 @@ cleanup_remote_stage() {
     case "$_crs_old" in /jffs/addons/mervlan_backups/.mervlan.old.*) ;; *) return 1 ;; esac
     # Remove only the unactivated new tree. A surviving old tree means rollback
     # did not finish and must remain available for manual recovery.
-    sync_remote_mutation_begin stage-cleanup || return 1
-    merv_ssh_exec "$_crs_id" "$_crs_ip" "rm -rf '$_crs_stage'" >/dev/null 2>&1 &&
-        sync_remote_mutation_end
+    merv_ssh_exec "$_crs_id" "$_crs_ip" "rm -rf '$_crs_stage'" >/dev/null 2>&1
 }
 
 # Emit the node-local boot reconciliation helper used by staged activation.
@@ -2053,11 +1981,7 @@ activate_staged_node() {
         $(sync_node_boot_reconcile_body)
         test -f \"\$stage/settings/settings.json\" || exit 21;
         test -x \"\$stage/functions/mervlan_boot.sh\" || exit 22;
-        if [ '${SYNC_COMBINED:-0}' = 1 ]; then
-            if [ -e \"\$old\" ] || [ -L \"\$old\" ]; then exit 23; fi;
-        else
-            rm -rf \"\$old\" 2>/dev/null || exit 23;
-        fi;
+        if [ -e \"\$old\" ] || [ -L \"\$old\" ]; then exit 23; fi;
         had_old=0;
         if [ -d \"\$active\" ]; then mv \"\$active\" \"\$old\" || exit 24; had_old=1; fi;
         if [ \"\$had_old\" = 1 ] && [ -d \"\$old/tmp\" ]; then
@@ -2141,27 +2065,18 @@ activate_staged_node() {
     # caller's normal timeout before returning.
     _asn_saved_ssh_timeout="${MERV_SSH_TIMEOUT:-10}"
     _asn_activation_ssh_timeout=30
-    sync_remote_mutation_begin activation || return 1
     MERV_SSH_TIMEOUT="$_asn_activation_ssh_timeout"
     export MERV_SSH_TIMEOUT
     _asn_result=$(merv_ssh_exec "$_asn_id" "$_asn_ip" "$_asn_cmd" 2>/dev/null)
     _asn_rc=$?
     MERV_SSH_TIMEOUT="$_asn_saved_ssh_timeout"
     export MERV_SSH_TIMEOUT
-    if [ "${SYNC_COMBINED:-0}" = 1 ]; then
-        if [ "$_asn_rc" -eq 0 ] && printf '%s\n' "$_asn_result" |
-            grep -qxE 'STAGED_NODE_OK|STAGED_NODE_ROLLBACK_OK'; then
-            sync_remote_mutation_end || return 1
-            if printf '%s\n' "$_asn_result" | grep -qx STAGED_NODE_ROLLBACK_OK; then
-                warn -c cli,vlan "NODE$_asn_id staged activation failed and the Node rollback was verified"
-                return 1
-            fi
-        else
-            error -c cli,vlan "NODE$_asn_id activation is unconfirmed. Retained remote slots: $_asn_stage and $_asn_old"
-            return 1
-        fi
+    if [ "$_asn_rc" -eq 0 ] && printf '%s\n' "$_asn_result" | grep -qx STAGED_NODE_ROLLBACK_OK; then
+        MERV_SSH_LAST_DETAIL="NODE$_asn_id staged activation failed and its rollback was verified"
+        MERV_SSH_LAST_REASON=node-activation-failed
+        return 1
     fi
-    if echo "$_asn_result" | grep -q STAGED_NODE_OK; then
+    if [ "$_asn_rc" -eq 0 ] && printf '%s\n' "$_asn_result" | grep -qx STAGED_NODE_OK; then
         SYNC_NODE_ACTIVATION_OUTPUT="$_asn_result"
         export SYNC_NODE_ACTIVATION_OUTPUT
         return 0
@@ -2275,11 +2190,8 @@ sync_node_worker() {
     if [ -n "$DEV_TOOLS_FILES_TO_COPY" ]; then
         REMOTE_DEV_TOOLS_DIRS="'$REMOTE_MERV_BASE/dev-tools/tests/router' '$REMOTE_MERV_BASE/dev-tools/safety'"
     fi
-    _sync_stage_prepare="mkdir -p '/jffs/addons/mervlan_backups'; rm -rf '$REMOTE_MERV_BASE' '$REMOTE_MERV_OLD' 2>/dev/null || exit 70;"
-    if [ "${SYNC_COMBINED:-0}" = 1 ]; then
-        # Refuse to start over existing recovery records or replacement
-        # slots. In particular, never overwrite an interrupted run's evidence.
-        _sync_stage_prepare="
+    # Never overwrite an interrupted synchronization or Recovery slot.
+    _sync_stage_prepare="
             for path in /jffs/addons/mervlan_backups/.mervlan.recovery \
                 /jffs/addons/mervlan_backups/.mervlan.new.* /jffs/addons/mervlan_backups/.mervlan.old.* \
                 /jffs/addons/mervlan_state/update.journal /jffs/addons/mervlan_state/update.quiesce \
@@ -2287,7 +2199,6 @@ sync_node_worker() {
                 if [ -e \"\$path\" ] || [ -L \"\$path\" ]; then echo SYNC_STAGE_RECOVERY_PRESENT; exit 0; fi;
             done;
             mkdir -p '/jffs/addons/mervlan_backups' || exit 70;"
-    fi
     remote_mkdir_cmd="$_sync_stage_prepare mkdir -p '$REMOTE_MERV_BASE/settings' '$REMOTE_MERV_BASE/functions' '$REMOTE_MERV_BASE/templates' $REMOTE_DEV_TOOLS_DIRS '$TMPDIR' '$LOGDIR' '$LOCKDIR' '$RESULTDIR' '$CHANGES' '$COLLECTDIR'"
     dbg_log "Ensuring base directories on node"
     dbg_var node_ip remote_mkdir_cmd
@@ -2325,7 +2236,6 @@ sync_node_worker() {
 
     if [ "$file_success" = "true" ] && [ -n "$_batch_files" ]; then
         if ! copy_batch_to_node "$node_ip" "$node_id" "$_batch_files"; then
-            if sync_remote_mutation_pending; then return 1; fi
             file_success=false
         fi
     fi
@@ -2335,7 +2245,6 @@ sync_node_worker() {
     if echo "$FILES_TO_COPY" | grep -q "settings/settings.json"; then
         if [ -f "$MERV_BASE/settings/settings.json" ]; then
             if ! copy_file_to_node "$node_ip" "settings/settings.json" "$node_id"; then
-                if sync_remote_mutation_pending; then return 1; fi
                 file_success=false
             fi
         else
@@ -2393,7 +2302,6 @@ sync_node_worker() {
                 # Full sync marks the staged settings after all curated
                 # runtime files have been verified, then activates the tree.
                 if ! set_node_flag_remote "$node_ip" "$node_id"; then
-                    if sync_remote_mutation_pending; then return 1; fi
                     if ! cleanup_remote_stage "$node_ip" "$node_id" "$REMOTE_MERV_BASE" "$REMOTE_MERV_OLD"; then
                         error -c cli,vlan "Could not clean the failed NODE${node_id} staging tree"
                     fi
@@ -2408,12 +2316,8 @@ sync_node_worker() {
                     fi
                 else
                     merv_ssh_skip_log "$node_id" "$node_ip" "staged activation"
-                    if [ "${SYNC_COMBINED:-0}" = 1 ]; then
-                        return 1
-                    fi
-                    if ! cleanup_remote_stage "$node_ip" "$node_id" "$REMOTE_MERV_BASE" "$REMOTE_MERV_OLD"; then
-                        error -c cli,vlan "Could not clean the failed NODE${node_id} staging tree"
-                    fi
+                    # No cleanup writes after unconfirmed activation. A
+                    # surviving remote tree is owned by recovery.
                     return 1
                 fi
             fi
@@ -2750,11 +2654,6 @@ if [ "$SYNC_PROGRESS_TOTAL" -gt 0 ] 2>/dev/null; then
     fi
 fi
 _sync_jobs_root="$TMPDIR/node_jobs/sync.$SYNC_RUN_ID"
-if [ "$SYNC_COMBINED" = 1 ]; then
-    (umask 077; mkdir -p "$TMPDIR/node_jobs" &&
-        merv_owner_lock_path_chain_safe "$TMPDIR/node_jobs" &&
-        mkdir "$_sync_jobs_root" && : >"$_sync_jobs_root/.combined-pending") || exit 1
-fi
 
 sync_progress_pool_update() {
     [ "${MERV_ACTION_PROGRESS_ENABLED:-0}" -eq 1 ] || return 0
@@ -2768,9 +2667,6 @@ sync_progress_pool_update() {
     while IFS=' ' read -r _sppu_node _sppu_ip _sppu_extra || [ -n "$_sppu_node" ]; do
         [ -z "$_sppu_extra" ] || continue
         if mnj_result_validate "$1/node_$_sppu_node/result" "$_sppu_node" sync; then
-            if [ "$SYNC_COMBINED" = 1 ] && [ -e "$1/node_$_sppu_node/remote-mutation.pending" ]; then
-                continue
-            fi
             case "$MNJ_RESULT_STATE" in
                 ok) _sppu_completed=$((_sppu_completed + 1)); _sppu_last_node="$_sppu_node"; _sppu_last_state=ok ;;
                 failed|timeout) _sppu_failed=$((_sppu_failed + 1)); _sppu_last_node="$_sppu_node"; _sppu_last_state=failed ;;
@@ -2844,25 +2740,13 @@ sync_pool_progress "$_sync_jobs_root" sync || {
 merv_action_progress_update verify 0 "$SYNC_PROGRESS_TOTAL" 80 \
     "Verifying synchronized node results..."
 SYNC_PROGRESS_VERIFIED=0
-_sync_verified_nodes=
 while IFS=' ' read -r node_id node_ip _sync_extra || [ -n "$node_id" ]; do
     [ -z "$_sync_extra" ] || continue
     if mnj_result_validate "$_sync_jobs_root/node_$node_id/result" "$node_id" sync; then
         SYNC_PROGRESS_VERIFIED=$((SYNC_PROGRESS_VERIFIED + 1))
         _sync_verify_percent=$((80 + (15 * SYNC_PROGRESS_VERIFIED / SYNC_PROGRESS_TOTAL)))
         [ "$_sync_verify_percent" -le 95 ] 2>/dev/null || _sync_verify_percent=95
-        if [ "$SYNC_COMBINED" = 1 ] &&
-           { [ -e "$_sync_jobs_root/node_$node_id/remote-mutation.pending" ] ||
-             { [ "$MNJ_RESULT_STATE:$MNJ_RESULT_REASON" != ok:worker-ok ] &&
-               [ "$MNJ_RESULT_STATE:$MNJ_RESULT_REASON" != failed:worker-failed ]; }; }; then
-            overall_success=false
-            SYNC_COMBINED_UNCONFIRMED=1
-            warn -c cli,vlan "Sync NODE${node_id} ($node_ip): unconfirmed; private worker evidence retained"
-        elif [ "$MNJ_RESULT_STATE" = ok ]; then
-            if [ "$SYNC_COMBINED" = 1 ]; then
-                _sync_verified_nodes="${_sync_verified_nodes:+$_sync_verified_nodes
-}$node_id $node_ip"
-            fi
+        if [ "$MNJ_RESULT_STATE" = ok ]; then
             info -c cli,vlan "Sync NODE${node_id} ($node_ip): complete"
             merv_action_progress_update verify "$SYNC_PROGRESS_VERIFIED" "$SYNC_PROGRESS_TOTAL" \
                 "$_sync_verify_percent" "Verified NODE${node_id} successfully"
@@ -2874,12 +2758,7 @@ while IFS=' ' read -r node_id node_ip _sync_extra || [ -n "$node_id" ]; do
         fi
     else
         overall_success=false
-        if [ "$SYNC_COMBINED" = 1 ]; then
-            SYNC_COMBINED_UNCONFIRMED=1
-            warn -c cli,vlan "Sync NODE${node_id} ($node_ip): unconfirmed; worker result missing or invalid"
-        else
-            warn -c cli,vlan "Sync NODE${node_id} ($node_ip): failed; detailed worker logs retained in the timestamped worker-log archive"
-        fi
+        warn -c cli,vlan "Sync NODE${node_id} ($node_ip): unconfirmed; worker result missing or invalid"
         merv_action_progress_update verify "$SYNC_PROGRESS_VERIFIED" "$SYNC_PROGRESS_TOTAL" 80 \
             "Verification result missing for NODE${node_id}"
     fi
@@ -2892,17 +2771,14 @@ sync_publish_worker_log_view "$_sync_jobs_root" sync || {
     overall_success=false
     warn -c vlan "Sync: worker-log publication failed"
 }
-if { [ "$SYNC_COMBINED" = 0 ] ||
-     { [ "$SYNC_COMBINED_UNCONFIRMED" = 0 ] && ! sync_pool_state_unresolved; }; } &&
-   [ "$SYNC_PROGRESS_TOTAL" -gt 0 ] 2>/dev/null &&
+if [ "$SYNC_PROGRESS_TOTAL" -gt 0 ] 2>/dev/null &&
    [ "$SYNC_PROGRESS_VERIFIED" -eq "$SYNC_PROGRESS_TOTAL" ] 2>/dev/null; then
     if [ "$overall_success" = "true" ]; then
         _sync_archive_state=ok
     else
         _sync_archive_state=failed
     fi
-    if { [ "$SYNC_COMBINED" = 0 ] || rm -f "$_sync_jobs_root/.combined-pending"; } &&
-       sync_worker_log_archive "$_sync_archive_state" "sync.$SYNC_RUN_ID"; then
+    if sync_worker_log_archive "$_sync_archive_state" "sync.$SYNC_RUN_ID"; then
         # The public projection is now the retained diagnostic copy. Remove
         # only this validated, terminal private job tree.
         if sync_pool_state_unresolved; then
@@ -2920,24 +2796,6 @@ sync_prune_private_worker_jobs "sync.$SYNC_RUN_ID" || {
     overall_success=false
     warn -c vlan "Sync: private worker-log retention cleanup failed"
 }
-# The combined Update keeps the same authenticated Sync child and lock
-# through distribution. The list contains only verified activations.
-if [ "$SYNC_COMBINED" = 1 ] && [ -n "$_sync_verified_nodes" ] &&
-   [ "$MERV_COMBINED_SYNC_MAC" != absent ] && ! sync_pool_state_unresolved; then
-    _sync_mac_total=$(printf '%s\n' "$_sync_verified_nodes" | wc -l | tr -d ' ')
-    if [ ! -L "$MERV_MAC_DB_ACTIVE" ] && [ -f "$MERV_MAC_DB_ACTIVE" ] &&
-       _sync_mac_hash=$(openssl dgst -sha256 "$MERV_MAC_DB_ACTIVE" 2>/dev/null) &&
-       [ "${_sync_mac_hash##* }" = "$MERV_COMBINED_SYNC_MAC" ] &&
-       . "$MERV_BASE/settings/mac_shield_snapshot.sh" &&
-       MERV_MAC_COMBINED_PUSH=1 merv_mac_push_db_to_nodes "$_sync_verified_nodes" &&
-       [ "$MERV_MAC_LAST_PUSH_OK" = "$_sync_mac_total" ]; then
-        info -c cli,vlan "Combined Update MAC Shield distribution verified on $MERV_MAC_LAST_PUSH_OK Node(s)"
-    else
-        overall_success=false
-        warn -c cli,vlan "Combined Update MAC Shield distribution failed for one or more synchronized Nodes"
-        [ "${MERV_MAC_LAST_PUSH_UNCONFIRMED:-0}" = 0 ] || SYNC_COMBINED_UNCONFIRMED=1
-    fi
-fi
 # Global nodeenable sweep removed; handled per-node in loop above
 
 # ========================================================================== #
@@ -2947,10 +2805,6 @@ fi
 merv_action_progress_update cleanup "$SYNC_PROGRESS_TOTAL" "$SYNC_PROGRESS_TOTAL" 95 \
     "Finalizing synchronization..."
 
-if [ "$SYNC_COMBINED_UNCONFIRMED" = 1 ]; then
-    merv_action_progress_fail "Fleet completion is unconfirmed; see retained Node worker evidence"
-    exit 10
-fi
 info -c cli,vlan "=== Synchronization Complete ==="
 if [ "$overall_success" = "true" ]; then
     if [ "$DRY_RUN" = "yes" ]; then
@@ -2966,7 +2820,6 @@ if [ "$overall_success" = "true" ]; then
         merv_action_progress_complete "Synchronization complete"
     fi
     SYNC_RECONCILE_VERIFIED=1
-    SYNC_COMBINED_COMPLETE=1
     exit 0
 else
     if [ "$DRY_RUN" = "yes" ]; then

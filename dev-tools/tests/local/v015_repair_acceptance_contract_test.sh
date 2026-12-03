@@ -256,10 +256,11 @@ info() { :; }
 warn() { :; }
 . "$HELPERS" || fail 'repaired updater helper extraction failed'
 validate_update_archive_members "$ARCHIVE" || fail 'repaired updater rejected qualified local archive'
-# The repair manifest intentionally excludes protected settings and two public
-# CSS files. Add those package-owned files to the non-mutating stage fixture
-# before exercising the normal updater's core-stage validator.
+# Add the package-owned files outside the Repair manifest before exercising
+# the normal updater's core-stage validator.
 mkdir -p "$REMOTE_ROOT/settings" "$REMOTE_ROOT/www"
+cp -p "$ROOT/functions/update_mervlan_manager.sh" "$REMOTE_ROOT/functions/update_mervlan_manager.sh" ||
+    fail 'could not stage the candidate Update Manager'
 cp -p "$ROOT/settings/settings.json" "$REMOTE_ROOT/settings/settings.json"
 cp -p "$ROOT/www/vlan_form_style.css" "$REMOTE_ROOT/www/vlan_form_style.css"
 cp -p "$ROOT/www/vlan_index_style.css" "$REMOTE_ROOT/www/vlan_index_style.css"

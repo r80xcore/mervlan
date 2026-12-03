@@ -70,14 +70,14 @@ pass corrupt-and-invalid-tar-rejected
 absroot="$WORK/absolute-root"
 mkdir -p "$absroot/root"
 printf x >"$absroot/root/file"
-tar -czPf "$WORK/absolute.tar.gz" "$absroot/root" 2>/dev/null || fail 'absolute fixture creation'
+/usr/bin/tar -czPf "$WORK/absolute.tar.gz" "$absroot/root" 2>/dev/null || fail 'absolute fixture creation'
 expect_reject validate_update_archive_members "$WORK/absolute.tar.gz"
 
 mkdir -p "$WORK/traversal/root"
 printf x >"$WORK/traversal/root/file"
-tar -czf "$WORK/traversal.tar.gz" --transform='s|^root|../escape|' -C "$WORK/traversal" root
+/usr/bin/tar -czf "$WORK/traversal.tar.gz" --transform='s|^root|../escape|' -C "$WORK/traversal" root
 expect_reject validate_update_archive_members "$WORK/traversal.tar.gz"
-tar -czf "$WORK/nested-traversal.tar.gz" --transform='s|^root/file|root/../file|' -C "$WORK/traversal" root
+/usr/bin/tar -czf "$WORK/nested-traversal.tar.gz" --transform='s|^root/file|root/../file|' -C "$WORK/traversal" root
 expect_reject validate_update_archive_members "$WORK/nested-traversal.tar.gz"
 pass absolute-and-traversal-members-rejected
 
@@ -104,7 +104,7 @@ else
   pass fifo-fixture-skipped
 fi
 tar -cf "$WORK/duplicate.raw" -C "$WORK/special" root
-tar -rf "$WORK/duplicate.raw" -C "$WORK/special" root/regular
+/usr/bin/tar -rf "$WORK/duplicate.raw" -C "$WORK/special" root/regular
 gzip -c "$WORK/duplicate.raw" >"$WORK/duplicate-member.tar.gz"
 expect_reject validate_update_archive_members "$WORK/duplicate-member.tar.gz"
 if command -v mknod >/dev/null 2>&1 && mknod "$WORK/special/root/device" c 1 7 2>/dev/null; then
@@ -207,13 +207,13 @@ UPDATE_SOURCE=local GITHUB_REF=local UPDATE_ARCHIVE_TOPDIR=m \
 [ ! -e "$arbitrary_tree/dev-tools" ] || fail 'arbitrary local dev-tools survived'
 pass arbitrary-local-payload-stripped
 
-for ref in refs/heads/main refs/tags/v0.53.28; do
+for ref in refs/heads/main refs/tags/v0.53.28 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; do
   release_tree=$(make_filter_tree "release-${ref##*/}" 'mervlan v0.53.28-dev')
   UPDATE_SOURCE=remote GITHUB_REF="$ref" UPDATE_ARCHIVE_TOPDIR=m \
     update_filter_source_tree "$release_tree" || fail "release filtering $ref"
-  [ ! -e "$release_tree/dev-tools" ] || fail "release/tag dev-tools survived: $ref"
+  [ ! -e "$release_tree/dev-tools" ] || fail "runtime-only ref kept dev-tools: $ref"
 done
-pass main-and-tag-payloads-stripped
+pass main-tag-and-pinned-commit-payloads-stripped
 
 branch_tree=$(make_filter_tree branch 'mervlan v0.53.28')
 UPDATE_SOURCE=remote GITHUB_REF=refs/heads/dev UPDATE_ARCHIVE_TOPDIR=m \

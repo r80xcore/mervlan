@@ -224,7 +224,8 @@ case "$CASE_NAME" in
     UPDATE_JFFS_STAGE=""
     UPDATE_JFFS_OLD=""
     TMP_BASE="$CASE_ROOT/update-temp"
-    mkdir -p "$TMP_BASE"
+    mkdir -p "$TMP_BASE" || exit 2
+    UPDATE_WORKSPACE_OWNED=1
     : > "$TMP_BASE/marker"
     trap 'handle_update_signal 143' TERM
     _caller_cleanup=cleanup_tmp

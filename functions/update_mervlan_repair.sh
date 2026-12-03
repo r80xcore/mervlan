@@ -1,8 +1,7 @@
 #!/bin/sh
 # Standalone MerVLAN Emergency Repair.
 # MerVLAN combined Update contract: owner-mutation-v1
-# Standalone Repair never sources files from the installed addon. The
-# Update child entries verify the private readers bound by their controller.
+# Standalone Repair does not source the installed addon.
 set -u
 LC_ALL=C; export LC_ALL
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -33,11 +32,12 @@ RUN_START=$(date +%s 2>/dev/null || printf '0')
 START_ID= REF= SOURCE_KIND= SOURCE_ID= SOURCE_NAME= LOCAL_ARCHIVE= ROOT= COHORT= MANIFEST= STAGE= BACKUP= LEDGER= ARCHIVE=
 BACKUP_ROOT= TXN_DIR= READY_FILE= INDEX_FILE= RECOVERY_HELPER= SOURCE_ROOT=
 BACKUP_HASH_STYLE=
-UPDATE_CHILD_OPERATION=
-UPDATE_CHILD_PROTECTED_WORK=
 status() {
   now=$(date +%s 2>/dev/null || printf '%s' "$RUN_START")
   printf '[mervlan-lean] %s elapsed=%ss %s\n' "$1" "$((now-RUN_START))" "${2:-}" >&2
+  if [ "${UPDATE_LOG_READY:-0}" = 1 ]; then
+    printf '[mervlan-lean] %s elapsed=%ss %s\n' "$1" "$((now-RUN_START))" "${2:-}" >&8
+  fi
 }
 stop() { status ERROR "$*"; exit 1; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
@@ -506,10 +506,6 @@ REPAIR_UPDATE_PATHS
 
 owner_ok() {
   OWNER_CHECK_FAILURE=
-  if [ "${UPDATE_CHILD_OPERATION:-}" = publish ]; then
-    update_child_authority_valid || { OWNER_CHECK_FAILURE=update_owner_invalid; return 1; }
-    return 0
-  fi
   standalone_update_fence_clear || { OWNER_CHECK_FAILURE=combined_update_recovery; return 1; }
   # The running shell cannot change generation during this check. Each
   # self-owned record must still match that identity and its own nonce.
@@ -554,7 +550,37 @@ admission_lock_failure() {
   esac
   return 1
 }
+acquire_with_wait() {
+  local attempts=0 lock scan_status
+  while :; do
+    scan_status=0
+    scan_processes initial || scan_status=$?
+    case "$scan_status" in
+      0)
+        acquire && return 0
+        release || return 1
+        [ "$LOCK_ACQUIRE_REASON" = live_owner ] || return 1 ;;
+      2) : ;; # Recognized live writer, with the rest of the scan clear.
+      *) stop 'initial legacy mutator exclusion failed' ;;
+    esac
+    # Both kinds of contention share the same budget and wait without
+    # Repair ownership. Unverifiable state never qualifies for a retry.
+    [ "$attempts" -lt 5 ] || return 1
+    standalone_update_fence_clear && action_parent_check && prior_transactions_clear || return 1
+    for lock in "$MERV_REPAIR_ACTION_LOCK" "$MERV_REPAIR_LOCK" "$MERV_REPAIR_MANAGER_LOCK"; do
+      safe_chain "${lock%/*}" &&
+        { standalone_state_absent "$lock" ||
+          { lock_owner_state "$lock" && [ "$LOCK_OWNER_STATE" != unknown ]; }; } || {
+        status ADMISSION 'admission=owner_state_unverifiable'
+        return 1
+      }
+    done
+    attempts=$((attempts + 1))
+    sleep 1
+  done
+}
 acquire() {
+  LOCK_ACQUIRE_REASON=
   standalone_update_fence_clear || { status ADMISSION 'admission=combined_update_recovery'; return 1; }
   action_parent_check || { status ADMISSION 'admission=action_parent_invalid'; return 1; }
   LOCK_START=$(proc_start "$$" "$MERV_REPAIR_OWNER_PROC_ROOT") || {
@@ -659,6 +685,7 @@ EOF
   [ "$_rda_found" -eq 1 ]
 }
 scan_processes() {
+  local contention=0
   safe_chain "$MERV_REPAIR_PROC_ROOT" && [ -d "$MERV_REPAIR_PROC_ROOT" ] &&
     [ -r "$MERV_REPAIR_PROC_ROOT" ] && [ -x "$MERV_REPAIR_PROC_ROOT" ] || return 1
   for entry in "$MERV_REPAIR_PROC_ROOT"/[0-9]*; do
@@ -715,16 +742,6 @@ $argv
 ARGS
     fi
     if [ "$matched" -eq 1 ]; then
-      # Installed CLI launches leave the original script path in the private
-      # controller's argv. Exclude only that authenticated direct parent.
-      if [ -n "${UPDATE_CHILD_OPERATION:-}" ] && [ "$pid" = "${du_pid:-}" ] &&
-         [ "$noncanonical:$matched_count:$matched_arg" = "0:1:$MERV_BASE/functions/update_mervlan.sh" ] &&
-         [ "$(printf '%s\n' "$argv" | sed -n '2,5p')" = "$controller/controller.sh
---mervlan-private-controller
-$controller
-$matched_arg" ] && update_child_authority_valid; then
-        continue
-      fi
       # A WebUI transport may own the global action lock. Admit only that
       # authenticated dispatcher process; every other recognized mutator blocks.
       if [ "$noncanonical" -eq 0 ] && [ "$ACTION_PARENT" -eq 1 ] && [ "$pid" = "$ACTION_PARENT_PID" ] &&
@@ -750,10 +767,12 @@ $matched_arg" ] && update_child_authority_valid; then
       [ "$(proc_start "$pid" "$MERV_REPAIR_PROC_ROOT" 2>/dev/null)" = "$start" ] || {
         status REFUSED 'writer process generation changed'; return 1;
       }
-      status REFUSED "recognized writer pid=$pid"; return 1
+      status REFUSED "recognized writer pid=$pid"
+      [ "${1:-}" = initial ] || return 1
+      contention=2
     fi
   done
-  return 0
+  return "$contention"
 }
 capacity_kib() {
   df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}'
@@ -864,8 +883,9 @@ validate_archive() {
   # Stream cap protects /tmp against a gzip bomb; tar still verifies CRC.
   expanded=$(gzip -dc "$ARCHIVE" 2>/dev/null | head -c 16777217 | wc -c) || return 1
   [ "$expanded" -le 16777216 ] || return 1
-  tar -tzf "$ARCHIVE" >"$WORK/names" 2>/dev/null || return 1
-  tar -tvzf "$ARCHIVE" >"$WORK/details" 2>/dev/null || return 1
+  tar -tzf "$ARCHIVE" >"$WORK/names" 2>"$WORK/archive.errors" || return 1
+  tar -tvzf "$ARCHIVE" >"$WORK/details" 2>>"$WORK/archive.errors" || return 1
+  grep -iq 'removing leading .* from member names' "$WORK/archive.errors" && return 1
   : >"$WORK/seen"; ROOT=; n=0
   while IFS= read -r member || [ -n "$member" ]; do
     case "$member" in */) member=${member%/} ;; esac
@@ -902,13 +922,9 @@ stage_files() {
   while IFS=' ' read -r mode relative; do
     from="$SOURCE_ROOT/$relative"; to="$STAGE/$relative"
     safe_chain "${from%/*}" && regular "$from" && [ -s "$from" ] || return 1
-    if [ "${UPDATE_CHILD_OPERATION:-}" = publish ]; then
-      safe_chain "${to%/*}" && mode_ok "$mode" "$to" || return 1
-    else
-      ensure_dir "${to%/*}" || return 1
-      cp "$from" "$to" && chmod "$mode" "$to" || return 1
-      case "$relative" in *.sh) sh -n "$to" >/dev/null 2>&1 || return 1 ;; esac
-    fi
+    ensure_dir "${to%/*}" || return 1
+    cp "$from" "$to" && chmod "$mode" "$to" || return 1
+    case "$relative" in *.sh) sh -n "$to" >/dev/null 2>&1 || return 1 ;; esac
     regular "$to" && cmp -s "$from" "$to" || return 1
     this=$(wc -c <"$to") || return 1
     size=$((size+this)); [ "$size" -le 8388608 ] || return 1
@@ -980,11 +996,11 @@ protected_unchanged() {
   while IFS=' ' read -r _pu_state _pu_rel; do
     case "$_pu_state" in
       present) regular "$MERV_BASE/$_pu_rel" &&
-        cmp -s "${UPDATE_CHILD_PROTECTED_WORK:-$WORK}/protected/$_pu_rel" "$MERV_BASE/$_pu_rel" || return 1 ;;
+        cmp -s "$WORK/protected/$_pu_rel" "$MERV_BASE/$_pu_rel" || return 1 ;;
       absent) exists "$MERV_BASE/$_pu_rel" && return 1 ;;
       *) return 1 ;;
     esac
-  done <"${UPDATE_CHILD_PROTECTED_WORK:-$WORK}/protected.index"
+  done <"$WORK/protected.index"
   return 0
 }
 new_transaction() {
@@ -1591,10 +1607,6 @@ publish_batch() {
     owner_ok && scan_processes || return 1
     if repair_test_fault "${MERV_REPAIR_TEST_PAUSE_AT:-}" "$((PUBLISHED+1))"; then sleep 30; fi
     repair_test_fault "${MERV_REPAIR_TEST_FAIL_AT:-}" "$((PUBLISHED+1))" && return 1
-    # The scanner can take time. Reconfirm the borrowed authority after it.
-    if [ "${UPDATE_CHILD_OPERATION:-}" = publish ]; then
-      [ "$(sha256_file "$_pu_tmp")" = "$_pu_newhash" ] && owner_ok || return 1
-    fi
     mv -f "$_pu_tmp" "$_pu_target" || return 1
     regular "$_pu_target" && [ "$(sha256_file "$_pu_target" 2>/dev/null)" = "$_pu_newhash" ] &&
       mode_ok "$_pu_mode" "$_pu_target" || return 1
@@ -1792,14 +1804,85 @@ test_roots_valid() {
   [ "${MERV_REPAIR_SNAPSHOT_BASE#https://}" != "$MERV_REPAIR_SNAPSHOT_BASE" ] || return 1
   return 0
 }
+sequential_work_valid() {
+  case "$1" in /tmp/mervlan-sequential-update.*) ;; *) return 1 ;; esac
+  case "${1#/tmp/mervlan-sequential-update.}" in ''|*/*) return 1 ;; esac
+  safe_chain "$1" && [ "$(mode_value "$1")" = drwx------ ]
+}
+sequential_state_clear() {
+  local state="${MERV_BASE%/*}/mervlan_state" path
+  standalone_update_fence_clear && safe_chain "$MERV_REPAIR_BACKUP_ROOT" || return 1
+  for path in "$state/target-runtime.started" "$state"/update.prepare.* \
+    "$MERV_REPAIR_BACKUP_ROOT/.mervlan.recovery" \
+    "$MERV_REPAIR_BACKUP_ROOT"/.mervlan.new.* "$MERV_REPAIR_BACKUP_ROOT"/.mervlan.old.*; do
+    standalone_state_absent "$path" || return 1
+  done
+}
+sequential_prepare() {
+  local rel log=/tmp/mervlan_tmp/logs/cli_output.log
+  sequential_work_valid "$MERV_REPAIR_UPDATE_WORK" &&
+    [ "$ACTION_PARENT" -eq 1 ] && sequential_state_clear && prior_transactions_clear || return 1
+  grep -Fqx '# MerVLAN sequential Update contract: 1' "$STAGE/functions/update_mervlan.sh" &&
+    grep -Fqx '# MerVLAN combined Update contract: owner-mutation-v1' "$STAGE/settings/lib_owner_lock.sh" &&
+    grep -Fqx "$ROOT/functions/update_mervlan_manager.sh" "$WORK/names" &&
+    tar -xzf "$ARCHIVE" -C "$WORK/extract" "$ROOT/functions/update_mervlan_manager.sh" &&
+    regular "$SOURCE_ROOT/functions/update_mervlan_manager.sh" &&
+    cmp -s "$SOURCE_ROOT/functions/update_mervlan_manager.sh" "$MERV_REPAIR_UPDATE_WORK/launch.sh" || return 1
+  # Files that interpret the already active hooks, runtime guards and boot
+  # state must retain the qualified implementation during the Repair gap.
+  for rel in functions/mervlan_boot.sh functions/mervlan_boot_wrap.sh functions/heal_event.sh \
+    templates/mervlan_templates.sh settings/var_settings.sh settings/lib_mervqt.sh \
+    settings/lib_action_lock.sh settings/lib_identity.sh settings/lib_json.sh \
+    settings/lib_update_state.sh settings/lib_maintenance_recovery.sh \
+    settings/log_settings.sh settings/mac_shield_snapshot.sh; do
+    safe_chain "$MERV_BASE/${rel%/*}" && regular "$MERV_BASE/$rel" &&
+      cmp -s "$MERV_BASE/$rel" "$STAGE/$rel" || { status REFUSED "runtime contract differs: $rel"; return 1; }
+  done
+  ensure_dir "${log%/*}" && { ! exists "$log" || regular "$log"; } || return 1
+  case "${MERV_REPAIR_UPDATE_LOG_POLICY:-keep}" in
+    keep) ;;
+    clear)
+      # Use the same log policy implementation as ordinary Update, while
+      # Repair holds the canonical maintenance owner. Keep its shell isolated.
+      (
+        MERV_BASE=$STAGE
+        . "$STAGE/settings/log_settings.sh" &&
+        log_clear_all
+      ) || return 1 ;;
+    *) return 1 ;;
+  esac
+  exec 8>>"$log" || return 1
+  UPDATE_LOG_READY=1
+  status ADMISSION "standalone Repair admitted for ${SOURCE_ID}"
+}
+sequential_inventory() {
+  local mode rel target digest
+  regular "$1" || return 1
+  while IFS=' ' read -r mode rel; do
+    target="$MERV_BASE/$rel"
+    valid_rel "$rel" && safe_chain "${target%/*}" &&
+      mode_ok "$mode" "$target" && digest=$(sha256_file "$target") || return 1
+    printf '%s %s\n' "$digest" "$rel"
+  done <"$1"
+}
+sequential_proof() {
+  [ -n "${MERV_REPAIR_UPDATE_WORK:-}" ] || return 0
+  owner_ok && sequential_work_valid "$MERV_REPAIR_UPDATE_WORK" &&
+    (umask 077; set -C
+      cat "$COHORT" >"$MERV_REPAIR_UPDATE_WORK/cohort" &&
+        sequential_inventory "$COHORT" >"$MERV_REPAIR_UPDATE_WORK/verified"
+    )
+}
 repair_run() {
   action_parent_check || {
     status ADMISSION 'admission=action_parent_invalid'
     stop 'action lock parent is malformed or unauthenticated'
   }
-  scan_processes || stop 'initial legacy mutator exclusion failed'
-  acquire || stop 'action, maintenance or Manager ownership is unavailable'
+  acquire_with_wait || stop 'action, maintenance or Manager ownership is unavailable'
   scan_processes || stop 'post-acquisition legacy mutator exclusion failed'
+  if [ -n "${MERV_REPAIR_UPDATE_WORK:-}" ]; then
+    sequential_prepare || stop 'incompatible previous runtime or unresolved maintenance'
+  fi
   protected_files || stop 'protected-state snapshot failed'
   SELECTED_BYTES=$STAGED_BYTES
   if [ "${FULL-0}" = 0 ]; then
@@ -1807,6 +1890,7 @@ repair_run() {
     select_publication || stop 'installed target classification failed'
     if [ "$REPLACEMENTS" -eq 0 ]; then
       preflight && final_verify && owner_ok || stop 'selective no-op verification failed'
+      sequential_proof || stop 'could not record the verified Update inputs'
       release || stop 'ownership release failed'
       status SUCCESS 'files=58 replaced=0 verified no-op'
       return 0
@@ -1820,6 +1904,7 @@ repair_run() {
   preflight || stop 'resource preflight before publication failed'
   publication || stop 'publication failed; rollback will be attempted'
   final_verify || stop 'final content, mode, protected-state or owner verification failed'
+  sequential_proof || stop 'could not record the verified Update inputs'
   sync || stop 'could not durably flush verified replacement files'
   owner_ok && journal_append state=committed || stop 'could not durably mark the verified repair committed'
   COMMITTED=1 TX=0
@@ -1851,187 +1936,28 @@ cleanup() {
   fi
   exit "$_cleanup_rc"
 }
-# BEGIN UPDATE CHILD VERIFICATION
-update_child_direct_parent() {
-  local stat tail
-  IFS= read -r stat <"/proc/$$/stat" || return 1
-  case "$stat" in *") "*) tail=${stat##*) } ;; *) return 1 ;; esac
-  tail=${tail#* }; tail=${tail%% *}
-  case "$tail" in ''|0|1|*[!0-9]*) return 1 ;; esac
-  [ "$tail" = "$1" ]
-}
-
-update_child_authority_valid() {
-  update_child_direct_parent "$du_pid" &&
-  owner_tuple_matches "$du_locks/mervlan_maintenance.lock" "$du_pid" "$du_start" "$du_nonce" &&
-  owner_tuple_matches "$du_locks/mervlan_action.lock" "$du_action_pid" "$du_action_start" "$du_action_nonce" &&
-  owner_tuple_matches "$du_locks/mervlan_manager.lock" "$du_pid" "$du_start" "$du_manager_nonce" &&
-  [ "$(sha256_file "$MERV_UPDATE_JOURNAL")" = "$du_journal" ] &&
-  [ "$(sha256_file "$MERV_UPDATE_QUIESCE_FILE")" = "$du_quiesce" ] &&
-  update_child_direct_parent "$du_pid"
-}
-
-update_child_verify() {
-  [ "$#" -eq 1 ] || return 1
-  case "$1" in adaptive|full) ;; *) return 1 ;; esac
-  local dir controller request input protocol mode extra file size identity owner reader
-  local du_run du_pid du_start du_nonce du_action_pid du_action_start du_action_nonce du_manager_nonce
-  local du_archive du_archive_hash du_engine du_root du_journal du_quiesce du_locks
-  local cohort_hash plan_hash protected_hash
-  du_locks=/tmp/mervlan_tmp/locks
-  MERV_REPAIR_OWNER_PROC_ROOT=/proc
-  MERV_STATE_ROOT=/jffs/addons/mervlan_state
-  MERV_UPDATE_JOURNAL=$MERV_STATE_ROOT/update.journal
-  MERV_UPDATE_QUIESCE_FILE=$MERV_STATE_ROOT/update.quiesce
-  dir=${0%/*}; controller=${dir%/*}
-  case "$UPDATE_CHILD_OPERATION" in
-    verify) request=$dir/delegation/request ;;
-    plan|publish) request=$dir/$UPDATE_CHILD_OPERATION/request ;;
-    *) return 1 ;;
-  esac
-  [ "$0" = "$controller/repair-input/repair.sh" ] && safe_chain "${request%/*}" &&
-  regular "$0" && [ "$(mode_value "$0")" = -rwx------ ] &&
-  regular "$request" && [ "$(mode_value "$request")" = -rw------- ] &&
-  [ "$(readlink "/proc/$$/fd/8" 2>/dev/null)" = "$request" ] || return 1
-  size=$(wc -c <"$request" | tr -d '[:space:]') || return 1
-  case "$size" in ''|0|*[!0-9]*) return 1 ;; esac
-  [ "${#size}" -le 4 ] && [ "$size" -le 2048 ] || return 1
-  for input in "$controller" "$dir" "${request%/*}" "$dir/source" "$controller/parent" "$controller/parent/settings"; do
-    [ "$(mode_value "$input")" = drwx------ ] || return 1
-  done
-  IFS=' ' read -r protocol mode du_run du_pid du_start du_nonce du_action_pid du_action_start \
-    du_action_nonce du_manager_nonce du_archive du_archive_hash du_engine du_root du_journal du_quiesce identity owner reader extra <&8 || return 1
-  [ "$protocol" = "mervlan-update-repair-$UPDATE_CHILD_OPERATION-v2" ] && [ "$mode" = "$1" ] && [ -z "$extra" ] &&
-  update_child_direct_parent "$du_pid" || return 1
-  if [ "$UPDATE_CHILD_OPERATION" != verify ]; then
-    IFS=' ' read -r cohort_hash plan_hash protected_hash extra <&8 || return 1
-    [ -z "$extra" ] && sha_valid "$cohort_hash" || return 1
-    case "$UPDATE_CHILD_OPERATION" in
-      plan) [ "$plan_hash:$protected_hash" = -:- ] || return 1 ;;
-      publish) sha_valid "$plan_hash" && sha_valid "$protected_hash" || return 1 ;;
-    esac
-  fi
-  extra=
-  if IFS= read -r extra <&8 || [ -n "$extra" ]; then return 1; fi
-  exec 8<&-
-  case "$controller" in /tmp/mervlan-update-controller."$du_pid".*) ;; *) return 1 ;; esac
-  case "${controller#"/tmp/mervlan-update-controller.$du_pid."}" in ''|*[!0-9]*) return 1 ;; esac
-  # The actual /bin/sh controller invocation supplies its script as argv[1].
-  [ "$(tr '\000' '\n' <"/proc/$du_pid/cmdline" | sed -n '2p')" = "$controller/controller.sh" ] || return 1
-  case "$du_run" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
-  case "$du_root" in mervlan-[A-Za-z0-9._-]*) ;; *) return 1 ;; esac
-  case "$du_root" in *..*|*[!A-Za-z0-9._-]*) return 1 ;; esac
-  case "$du_archive" in /*/updates."$du_pid"/mervlan.tar.gz) ;; *) return 1 ;; esac
-  for input in "$du_archive_hash" "$du_engine" "$du_journal" "$du_quiesce" "$identity" "$owner" "$reader"; do sha_valid "$input" || return 1; done
-  input=$dir/source/$du_root/functions
-  safe_chain "$input" && safe_chain "$du_locks" && parse_source local "$du_archive" &&
-  [ "$(sha256_file "$0")" = "$du_engine" ] &&
-  regular "$input/update_mervlan_repair.sh" && cmp -s "$0" "$input/update_mervlan_repair.sh" &&
-  [ "$(sha256_file "$dir/repair.manifest")" = 3475336656abe00c73d86526f7a385ff7b7328abd9c2a4d3b58f008e40d30c15 ] &&
-  regular "$input/update_mervlan_repair.manifest" &&
-  cmp -s "$dir/repair.manifest" "$input/update_mervlan_repair.manifest" &&
-  [ "$(sha256_file "$du_archive")" = "$du_archive_hash" ] || return 1
-
-  # Verify all three original readers before importing any of them. The
-  # ordered loads satisfy each source guard without opening installed code.
-  update_child_authority_valid &&
-  [ -z "${LIB_IDENTITY_LOADED+x}${LIB_OWNER_LOCK_LOADED+x}${LIB_UPDATE_STATE_LOADED+x}" ] || return 1
-  [ "$(sha256_file "$controller/parent/settings/lib_identity.sh")" = "$identity" ] &&
-  [ "$(sha256_file "$controller/parent/settings/lib_owner_lock.sh")" = "$owner" ] &&
-  [ "$(sha256_file "$controller/parent/settings/lib_update_state.sh")" = "$reader" ] || return 1
-  for file in lib_identity.sh lib_owner_lock.sh lib_update_state.sh; do
-    . "$controller/parent/settings/$file" || return 1
-  done
-  update_child_authority_valid &&
-  merv_update_quiesce_active && merv_update_journal_active &&
-  [ "$(sed -n 's/^run_id=//p' "$MERV_UPDATE_QUIESCE_FILE")" = "$du_run" ] || return 1
-  if [ "$UPDATE_CHILD_OPERATION" != verify ]; then
-    update_child_publication
-    return $?
-  fi
-  [ "$(merv_update_journal_get run_id '')" = "$du_run" ] &&
-  [ "$(merv_update_journal_get phase '')" = backup ] &&
-  [ "$(merv_update_journal_get backup_ready '')" = 1 ] &&
-  [ "$(merv_update_journal_get quiesced '')" = 1 ] &&
-  [ "$(merv_update_journal_get activation_started '')" = 0 ] &&
-  [ "$(merv_update_journal_get nodes_touched '')" = 0 ] &&
-  [ "$(merv_update_journal_get archive_path '')" = "$du_archive" ] || return 1
-  # The only child write is a one-use claim in the controller's private
-  # directory. It records verification, never publication or Update success.
-  (umask 077; mkdir "$dir/delegation/admitted") 2>/dev/null &&
-  update_child_authority_valid || return 1
-  printf 'Update Repair delegation verified (%s)\n' "$mode"
-}
-# END UPDATE CHILD VERIFICATION
-
-update_child_protected_proof() {
-  local state rel saved digest perms
-  while IFS=' ' read -r state rel; do
-    valid_rel "$rel" || return 1
-    case "$state" in
-      present)
-        saved=$WORK/protected/$rel
-        digest=$(sha256_file "$saved") && perms=$(mode_value "$saved") || return 1
-        printf '%s %s %s\n' "$digest" "$perms" "$rel" || return 1 ;;
-      absent) printf '%s\n' "- - $rel" || return 1 ;;
-      *) return 1 ;;
-    esac
-  done <"$WORK/protected.index"
-}
-
-update_child_publication() {
-  local combined backup original
-  [ "$MERV_UPDATE_JOURNAL_FORMAT:$MERV_UPDATE_COMBINED_STATE" = 2:publication-possible ] || return 1
-  combined="$du_run|${du_archive%/*}|$du_archive_hash|$MERV_UPDATE_COMBINED_BACKUP_ID|$MERV_UPDATE_COMBINED_BACKUP_SHA256|$MERV_UPDATE_COMBINED_META_SHA256|$du_pid|$du_start|$du_nonce"
-  [ "$MERV_UPDATE_COMBINED_BINDING" = "$combined" ] || return 1
-  backup=$MERV_REPAIR_BACKUP_ROOT/$MERV_UPDATE_COMBINED_BACKUP_ID
-  safe_chain "$MERV_REPAIR_BACKUP_ROOT" && safe_chain "$MERV_BASE" && [ -d "$MERV_BASE" ] &&
-  [ "$(sha256_file "$backup")" = "$MERV_UPDATE_COMBINED_BACKUP_SHA256" ] &&
-  [ "$(sha256_file "$backup.meta")" = "$MERV_UPDATE_COMBINED_META_SHA256" ] || return 1
-  COHORT=$dir/ordered.cohort
-  [ "$(sha256_file "$COHORT")" = "$cohort_hash" ] || return 1
-  [ "$(mode_value "$dir/delegation/admitted")" = drwx------ ] || return 1
-  WORK=${request%/*}/work
-  (umask 077; mkdir "${request%/*}/admitted" "$WORK") || return 1
-  STAGE=$dir/plan/work/stage
-  SOURCE_ROOT=$dir/source/$du_root
-  FULL=0
-  [ "$mode" != full ] || FULL=1
-  if [ "$du_action_pid" != "$du_pid" ]; then
-    ACTION_PARENT=1 ACTION_PARENT_PID=$du_action_pid ACTION_PARENT_START=$du_action_start
-  fi
-  update_child_authority_valid && scan_processes && preflight && stage_files || return 1
-  if [ "$UPDATE_CHILD_OPERATION" = plan ]; then
-    original=${du_archive%/*}/original
-    safe_chain "$original" && [ -d "$original" ] &&
-      select_publication "$original" && protected_files "$original" &&
-      update_child_protected_proof >"$WORK/protected.proof" &&
-      update_child_authority_valid
-    return $?
-  fi
-  UPDATE_CHILD_PROTECTED_WORK=$dir/plan/work
-  INDEX_FILE=$WORK/index
-  select_publication &&
-  [ "$(sha256_file "$WORK/classified")" = "$plan_hash" ] &&
-  [ "$(sha256_file "$UPDATE_CHILD_PROTECTED_WORK/protected.proof")" = "$protected_hash" ] &&
-  protected_unchanged && owner_ok &&
-  cut -d '|' -f1-6 "$WORK/classified" >"$INDEX_FILE" || return 1
-  TXN_ID=update.$du_run
-  publication_batch_size
-  prepare_publication 3<"$INDEX_FILE" 4<"$INDEX_FILE" && final_verify &&
-    sync && owner_ok || return 1
-  (umask 077
-    printf 'mervlan-update-repair-result-v1 %s %s %s %s %s\n' \
-      "$du_run" "$mode" "$plan_hash" "$PUBLISHED" "$du_journal" >"$WORK/result.tmp" &&
-      mv "$WORK/result.tmp" "$WORK/result"
-  )
-}
-
 main() {
   if [ "${1:-}" != recover ]; then
     case "${FULL-0}" in 0|1) : ;; *) stop 'FULL must be 0 or 1' ;; esac
   fi
   case "${1:-}" in
+    --check-repair-state)
+      [ "$#" -eq 1 ] && test_roots_valid && create_recovery_work && prior_transactions_clear
+      ;;
+    --resolve-update-ref)
+      [ "$#" -eq 2 ] && parse_source "$2" && [ "$SOURCE_KIND" = commit ] &&
+        test_roots_valid && create_work && resolve_source || return 1
+      printf '%s\n' "$SOURCE_ID"
+      ;;
+    --check-update-input)
+      [ "$#" -eq 2 ] && test_roots_valid && sequential_work_valid "$2" || return 1
+      COHORT="$2/cohort"
+      regular "$COHORT" &&
+        sequential_state_clear && prior_transactions_clear &&
+        regular "$2/verified" &&
+        (umask 077; set -C; sequential_inventory "$COHORT" >"$2/readback") &&
+        cmp -s "$2/readback" "$2/verified"
+      ;;
     recover) recover_main "$@"; return $? ;;
     --continue)
       test_roots_valid || stop 'unsafe runtime roots'
@@ -2056,19 +1982,6 @@ main() {
       ;;
   esac
 }
-case "${1:-}" in
---mervlan-update-contract) printf '%s\n' mervlan-update-repair-v2; exit 0 ;;
---mervlan-update-verify|--mervlan-update-plan|--mervlan-update-publish)
-  UPDATE_CHILD_OPERATION=${1#--mervlan-update-}
-  shift
-  PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  if update_child_verify "$@"; then exit 0; fi
-  printf '%s\n' 'Update Repair delegation refused' >&2
-  exit 2 ;;
-esac
 trap cleanup 0
 trap 'exit 129' HUP
 trap 'exit 130' INT
