@@ -596,12 +596,147 @@ admission_owners() {
     return 1
   done
 }
+abandoned_boot_handoff() {
+  local path="$1" line run epoch pid size
+  regular "$path" && [ -r "$path" ] || return 1
+  size=$(wc -c <"$path") && [ "$size" -eq 79 ] || return 1
+  IFS= read -r line <"$path" || return 1
+  case "$line" in parent_run_id=boot-*-*) ;; *) return 1 ;; esac
+  run=${line#parent_run_id=boot-}
+  epoch=${run%-*} pid=${run##*-}
+  case "$epoch" in ''|*[!0-9]*) return 1 ;; esac
+  case "$pid" in ''|0*|*[!0-9]*) return 1 ;; esac
+  printf 'parent_run_id=boot-%s-%s\nhandoff_id=pending\nwatchdog_state=abandoned\n' "$epoch" "$pid" |
+    cmp -s - "$path"
+}
+retained_dhcp_failsafe() (
+  local dir="$1" path field value owner run epoch suffix size
+  local fields='owner_type run_id phase reason created_epoch owner_token_reference failed_interfaces expected_bridges observed_bridges missing_rules asus_work suggested_action ready'
+  [ ! -L "$dir" ] && [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 1
+  case "${dir##*/}" in .*|*.pending|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  for path in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    exists "$path" || continue
+    case " $fields " in *" ${path##*/} "*) ;; *) return 1 ;; esac
+  done
+  for field in $fields; do
+    path="$dir/$field"
+    regular "$path" && [ -r "$path" ] && size=$(wc -c <"$path") &&
+      [ "$size" -le 4096 ] && IFS= read -r value <"$path" &&
+      printf '%s\n' "$value" | cmp -s - "$path" || return 1
+    case "$value" in ''|*[![:print:]]*) return 1 ;; esac
+    case "$field" in
+      owner_type)
+        case "$value" in manager|heal|boot-watchdog|recovery) owner=$value ;; *) return 1 ;; esac ;;
+      phase) case "$value" in mutating|handoff_wait) ;; *) return 1 ;; esac ;;
+      run_id|reason|owner_token_reference)
+        case "$value" in .|..|*[!A-Za-z0-9._-]*) return 1 ;; esac
+        if [ "$field" = run_id ]; then run=$value; fi ;;
+      created_epoch) case "$value" in *[!0-9]*) return 1 ;; *) epoch=$value ;; esac ;;
+      ready) [ "$value" = 1 ] || return 1 ;;
+    esac
+  done
+  suffix="${dir##*/}"
+  case "$suffix" in "$owner-$run-$epoch-"*) ;; *) return 1 ;; esac
+  suffix=${suffix#"$owner-$run-$epoch-"}
+  case "${suffix%%-*}" in ''|0*|*[!0-9]*) return 1 ;; esac
+  case "$suffix" in
+    *-*)
+      suffix=${suffix#*-}
+      case "$suffix" in
+        *[!0-9.]*|.*|*.|*..*|*.*.*.*.*) return 1 ;;
+        *.*.*.*) ;;
+        *) return 1 ;;
+      esac ;;
+  esac
+)
+retained_dhcp_pending() (
+  local path="$1" reason epoch source size
+  regular "$path" && [ -r "$path" ] && size=$(wc -c <"$path") &&
+    [ "$size" -le 4096 ] || return 1
+  { IFS= read -r reason && IFS= read -r epoch && IFS= read -r source; } <"$path" || return 1
+  case "$reason" in reason=*) reason=${reason#reason=} ;; *) return 1 ;; esac
+  case "$reason" in ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$epoch" in requested_epoch=*) epoch=${epoch#requested_epoch=} ;; *) return 1 ;; esac
+  case "$epoch" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$source" = source=dhcp-hold-reconcile ] &&
+    printf 'reason=%s\nrequested_epoch=%s\nsource=dhcp-hold-reconcile\n' "$reason" "$epoch" |
+      cmp -s - "$path"
+)
+retained_dhcp_clear_for_restore() {
+  local hold="$1" path
+  # This is read-only recognition of independently published evidence.
+  # An owner, handoff, or unfinished publication still needs runtime settlement.
+  for path in "$hold"/handoffs/* "$hold"/handoffs/.[!.]* "$hold"/handoffs/..?*; do
+    if exists "$path"; then return 1; fi
+  done
+  for path in "$hold"/* "$hold"/.[!.]* "$hold"/..?*; do
+    exists "$path" || continue
+    case "${path##*/}" in
+      owners|intents|failsafe|handoffs|faults) [ -d "$path" ] && [ ! -L "$path" ] || return 1 ;;
+      recovery.pending) retained_dhcp_pending "$path" || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  for path in "$hold"/failsafe/* "$hold"/failsafe/.[!.]* "$hold"/failsafe/..?*; do
+    exists "$path" || continue
+    retained_dhcp_failsafe "$path" || return 1
+  done
+}
+admission_runtime_owners() {
+  local runtime="$MERV_REPAIR_LEGACY_LOCK_ROOT" path hold="$MERV_REPAIR_LEGACY_LOCK_ROOT/dhcp_hold"
+  admission_owners "$runtime/vlan_event.lock" "$runtime/observation/worker.lock" \
+    "$runtime/mac_snapshot.lock" "$runtime/merv_boot_shield.transient.lock" || return 1
+  [ -z "$blocker" ] || return 0
+  # Standalone Recovery cannot source an installed DHCP or boot library.
+  # Check the canonical hold publications without changing or retiring them.
+  for path in "$runtime" "$hold" "$hold/owners" "$hold/failsafe" "$hold/intents" "$hold/handoffs"; do
+    if ! safe_chain "$path" || { exists "$path" && [ ! -r "$path" ]; }; then
+      status ADMISSION "guard=${path##*/} reason=guard_state_unverifiable"
+      return 1
+    fi
+  done
+  for path in "$runtime/merv_boot_shield.active" "$runtime/merv_boot_shield.ready" \
+    "$runtime/merv_boot_shield.pid" "$runtime/merv_boot_shield.pid.start" \
+    "$runtime/merv_dhcp_hold.active" "$runtime"/merv_dhcp_hold.active.tmp.* \
+    "$hold/state.lock" "$hold"/.recovery.pending.tmp.* \
+    "$hold"/owners/* "$hold"/owners/.[!.]* "$hold"/owners/..?* \
+    "$hold"/intents/* "$hold"/intents/.[!.]* "$hold"/intents/..?*; do
+    if exists "$path"; then
+      blocker='reason=boot_or_dhcp_protection_active'
+      return 0
+    fi
+  done
+  for path in "$hold/recovery.pending" "$hold"/failsafe/* "$hold"/failsafe/.[!.]* "$hold"/failsafe/..?*; do
+    exists "$path" || continue
+    if [ "${1:-}" != restore ] || ! retained_dhcp_clear_for_restore "$hold"; then
+      blocker='reason=boot_or_dhcp_protection_active'
+      return 0
+    fi
+    break
+  done
+  path="$runtime/merv_boot_shield.handoff"
+  if exists "$path"; then
+    # Match the existing retirement contract. Only cold restoration can
+    # proceed with this evidence, and it leaves the record untouched.
+    if [ "${1:-}" != restore ] || exists "$runtime/merv_boot_shield.transient.lock" ||
+       ! abandoned_boot_handoff "$path"; then
+      blocker='reason=boot_or_dhcp_protection_active'
+    else
+      for path in "$hold/handoffs/"* "$hold/handoffs/".[!.]* "$hold/handoffs/"..?*; do
+        if exists "$path"; then
+          blocker='reason=boot_or_dhcp_protection_active'
+          break
+        fi
+      done
+    fi
+  fi
+  return 0
+}
 acquire_with_wait() {
   local admission_now admission_start admission_deadline blocker last_blocker= last_log=0
-  local rc runtime="$MERV_REPAIR_LEGACY_LOCK_ROOT"
+  local rc
   admission_clock || { status ADMISSION 'reason=clock_invalid'; return 1; }
   admission_start=$admission_now admission_deadline=$((admission_now + 120))
-  set -- "$runtime/vlan_event.lock" "$runtime/observation/worker.lock" "$runtime/mac_snapshot.lock"
   standalone_update_fence_clear && prior_transactions_clear || {
     status ADMISSION 'reason=unresolved_transaction'
     return 1
@@ -609,7 +744,7 @@ acquire_with_wait() {
   while admission_time_left; do
     action_parent_check || { status ADMISSION 'reason=action_parent_invalid'; return 1; }
     blocker= rc=0
-    admission_attempt "$@" || rc=$?
+    admission_attempt || rc=$?
     if [ "$rc" -eq 0 ]; then
       status ADMISSION "action, maintenance and Manager ownership acquired admission_elapsed=$((admission_now-admission_start))s"
       return 0
@@ -628,7 +763,7 @@ acquire_with_wait() {
 }
 admission_attempt() {
   if [ "$ACTION_PARENT" -eq 0 ]; then admission_owners "$MERV_REPAIR_ACTION_LOCK" || return 1; fi
-  admission_owners "$MERV_REPAIR_LOCK" "$MERV_REPAIR_MANAGER_LOCK" "$@" || return 1
+  admission_owners "$MERV_REPAIR_LOCK" "$MERV_REPAIR_MANAGER_LOCK" && admission_runtime_owners || return 1
   [ -z "$blocker" ] || return 2
   scan_processes admission || return $?
   admission_time_left || return 1
@@ -639,7 +774,7 @@ admission_attempt() {
   fi
   # Heal checks maintenance under its lock. Observation checks Manager under
   # its worker lock before starting a generation. Recheck both before publishing.
-  admission_owners "$@" || return 1
+  admission_runtime_owners || return 1
   [ -z "$blocker" ] || return 2
   scan_processes admission || return $?
   admission_time_left && owner_ok && prior_transactions_clear && admission_time_left
@@ -1451,6 +1586,85 @@ prior_transactions_clear() {
   done
   return 0
 }
+retention_candidate() {
+  local path unexpected actual expected
+  # Match the complete backup and the writer's exact terminal sequence. The
+  # admission parser alone does not establish that a backup can be deleted.
+  backup_verify && [ "$(mode_value "$LEDGER")" = -rw------- ] &&
+    printf '%s\n' "$_bv_expected" | cmp -s - "$READY_FILE" || return 1
+  tr -d '\000' <"$INDEX_FILE" | cmp -s - "$INDEX_FILE" || return 1
+  case "$JOURNAL_STATE" in committed|rolled-back) ;; *) return 1 ;; esac
+  {
+    printf 'format=1\nstate=prepared\n'
+    if [ "$JOURNAL_STATE" = committed ] || [ "$(wc -l <"$LEDGER")" -ne 3 ]; then
+      printf 'state=publishing\n'
+      awk '{ print "pending|" $2 }' "$COHORT" || return 1
+      if [ "$JOURNAL_STATE" = committed ]; then
+        awk '{ print "done|" $2 }' "$COHORT" || return 1
+      fi
+    fi
+    printf 'state=%s\n' "$JOURNAL_STATE"
+  } | cmp -s - "$LEDGER" || return 1
+  for path in "$TXN_DIR"/* "$TXN_DIR"/.[!.]* "$TXN_DIR"/..?*; do
+    exists "$path" || continue
+    case "${path##*/}" in READY|index|journal|original|recover.sh) ;; *) return 1 ;; esac
+  done
+  # Reject unsafe names before reading the line-delimited inventory.
+  # XT8 find supports -name and -print. Check types in the shell.
+  unexpected=$(find "$BACKUP" -name '*[!A-Za-z0-9._-]*' -print) || return 1
+  [ -z "$unexpected" ] || return 1
+  actual=$(find "$BACKUP" -print) || return 1
+  while IFS= read -r path; do
+    [ ! -L "$path" ] && { [ -d "$path" ] || [ -f "$path" ]; } || return 1
+  done <<REPAIR_BACKUP_INVENTORY
+$actual
+REPAIR_BACKUP_INVENTORY
+  actual=$(printf '%s\n' "$actual" | sort) || return 1
+  expected=$(awk -F '|' -v root="$BACKUP" '
+    BEGIN { print root }
+    NF!=6 { bad=1 }
+    $1=="old" {
+      dir=root "/" $6
+      print dir
+      while (sub("/[^/]+$", "", dir) && dir!=root)
+        if (!seen[dir]++) print dir
+    }
+    END { if (bad || NR!=58) exit 1 }
+  ' "$INDEX_FILE") || return 1
+  expected=$(printf '%s\n' "$expected" | sort) || return 1
+  [ "$actual" = "$expected" ]
+}
+retain_repair_backups() (
+  local current="$TXN_DIR" path retired id pid_attempt incomplete=0
+  owner_ok && safe_chain "$BACKUP_ROOT" && [ -d "$BACKUP_ROOT" ] &&
+    [ -r "$BACKUP_ROOT" ] || return 1
+  for path in "$BACKUP_ROOT"/.mervlan.repair-retired.*; do
+    if exists "$path"; then incomplete=1; fi
+  done
+  for path in "$BACKUP_ROOT"/mervlan.repair.*; do
+    [ "$path" != "$current" ] && exists "$path" || continue
+    id=${path##*/mervlan.repair.}
+    case "$id" in ''|*[!0-9.]*|.*|*.|*..*) continue ;; esac
+    case "$id" in *.*.*.*) continue ;; *.*.*) ;; *) continue ;; esac
+    pid_attempt=${id#*.}
+    case "$pid_attempt" in 0*) continue ;; esac
+    case "${pid_attempt#*.}" in [0-9]|1[0-5]) ;; *) continue ;; esac
+    TXN_DIR=$path TXN_ID=${path##*/} BACKUP=$path/original
+    INDEX_FILE=$path/index READY_FILE=$path/READY LEDGER=$path/journal RECOVERY_HELPER=$path/recover.sh
+    retention_candidate || continue
+    retired="$BACKUP_ROOT/.mervlan.repair-retired.$id"
+    owner_ok || return 1
+    # Flush the same-filesystem retirement before deleting any members. An
+    # interrupted removal leaves only a noncanonical directory for inspection.
+    if exists "$retired" || ! mv "$path" "$retired" || ! sync; then
+      incomplete=1
+      continue
+    fi
+    owner_ok || return 1
+    if ! rm -rf "$retired" || exists "$retired"; then incomplete=1; fi
+  done
+  [ "$incomplete" -eq 0 ]
+)
 publication_selected() {
   [ "${FULL-0}" = 1 ] && return 0
   case "$SELECTED" in *"|$1|"*) return 0 ;; *) return 1 ;; esac
@@ -1557,6 +1771,7 @@ record_original_state() {
   [ "$_ros_all" -eq 1 ]
 }
 restore_entry() {
+  owner_ok || return 1
   _re_kind="$1" _re_oldmode="$2" _re_size="$3" _re_oldhash="$4" _re_newhash="$5" _re_rel="$6" _re_newmode="$7"
   _re_target="$MERV_BASE/$_re_rel"
   _re_publish="$_re_target.mervlan-repair.$TXN_ID.publish.part"
@@ -1594,7 +1809,7 @@ restore_entry() {
       cp -p "$BACKUP/$_re_rel" "$_re_restore" 2>/dev/null || return 1
       [ "$(sha256_file "$_re_restore" 2>/dev/null)" = "$_re_oldhash" ] &&
         [ "$(mode_value "$_re_restore" 2>/dev/null)" = "$_re_oldmode" ] || return 1
-      owner_ok && scan_processes || return 1
+      owner_ok || return 1
       sync || return 1
       mv -f "$_re_restore" "$_re_target" || return 1
       regular "$_re_target" && [ "$(sha256_file "$_re_target")" = "$_re_oldhash" ] &&
@@ -1605,7 +1820,7 @@ restore_entry() {
         regular "$_re_target" || return 1
         [ "$(sha256_file "$_re_target" 2>/dev/null)" = "$_re_newhash" ] &&
           mode_ok "$_re_newmode" "$_re_target" || return 1
-        owner_ok && scan_processes || return 1
+        owner_ok || return 1
         rm -f "$_re_target" || return 1
       fi
       exists "$_re_target" && return 1
@@ -1657,12 +1872,15 @@ destination_states_known() {
   return 0
 }
 restore_transaction() {
+  local blocker=
+  owner_ok || return 1
   backup_verify || return 1
   case "$JOURNAL_STATE" in prepared|publishing|rolled-back) : ;;
     committed) return 1 ;;
     *) return 1 ;;
   esac
   destination_states_known || return 1
+  owner_ok && admission_runtime_owners "${1:-}" && [ -z "$blocker" ] && scan_processes || return 1
   status ROLLBACK "restoring transaction=$TXN_ID"
   exec 3<"$INDEX_FILE" || return 1
   while IFS=' ' read -r _rt_newmode _rt_rel; do
@@ -1673,7 +1891,7 @@ restore_transaction() {
   done <"$COHORT"
   exec 3<&-
   record_original_state || return 1
-  sync || return 1
+  sync && owner_ok && admission_runtime_owners "${1:-}" && [ -z "$blocker" ] && scan_processes && owner_ok || return 1
   [ "$JOURNAL_STATE" = rolled-back ] || journal_append state=rolled-back || return 1
   sync || return 1
   ROLLBACK_OK=1 TX=0
@@ -1701,9 +1919,11 @@ publish_batch() {
       new) if exists "$_pu_target"; then return 1; fi ;;
       *) return 1 ;;
     esac
-    owner_ok && scan_processes || return 1
     if repair_test_fault "${MERV_REPAIR_TEST_PAUSE_AT:-}" "$((PUBLISHED+1))"; then sleep 30; fi
     repair_test_fault "${MERV_REPAIR_TEST_FAIL_AT:-}" "$((PUBLISHED+1))" && return 1
+    # One scan at the first rename, even when flash requires one-file batches.
+    if [ "$PUBLISHED" -eq 0 ]; then owner_ok && scan_processes || return 1; fi
+    owner_ok || return 1
     mv -f "$_pu_tmp" "$_pu_target" || return 1
     regular "$_pu_target" && [ "$(sha256_file "$_pu_target" 2>/dev/null)" = "$_pu_newhash" ] &&
       mode_ok "$_pu_mode" "$_pu_target" || return 1
@@ -1789,6 +2009,7 @@ create_recovery_work() {
   write_contract || return 1
 }
 recover_main() {
+  local blocker=
   _rm_id="${2:-}"
   case "$_rm_id" in mervlan.repair.*) : ;; *) return 2 ;; esac
   case "$_rm_id" in *..*|*/*|*[!A-Za-z0-9._-]*) return 2 ;; esac
@@ -1803,6 +2024,10 @@ recover_main() {
   action_parent_check || return 1
   scan_processes || return 1
   acquire || return 1
+  admission_runtime_owners restore && [ -z "$blocker" ] || {
+    status REFUSED "${blocker:-reason=runtime_admission_unverifiable}"
+    return 1
+  }
   scan_processes || return 1
   backup_verify || { status REFUSED 'backup is incomplete or corrupt'; return 1; }
   case "$JOURNAL_STATE" in
@@ -1813,7 +2038,7 @@ recover_main() {
       status RECOVERY 'previous rollback verified'
       ;;
     prepared|publishing)
-      restore_transaction || { status RECOVERY 'unknown or unsafe destination state; evidence retained'; return 1; }
+      restore_transaction restore || { status RECOVERY 'unknown or unsafe destination state; evidence retained'; return 1; }
       ;;
     *) return 1 ;;
   esac
@@ -2005,6 +2230,7 @@ repair_run() {
   owner_ok && journal_append state=committed || stop 'could not durably mark the verified repair committed'
   COMMITTED=1 TX=0
   sync || stop 'could not durably finish the Repair transaction'
+  retain_repair_backups || status RETENTION 'cleanup incomplete; committed Repair backup retained'
   owner_ok || stop 'ownership changed before release'
   release || stop 'ownership release failed'
   status SUCCESS "files=58 backup=$TXN_ID replaced=$PUBLISHED no Update/Apply invoked"

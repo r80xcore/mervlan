@@ -372,6 +372,33 @@ cmp -s "$root/before-repair" "$base/changelog.txt" &&
 assert_locks_clear
 pass 'Repair publication failure restores its own checkpoint and prevents Update'
 
+set -- "$backups"/mervlan.repair.*
+[ "$#" -eq 1 ] && grep -qx state=rolled-back "$1/journal" || fail 'missing rolled-back Repair backup'
+previous=$1
+rm "$root/fault"
+run_update local "$archive" --repair=adaptive || fail 'sequential retention after rollback'
+[ ! -e "$previous" ] || fail 'sequential retention kept a verified rollback'
+set -- "$backups"/mervlan.repair.*
+[ "$#" -eq 1 ] && grep -qx state=committed "$1/journal" || fail 'missing first sequential commit'
+previous=$1
+set -- "$backups"/mervlan.backup.*.tar.gz
+[ "$#" -eq 1 ] && [ -f "$1" ] || fail 'missing ordinary Update archive after Repair'
+ordinary=$1
+printf '# second sequential repair\n' >>"$base/changelog.txt"
+: >"$root/trace"
+run_update local "$archive" --repair=adaptive || fail 'sequential retention after commit'
+[ ! -e "$previous" ] && [ -f "$ordinary" ] || fail 'sequential retention deleted the wrong backup'
+set -- "$backups"/mervlan.repair.*
+[ "$#" -eq 1 ] && grep -qx state=committed "$1/journal" || fail 'missing latest sequential commit'
+previous=$1
+: >"$root/trace"
+run_update local "$archive" --repair=adaptive || fail 'sequential no-op with a committed backup'
+grep -q 'replaced=0 verified no-op' "$root/output" || fail 'sequential no-op unexpectedly published'
+set -- "$backups"/mervlan.repair.*
+[ "$#" -eq 1 ] && [ "$1" = "$previous" ] && [ -f "$ordinary" ] || fail 'sequential no-op changed retained backups'
+assert_locks_clear
+pass 'sequential retention prunes verified rollback and prior commit and preserves the latest commit, ordinary archive, and no-op'
+
 for fault in changed-updater changed-owner interrupted busy; do
   prepare
   if [ "$fault" = interrupted ]; then printf '# to be repaired\n' >>"$base/changelog.txt"; fi

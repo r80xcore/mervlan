@@ -18,12 +18,17 @@ awk '
 awk '
   /^publish_batch\(\) \{$/ { batch = 1 }
   batch && /^}/ { batch = 0 }
-  batch && index($0, "owner_ok && scan_processes || return 1") { scan = NR }
+  batch && /scan_processes/ {
+    if (!index($0, "[ \"$PUBLISHED\" -eq 0 ]")) exit 1
+    scan = NR
+    scans++
+  }
+  batch && $0 == "    owner_ok || return 1" { owner = NR }
   batch && index($0, "mv -f \"$_pu_tmp\" \"$_pu_target\"") { rename = NR }
-  END { if (!scan || !rename || scan >= rename) exit 1 }
+  END { if (scans != 1 || !owner || !rename || !(scan < owner && owner < rename)) exit 1 }
 ' "$ENGINE" ||
-  fail 'publication does not recheck owner and legacy mutators before rename'
-sed -n '/^if ! type merv_update_mutation_blocked/,/^# Every event/{ /^# Every event/d; p; }' \
+  fail 'publication does not scan before the first rename and recheck ownership for every rename'
+sed -n '/^if ! type merv_update_mutation_blocked/,/^# END MERVLAN_HEAL_INITIAL_ADMISSION_CONTRACT/{ /^# END MERVLAN_HEAL_INITIAL_ADMISSION_CONTRACT/d; p; }' \
   "$ROOT/functions/heal_event.sh" >"$WORK/heal-guard.sh"
 [ -s "$WORK/heal-guard.sh" ] || fail 'could not isolate Heal maintenance guard'
 
@@ -287,7 +292,7 @@ for parent_mode in standalone manager; do
     MERV_ACTION_LOCK_PARENT_START=$LOCK_START MERV_ACTION_LOCK_PARENT_NONCE=fixture-parent
     printf '/bin/sh\000%s/functions/service-event-handler.sh\000update_vlanmgr\000' "$MERV_BASE" >"$late"
   fi
-  for rel in vlan_event.lock observation/worker.lock mac_snapshot.lock; do
+  for rel in vlan_event.lock observation/worker.lock mac_snapshot.lock merv_boot_shield.transient.lock; do
     runtime_release="$MERV_REPAIR_LEGACY_LOCK_ROOT/$rel"
     lock_acquire_one "$runtime_release" fixture-runtime || fail "could not claim $rel"
     waits=0 clock=0 scan_fault=live-read-error
@@ -327,6 +332,75 @@ if acquire_with_wait; then fail 'unknown Heal owner was admitted'; fi
 [ "$waits" -eq 0 ] && grep -qx malformed "$heal/owner" || fail 'unknown Heal owner was retried or replaced'
 assert_refusal
 rm -r "$heal"
+
+if [ "$phase" = initial ]; then
+  (
+    INDEX_FILE="$fixture/restore-index" COHORT="$fixture/restore-cohort"
+    printf 'old|0755|1|old|new|entry\n' >"$INDEX_FILE"
+    printf '0755 entry\n' >"$COHORT"
+    JOURNAL_STATE=publishing TX=1
+    ownership=1 restored=0 settled=0 scans=0
+    owner_ok() { [ "$ownership" -eq 1 ]; }
+    backup_verify() { :; }
+    destination_states_known() { :; }
+    restore_entry() { restored=1; }
+    record_original_state() { :; }
+    scan_processes() { scans=$((scans + 1)); }
+    sync() { ownership=0; }
+    journal_append() { settled=1; }
+    lock_acquire_one "$heal" fixture-runtime || fail 'could not own Heal lock for restoration test'
+    if restore_transaction; then fail 'rollback admitted a live Heal owner'; fi
+    [ "$restored:$settled:$TX:$ROLLBACK_OK:$scans" = 0:0:1:0:0 ] || fail 'rollback touched live runtime state'
+    lock_release_one "$heal" fixture-runtime || fail 'could not release Heal lock after refusal'
+    if restore_transaction; then fail 'rollback settled with lost ownership'; fi
+    [ "$restored:$settled:$TX:$ROLLBACK_OK:$scans" = 1:0:1:0:1 ] || fail 'rollback lost its recovery fence'
+    ownership=1 restored=0 scans=0
+    sync() { :; }
+    restore_transaction && [ "$restored:$settled:$TX:$ROLLBACK_OK:$scans" = 1:1:0:1:2 ] ||
+      fail 'synchronous rollback did not scan exactly at the two restoration boundaries'
+  ) || exit 1
+  for width in 1 2; do
+    (
+      MERV_BASE="$fixture/publish-$width" STAGE="$fixture/stage-$width"
+      TXN_ID=fixture FULL=1 PUBLISHED=0 VERIFIED=0 REPLACEMENTS=2 scans=0 checks=0
+      mkdir "$MERV_BASE" "$STAGE"
+      : >"$fixture/publish-index-$width"
+      for target in first second; do
+        printf '%s\n' "$target" >"$STAGE/$target"
+        chmod 755 "$STAGE/$target"
+        digest=$(sha256_file "$STAGE/$target") || fail 'could not hash publication fixture'
+        printf 'new|-|0|-|%s|%s\n' "$digest" "$target" >>"$fixture/publish-index-$width"
+        cp -p "$STAGE/$target" "$MERV_BASE/$target.mervlan-repair.$TXN_ID.publish.part"
+      done
+      sync() { :; }
+      owner_ok() { checks=$((checks + 1)); }
+      scan_processes() { scans=$((scans + 1)); }
+      exec 4<"$fixture/publish-index-$width"
+      if [ "$width" -eq 1 ]; then
+        publish_batch 0755 first && publish_batch 0755 second || fail 'one-file fixture publication'
+      else
+        publish_batch 0755 first 0755 second || fail 'batched fixture publication'
+      fi
+      [ "$PUBLISHED:$VERIFIED:$scans:$checks" = 2:2:1:3 ] &&
+        cmp -s "$STAGE/first" "$MERV_BASE/first" && cmp -s "$STAGE/second" "$MERV_BASE/second" ||
+        fail 'publication did not scan once or recheck ownership for each rename'
+    ) || exit 1
+  done
+fi
+
+for marker in active handoff; do
+  guard="$MERV_REPAIR_LEGACY_LOCK_ROOT/merv_boot_shield.$marker"
+  case "$marker" in
+    active) : >"$guard" ;;
+    handoff) printf 'parent_run_id=boot-1704067245-2011\nhandoff_id=pending\nwatchdog_state=abandoned\n' >"$guard" ;;
+  esac
+  waits=0 clock=0
+  if acquire_with_wait 2>"$fixture/admission.log"; then fail "new Repair admitted boot $marker"; fi
+  grep -q 'reason=boot_or_dhcp_protection_active' "$fixture/admission.log" &&
+    [ "$waits" -eq 4 ] && [ -f "$guard" ] || fail "Repair did not wait while preserving boot $marker"
+  assert_refusal
+  rm "$guard"
+done
 
 # Run the installed Heal predicate with the real v2 record from Repair.
 mkdir "$MERV_BASE/settings"

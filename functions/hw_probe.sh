@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: hw_probe.sh || version="0.61"                      #
+#                   - File: hw_probe.sh || version="0.62"                      #
 # ============================================================================ #
 # - Purpose:  Probe system hardware and record hardware keys in the central    #
 #             settings store (settings.json). Writes non-destructively via     #
@@ -43,10 +43,14 @@ fi
 # tokenless probe remains compatible with boot and legacy callers.
 ACTION_REQUEST_TOKEN="${1:-}"
 HW_PROBE_ACTION="hwprobe_vlanmgr"
+_hp_action_mode=none
 
 hw_probe_ack_exit() {
     _hp_rc=$?
     trap - EXIT
+    if [ "$_hp_action_mode" = self ]; then
+        merv_action_lock_leave "$_hp_action_path" "$_hp_action_nonce" "$_hp_action_start" self || _hp_rc=75
+    fi
     if [ -n "$ACTION_REQUEST_TOKEN" ] && type action_ack_ok >/dev/null 2>&1; then
         if [ "$_hp_rc" -eq 0 ]; then
             action_ack_ok "$ACTION_REQUEST_TOKEN" "$HW_PROBE_ACTION" '{}' \
@@ -60,10 +64,19 @@ hw_probe_ack_exit() {
 }
 trap 'hw_probe_ack_exit' EXIT
 
-if type merv_update_mutation_blocked >/dev/null 2>&1 &&
-   merv_update_mutation_blocked; then
-    error "Hardware profile refresh refused while Update maintenance is active"
+if ! { [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh"; } ||
+   ! merv_action_lock_enter_mutation; then
+    error "Hardware profile refresh refused: action or maintenance admission unavailable"
     exit 75
+fi
+_hp_action_mode=$MERV_ACTION_LOCK_MODE
+_hp_action_path=${MERV_ACTION_LOCK_PATH_ACTIVE:-}
+_hp_action_nonce=${MERV_ACTION_LOCK_NONCE:-}
+_hp_action_start=${MERV_ACTION_LOCK_START:-}
+if [ "$_hp_action_mode" = self ]; then
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 fi
 
 # ============================================================================ #

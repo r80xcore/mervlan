@@ -179,3 +179,20 @@ merv_action_lock_leave() {
 # policy names above; these aliases retain a safe migration boundary.
 merv_action_lock_acquire() { merv_action_lock_enter "$@"; }
 merv_action_lock_release() { merv_action_lock_leave "$@" self; }
+
+# Direct helpers serialize with Repair. An authenticated lifecycle already
+# holding Maintenance must not acquire Action in reverse order.
+merv_action_lock_enter_mutation() {
+  type merv_update_mutation_blocked >/dev/null 2>&1 || return 4
+  merv_update_legacy_journal_path || return 4
+  if merv_update_owner_context_valid || merv_maintenance_delegation_valid; then
+    MERV_ACTION_LOCK_MODE=none
+    return 0
+  fi
+  merv_action_lock_enter || return $?
+  if merv_update_mutation_blocked || ! merv_action_lock_export_child_context; then
+    merv_action_lock_leave || return 4
+    return 3
+  fi
+  return 0
+}

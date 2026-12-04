@@ -182,6 +182,19 @@ MERVLAN_RECOVERY_TMP_ROOT="$RECOVERY_TMP" \
 MERVLAN_RECOVERY_ACTIVE_ROOT="$TEST_ROOT/recovery-active" \
 MERVLAN_RECOVERY_STATE_ROOT="$TEST_ROOT/recovery-state" \
   sh "$BASE_DIR/functions/mervlan_recover.sh" check "$RECOVERY_ID" >/dev/null 2>&1 || fail recovery-modern-check
+printf 'tamper\n' >>"$RECOVERY_ROOT/$RECOVERY_ID"
+if diagnostic=$(
+  MERVLAN_RECOVERY_BACKUP_ROOT="$RECOVERY_ROOT" \
+  MERVLAN_RECOVERY_TMP_ROOT="$RECOVERY_TMP" \
+  MERVLAN_RECOVERY_ACTIVE_ROOT="$TEST_ROOT/recovery-active" \
+  MERVLAN_RECOVERY_STATE_ROOT="$TEST_ROOT/recovery-state" \
+  MERVLAN_RECOVERY_CHECK_DIAGNOSTICS=1 \
+    sh "$BASE_DIR/functions/mervlan_recover.sh" check "$RECOVERY_ID" 2>"$TEST_ROOT/recovery-diagnostic.err"
+); then
+  fail recovery-accepted-tampered-archive
+fi
+[ "$diagnostic" = recovery-checksum ] || fail recovery-checksum-diagnostic
+cp -p "$MODERN_ARCHIVE" "$RECOVERY_ROOT/$RECOVERY_ID" || fail restore-fixture-archive
 pass recover-check-modern-payload
 
 # Exercise the production wrapper used by manual backups and the production
@@ -284,6 +297,9 @@ grep -Fq 'source/.backup_state/ssh_trust/known_hosts.v1' "$TEST_ROOT/manual-wrap
 pass production-manual-archive-wrapper
 
 extract_function "$BASE_DIR/functions/update_mervlan.sh" \
+  update_backup_tar "$TEST_ROOT/preupdate-tar.sh" || fail preupdate-tar-extract
+. "$TEST_ROOT/preupdate-tar.sh" || fail preupdate-tar-load
+extract_function "$BASE_DIR/functions/update_mervlan.sh" \
   create_durable_preupdate_backup "$TEST_ROOT/preupdate-helper.sh" || fail preupdate-helper-extract
 . "$TEST_ROOT/preupdate-helper.sh" || fail preupdate-helper-load
 MERV_BASE="$SOURCE"
@@ -307,6 +323,27 @@ create_durable_preupdate_backup "$SOURCE" || fail production-preupdate-archive
 tar -tzf "$UPDATE_BACKUP_FINAL" > "$TEST_ROOT/preupdate.list" || fail preupdate-archive-list
 grep -Fq 'source/.backup_state/ssh_trust/known_hosts.v1' "$TEST_ROOT/preupdate.list" || fail preupdate-trust-payload
 pass production-preupdate-archive-wrapper
+
+(
+  MERVLAN_BACKUP_DIR="$TEST_ROOT/diagnostic-backups"
+  tar() {
+    case "$1" in
+      -czf) printf 'partial\n' >"$2"
+        printf 'private-fixture-member: No space left on device\n' >&2
+        return 2 ;;
+      *) command tar "$@" ;;
+    esac
+  }
+  if create_durable_preupdate_backup "$SOURCE" >"$TEST_ROOT/update-diagnostic.log" 2>&1; then
+    fail injected-tar-create-succeeded
+  fi
+  [ "$UPDATE_BACKUP_FAILURE" = 'archive-create rc=2 hint=no-space' ] &&
+    [ -z "$(ls -A "$MERVLAN_BACKUP_DIR")" ] &&
+    [ ! -e "$TMP_BASE/preupdate-archive-source" ] &&
+    ! grep -Fq private-fixture-member "$TEST_ROOT/update-diagnostic.log" ||
+    fail update-backup-diagnostic-or-cleanup
+) || fail backup-diagnostic-contract
+pass backup-diagnostics-use-fixed-codes-and-preserve-cleanup
 
 # Both production archive producers must use the shared implementation; this
 # prevents manual and automatic pre-update backups from drifting apart.

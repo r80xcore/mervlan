@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_recover.sh || version="0.20"                 #
+#                - File: mervlan_recover.sh || version="0.21"                 #
 # ============================================================================ #
 # Standalone emergency recovery from a validated persistent MerVLAN backup.    #
 # This file must remain usable when /jffs/addons/mervlan is missing or broken.  #
@@ -908,6 +908,7 @@ recovery_validate_backup_state() {
   RECOVERY_TRUST_MODE=legacy
   RECOVERY_TRUST_PRESENT=0
   RECOVERY_TRUST_FILE=""
+  RECOVERY_CHECK_STAGE=recovery-backup-state
   [ -d "$RECOVERY_TREE" ] || return 1
   [ -e "$RECOVERY_TREE/.backup_state" ] || [ -L "$RECOVERY_TREE/.backup_state" ] || return 0
   [ ! -L "$RECOVERY_TREE/.backup_state" ] && [ -d "$RECOVERY_TREE/.backup_state" ] || return 1
@@ -916,11 +917,13 @@ recovery_validate_backup_state() {
       recovery_error "This backup requires the combined Update recovery procedure."
       return 1
     esac
+    RECOVERY_CHECK_STAGE=recovery-mac-state
     recovery_validate_mac_payload &&
     mv "$RECOVERY_TREE/.backup_state/mac" "$RECOVERY_WORK/original-mac" || return 1
   fi
   # A live Update parent marks its preloaded library flags readonly. Use a
   # fresh shell so the isolated parser can bind the verified extracted tree.
+  RECOVERY_CHECK_STAGE=recovery-state-parser
   /bin/sh -s "$RECOVERY_TREE" "$RECOVERY_WORK" >"$RECOVERY_WORK/backup-state.result" 2>/dev/null <<'MERV_BACKUP_STATE' || {
     RECOVERY_TREE=$1 RECOVERY_WORK=$2
     MERV_BASE="$RECOVERY_TREE"
@@ -947,6 +950,7 @@ MERV_BACKUP_STATE
   RECOVERY_TRUST_PRESENT=$(sed -n 's/^trust=//p' "$RECOVERY_WORK/backup-state.result" 2>/dev/null)
   case "$RECOVERY_TRUST_MODE:$RECOVERY_TRUST_PRESENT" in
     modern:1)
+      RECOVERY_CHECK_STAGE=recovery-trust-copy
       RECOVERY_TRUST_FILE="$RECOVERY_WORK/target-trust.v1"
       _recovery_payload_trust="$RECOVERY_TREE/.backup_state/ssh_trust/known_hosts.v1"
       [ ! -L "$_recovery_payload_trust" ] && [ -f "$_recovery_payload_trust" ] || return 1
@@ -956,6 +960,7 @@ MERV_BACKUP_STATE
     modern:0) ;;
     *) recovery_error "Backup-state validation returned an unexpected format."; return 1 ;;
   esac
+  RECOVERY_CHECK_STAGE=recovery-state-cleanup
   rm -rf "$RECOVERY_TREE/.backup_state" 2>/dev/null || {
     recovery_error "Could not remove backup-only state from the private recovery tree."
     return 1
@@ -1039,7 +1044,11 @@ recovery_checksum_valid() {
   recovery_archive="$1"
   recovery_meta="${recovery_archive}.meta"
   [ ! -L "$recovery_meta" ] && [ -f "$recovery_meta" ] || {
-    recovery_log "Legacy backup without checksum metadata; using full archive validation."
+    if [ "${MERVLAN_RECOVERY_CHECK_DIAGNOSTICS:-0}" = 1 ]; then
+      recovery_log "Legacy backup without checksum metadata; using full archive validation." >&2
+    else
+      recovery_log "Legacy backup without checksum metadata; using full archive validation."
+    fi
     return 0
   }
   type md5sum >/dev/null 2>&1 || {
@@ -1056,30 +1065,40 @@ recovery_checksum_valid() {
 
 recovery_validate_archive() {
   recovery_archive="$1"
+  RECOVERY_CHECK_STAGE=recovery-archive
   [ ! -L "$recovery_archive" ] && [ -f "$recovery_archive" ] || { recovery_error "Backup not found: $recovery_archive"; return 1; }
+  RECOVERY_CHECK_STAGE=recovery-checksum
   recovery_checksum_valid "$recovery_archive" || { recovery_error "Backup checksum validation failed."; return 1; }
+  RECOVERY_CHECK_STAGE=recovery-stage
   recovery_path_absent_authoritative "$RECOVERY_STAGE" || return 1
   mkdir "$RECOVERY_STAGE" 2>/dev/null || return 1
   [ ! -L "$RECOVERY_STAGE" ] && [ -d "$RECOVERY_STAGE" ] || return 1
+  RECOVERY_CHECK_STAGE=recovery-verbose-list
   tar -tvzf "$recovery_archive" > "$RECOVERY_WORK/archive.verbose" 2>/dev/null || return 1
+  RECOVERY_CHECK_STAGE=recovery-member-types
   awk '{ t=substr($0,1,1); if (t != "-" && t != "d") bad=1 } END { exit bad }' \
     "$RECOVERY_WORK/archive.verbose" || { recovery_error "Backup contains links or unsupported file types."; return 1; }
+  RECOVERY_CHECK_STAGE=recovery-member-list
   tar -tzf "$recovery_archive" > "$RECOVERY_WORK/archive.list" 2>/dev/null || return 1
   [ -s "$RECOVERY_WORK/archive.list" ] || return 1
+  RECOVERY_CHECK_STAGE=recovery-member-paths
   if grep -Eq '(^/|(^|/)\.\.(/|$)|[[:cntrl:]])' "$RECOVERY_WORK/archive.list" 2>/dev/null; then
     recovery_error "Backup contains an unsafe path."
     return 1
   fi
+  RECOVERY_CHECK_STAGE=recovery-archive-root
   recovery_archive_root=$(awk -F/ 'NF { print $1; exit }' "$RECOVERY_WORK/archive.list")
   [ -n "$recovery_archive_root" ] || return 1
   awk -F/ -v root="$recovery_archive_root" 'NF && $1 != root { bad=1 } END { exit bad }' \
     "$RECOVERY_WORK/archive.list" || { recovery_error "Backup contains more than one root directory."; return 1; }
+  RECOVERY_CHECK_STAGE=recovery-extract
   if [ "${2:-}" = combined ]; then
     recovery_combined_archive_space &&
     tar -xzpf "$recovery_archive" -C "$RECOVERY_STAGE" >/dev/null 2>&1 || return 1
   else
     tar -xzf "$recovery_archive" -C "$RECOVERY_STAGE" >/dev/null 2>&1 || return 1
   fi
+  RECOVERY_CHECK_STAGE=recovery-tree
   RECOVERY_TREE="$RECOVERY_STAGE/$recovery_archive_root"
   recovery_tree_valid "$RECOVERY_TREE" || { recovery_error "Backup is missing required MerVLAN files or valid settings."; return 1; }
   if [ "${2:-}" = combined ]; then
@@ -1362,7 +1381,9 @@ recovery_restore() {
 
 recovery_check() {
   recovery_id="$1"
+  RECOVERY_CHECK_STAGE=recovery-id
   recovery_archive_id_valid "$recovery_id" || { recovery_error "Invalid backup identifier."; return 1; }
+  RECOVERY_CHECK_STAGE=recovery-workspace
   recovery_workspace_prepare || return 1
   recovery_validate_archive "$MERVLAN_RECOVERY_BACKUP_ROOT/$recovery_id" check || return 1
   recovery_log "Backup validation passed: $recovery_id"
@@ -3059,7 +3080,18 @@ case "$1" in
       exit 1
     fi
     ;;
-  check) [ -n "$2" ] || { recovery_usage >&2; exit 1; }; trap recovery_readonly_cleanup EXIT; recovery_check "$2" ;;
+  check)
+    [ -n "$2" ] || { recovery_usage >&2; exit 1; }
+    trap recovery_readonly_cleanup EXIT
+    if recovery_check "$2"; then
+      :
+    else
+      if [ "${MERVLAN_RECOVERY_CHECK_DIAGNOSTICS:-0}" = 1 ]; then
+        printf '%s\n' "$RECOVERY_CHECK_STAGE"
+      fi
+      exit 1
+    fi
+    ;;
   extract-original-mac)
     trap recovery_readonly_cleanup EXIT
     [ "$#" -eq 3 ] && recovery_extract_original_mac "$2" "$3" ;;

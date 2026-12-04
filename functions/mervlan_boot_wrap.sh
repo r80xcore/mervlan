@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: mervlan_boot_wrap.sh || version="0.72.9"                  #
+#          - File: mervlan_boot_wrap.sh || version="0.72.11"                 #
 # ============================================================================ #
 # - Purpose:    Boot-time wrapper that gates install/manager/cron execution.   #
 #               All ordering and flag logic lives here — core scripts are      #
@@ -848,10 +848,13 @@ _merv_boot_watchdog_retire_abandoned_context() {
       { bad=1 }
       END { exit !(d == 1 && o == 1 && p == 1 && bad == 0) }
     ' || return 1
-    _processes=$(ps w 2>/dev/null) || return 1
+    # Force a real exec so ash's in-process ps applet cannot display the
+    # command-substitution child with this wrapper's argument vector.
+    _processes=$(exec env ps w 2>/dev/null) || return 1
     [ -n "$_processes" ] || return 1
-    printf '%s\n' "$_processes" | awk '
+    printf '%s\n' "$_processes" | awk -v self="$$" '
       NR == 1 { if (index($0, "PID") == 0) bad=1; next }
+      $1 == self { next }
       /mervlan_manager([.]sh)?([[:space:]]|$)/ { bad=1 }
       /heal_event([.]sh)?([[:space:]]|$)/ { bad=1 }
       /mervlan_boot_wrap[.]sh/ { bad=1 }
@@ -1347,6 +1350,13 @@ _mode_shield() {
   mkdir -p "$LOCKDIR" 2>/dev/null || return 1
   _merv_boot_watchdog_transient_lock_enter || return 1
   info -c boot,vlan "Shield: transient publication lock acquired (pid=$$)"
+  # Repair checks this lock after claiming Maintenance. Recheck under it so
+  # startup cannot publish a hold after that admission check.
+  if _is_update_or_safe_boot_active; then
+    _merv_boot_watchdog_transient_lock_leave || return 1
+    info -c boot,vlan "Shield deferred: maintenance or recovery is active"
+    return 75
+  fi
 
   _merv_boot_watchdog_classify_publication "$_shield_marker" "$_shield_pidf" \
     "$_shield_pid_startf" "$_shield_context" "$_shield_ready"
@@ -1885,7 +1895,11 @@ _mode_cron() {
     return 75
   fi
 
-  local _maint_state
+  local _maint_state _cron_rc _cron_elapsed=0
+  local _cron_max="${MERV_BOOT_CRON_WAIT_SEC:-120}" _cron_poll="${MERV_BOOT_CRON_POLL_SEC:-1}"
+  case "$_cron_max" in ''|*[!0-9]*) _cron_max=120 ;; esac
+  case "$_cron_poll" in ''|*[!0-9]*) _cron_poll=1 ;; esac
+  [ "$_cron_poll" -gt 0 ] 2>/dev/null || _cron_poll=1
   _maint_state=$(_merv_boot_maintenance_lock_state)
   case "$_maint_state" in
     ambiguous)
@@ -1893,13 +1907,6 @@ _mode_cron() {
       return 1
       ;;
     active)
-      local _cron_max="${MERV_BOOT_CRON_WAIT_SEC:-120}"
-      local _cron_poll="${MERV_BOOT_CRON_POLL_SEC:-1}"
-      local _cron_elapsed=0
-      case "$_cron_max" in ''|*[!0-9]*) _cron_max=120 ;; esac
-      case "$_cron_poll" in ''|*[!0-9]*) _cron_poll=1 ;; esac
-      [ "$_cron_poll" -gt 0 ] 2>/dev/null || _cron_poll=1
-
       info -c boot "Cron waiting for temporary maintenance to clear (timeout=${_cron_max}s)"
       while [ "$_cron_elapsed" -lt "$_cron_max" ]; do
         sleep "$_cron_poll"
@@ -1935,13 +1942,23 @@ _mode_cron() {
   esac
 
   info -c boot "Running mervlan_boot.sh cronenable"
-  if "$BOOT_SCRIPT" cronenable >> "$LOG_chan_boot" 2>&1; then
-    info -c boot "mervlan_boot.sh cronenable completed (rc=0)"
-  else
-    warn -c boot "mervlan_boot.sh cronenable returned non-zero"
-  fi
-
-  return 0
+  # Boot Manager may own Action when the cron hook fires. Retry a refused
+  # admission within the same budget with no locks held by this wrapper.
+  while :; do
+    _cron_rc=0
+    "$BOOT_SCRIPT" cronenable >> "$LOG_chan_boot" 2>&1 || _cron_rc=$?
+    case "$_cron_rc" in
+      0) info -c boot "mervlan_boot.sh cronenable completed (rc=0)"; return 0 ;;
+      75) ;;
+      *) warn -c boot "mervlan_boot.sh cronenable returned non-zero"; return 0 ;;
+    esac
+    if [ "$_cron_elapsed" -ge "$_cron_max" ] || _is_update_recovery_or_safe_boot_active; then
+      warn -c boot "Cron action admission remained unavailable"
+      return 75
+    fi
+    sleep "$_cron_poll"
+    _cron_elapsed=$((_cron_elapsed + _cron_poll))
+  done
 }
 
 # ============================================================================ #

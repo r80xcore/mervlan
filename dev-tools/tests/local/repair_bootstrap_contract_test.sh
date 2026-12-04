@@ -48,15 +48,107 @@ case "$url" in
 esac
 CURL
 chmod 700 "$WORK/curl"
+mkdir "$WORK/bin"
+HOST_TR=$(/bin/sh -c 'command -v tr')
+HOST_MV=$(/bin/sh -c 'command -v mv')
+HOST_DF=$(/bin/sh -c 'command -v df')
+HOST_RM=$(/bin/sh -c 'command -v rm')
+HOST_FIND=$(/bin/sh -c 'command -v find')
+cat >"$WORK/bin/tr" <<'TR'
+#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = '\000' ] && [ "$2" = '\n' ]; then
+  printf '.\n' >>"$P2R3_CASE/scans" || exit 1
+  if [ "$(wc -l <"$P2R3_CASE/scans")" = "$P2R3_WRITER_SCAN" ]; then
+    printf '%s/functions/heal_event.sh\n' "$MERV_BASE"
+    exit 0
+  fi
+fi
+exec "$P2R3_HOST_TR" "$@"
+TR
+cat >"$WORK/bin/df" <<'DF'
+#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -Pk ] && [ "$2" = "$MERV_BASE" ] && [ -n "$P2R3_FLASH" ]; then
+  printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 262144 0 %s 0%% fixture\n' "$P2R3_FLASH"
+  exit 0
+fi
+exec "$P2R3_HOST_DF" "$@"
+DF
+cat >"$WORK/bin/mv" <<'MV'
+#!/bin/sh
+case "${1:-}:${2:-}:${3:-}" in
+  -f:"$MERV_BASE"/*.mervlan-repair.*.publish.part:"$MERV_BASE"/*)
+    if [ ! -s "$P2R3_CASE/first-batch" ]; then
+      find "$MERV_BASE" -name '*.mervlan-repair.*.publish.part' | wc -l >"$P2R3_CASE/first-batch"
+    fi
+    "$P2R3_HOST_MV" "$@" || exit 1
+    printf '.\n' >>"$P2R3_CASE/renames" || exit 1
+    if [ "$P2R3_LOSE_OWNER" = 1 ] && [ ! -e "$P2R3_CASE/lost-maintenance" ]; then
+      "$P2R3_HOST_MV" "$MERV_REPAIR_LOCK" "$P2R3_CASE/lost-maintenance" || exit 1
+    fi
+    exit 0 ;;
+  -f:*.repair.*.tmp.*:*/journal)
+    "$P2R3_HOST_MV" "$@" || exit 1
+    if [ -d "$P2R3_CASE/late-backups" ] && [ "$(tail -n 1 "$3")" = state=committed ]; then
+      for record in "$P2R3_CASE"/late-backups/*; do
+        "$P2R3_HOST_MV" "$record" "$MERV_REPAIR_BACKUP_ROOT/" || exit 1
+      done
+      rmdir "$P2R3_CASE/late-backups" || exit 1
+    fi
+    exit 0 ;;
+  */mervlan.repair.*:*/.mervlan.repair-retired.*:)
+    "$P2R3_HOST_MV" "$@" || exit 1
+    if [ "$P3_RETENTION_FAULT" = lose-owner ]; then
+      "$P2R3_HOST_MV" "$MERV_REPAIR_LOCK" "$P2R3_CASE/lost-maintenance" || exit 1
+    fi
+    exit 0 ;;
+esac
+exec "$P2R3_HOST_MV" "$@"
+MV
+cat >"$WORK/bin/rm" <<'RM'
+#!/bin/sh
+case "$P3_RETENTION_FAULT:${1:-}:${2:-}" in
+  partial-delete:-rf:*/.mervlan.repair-retired.*)
+    "$P3_HOST_RM" -f "$2/READY"
+    exit 1 ;;
+esac
+exec "$P3_HOST_RM" "$@"
+RM
+cat >"$WORK/bin/find" <<'FIND'
+#!/bin/sh
+case "$1" in
+  "$MERV_REPAIR_BACKUP_ROOT"/mervlan.repair.*/original)
+    printf '.\n' >>"$P2R3_CASE/retention-find" || exit 1 ;;
+esac
+for arg do
+  case "$arg" in '('|')'|'!'|-o|-type) exit 2 ;; esac
+done
+exec "$P3_HOST_FIND" "$@"
+FIND
+chmod 700 "$WORK/bin/tr" "$WORK/bin/df" "$WORK/bin/mv" "$WORK/bin/rm" "$WORK/bin/find"
 prepare() {
   CASE="$WORK/$1"; BASE="$CASE/jffs/addons/mervlan"; BACKUP="$CASE/jffs/addons/mervlan_backups"
   mkdir -p "$BASE" "$BACKUP" "$CASE/tmp" "$CASE/proc" "$CASE/locks"
   cp -R "$REMOTE"/. "$BASE"/
+  mkdir "$CASE/proc/$$"
+  cp "/proc/$$/stat" "$CASE/proc/$$/stat"
+  printf 'fixture-worker\000' >"$CASE/proc/$$/cmdline"
   printf 'MemAvailable: 400000 kB\n' >"$CASE/meminfo"
   : >"$CASE/curl.log"
 }
 run_repair() {
-  env MERV_BASE="$BASE" MERV_REPAIR_TEST_ONLY=1 \
+  case "${REPAIR_TEST_SHELL:-dash}" in
+    busybox)
+      # Some host ash builds dispatch applets ahead of PATH. Route the
+      # scanner's tr through the same witness while keeping the real entrypoint.
+      set -- busybox ash -c 'tr() { "$P3_TR_WRAPPER" "$@"; }; . "$0"' "$REPAIR" "$@" ;;
+    *) set -- /bin/sh "$REPAIR" "$@" ;;
+  esac
+  : >"$CASE/scans"; : >"$CASE/renames"; : >"$CASE/first-batch"
+  env PATH="$WORK/bin:$PATH" P2R3_CASE="$CASE" P2R3_HOST_TR="$HOST_TR" P2R3_HOST_MV="$HOST_MV" P2R3_HOST_DF="$HOST_DF" \
+    P3_HOST_RM="$HOST_RM" P3_HOST_FIND="$HOST_FIND" P3_TR_WRAPPER="$WORK/bin/tr" \
+    P3_RETENTION_FAULT="${FIXTURE_RETENTION_FAULT:-none}" \
+    P2R3_FLASH="${FIXTURE_FLASH:-}" P2R3_LOSE_OWNER="${FIXTURE_LOSE_OWNER:-0}" P2R3_WRITER_SCAN="${FIXTURE_WRITER_SCAN:-none}" \
+    MERV_BASE="$BASE" MERV_REPAIR_TEST_ONLY=1 \
     MERV_REPAIR_TMP_ROOT="$CASE/tmp" MERV_REPAIR_PROC_ROOT="$CASE/proc" \
     MERV_REPAIR_MEMINFO="$CASE/meminfo" MERV_REPAIR_BACKUP_ROOT="$BACKUP" \
     MERV_REPAIR_LOCK="$CASE/locks/mervlan_maintenance.lock" \
@@ -67,7 +159,11 @@ run_repair() {
     MERV_REPAIR_CURL="$WORK/curl" CURL_LOG="$CASE/curl.log" \
     FIXTURE_SHA="$SHA" FIXTURE_TAG_OBJECT="$TAG_OBJECT" FIXTURE_FAIL_REF="${FAIL_REF:-0}" ARCHIVE_CASE="${ARCHIVE_CASE:-valid}" \
     FIXTURE_ARCHIVE="${ARCHIVE_OVERRIDE:-$WORK/archive.tar.gz}" \
-    ${MODE_ARG:-} ${FAULT_ARG:-} /bin/sh "$REPAIR" "$@" >"$CASE/out" 2>&1
+    ${MODE_ARG:-} ${FAULT_ARG:-} "$@" >"$CASE/out" 2>&1
+}
+assert_scans() {
+  actual_scans=$(wc -l <"$CASE/scans")
+  [ "$actual_scans" -eq "$1" ] || fail "${CASE##*/}: expected $1 scans, saw $actual_scans"
 }
 for selector in pre_v0.53.29-RC3-repair-test refs/heads/pre_v0.53.29-RC3-repair-test refs/tags/example; do
   prepare "case$(printf '%s' "$selector" | tr / _)"
@@ -82,6 +178,7 @@ for selector in pre_v0.53.29-RC3-repair-test refs/heads/pre_v0.53.29-RC3-repair-
   grep -Fq 'Accept: application/vnd.github.sha' "$CASE/curl.log" || fail 'commit SHA media type missing'
   grep -Fq "https://repair.test/snapshot/$SHA" "$CASE/curl.log" || fail 'archive not pinned'
   grep -Fq 'replaced=0 verified no-op' "$CASE/out" || fail 'adaptive default not a no-op'
+  assert_scans 3
 done
 pass 'branch, explicit branch and tag resolve once and default to no-op'
 prepare commit
@@ -95,13 +192,48 @@ run_repair local "$WORK/archive.tar.gz" || { cat "$CASE/out"; fail 'offline'; }
 grep -Fq "sha256=$(sha256sum "$WORK/archive.tar.gz" | awk '{print $1}')" "$CASE/out" || fail 'offline digest identity'
 grep -Fq 'replaced=1 ' "$CASE/out" || fail 'adaptive damage count'
 cmp -s "$REMOTE/functions/update_mervlan.sh" "$BASE/functions/update_mervlan.sh" || fail 'damage not repaired'
+assert_scans 4
 pass 'offline digest and selective repair without network'
 prepare full
 MODE_ARG=FULL=1
 run_repair local "$WORK/archive.tar.gz" || { cat "$CASE/out"; fail 'full'; }
 unset MODE_ARG
 grep -Fq 'replaced=58 ' "$CASE/out" || fail 'full publication count'
+[ "$(cat "$CASE/first-batch")" -eq 58 ] && [ "$(wc -l <"$CASE/renames")" -eq 58 ] || fail 'full did not publish a 58-file batch'
+assert_scans 4
 pass 'explicit full publishes all targets'
+prepare single
+printf '# first damage\n' >>"$BASE/functions/update_mervlan.sh"
+printf '# second damage\n' >>"$BASE/functions/mervlan_boot.sh"
+FIXTURE_FLASH=8192 run_repair local "$WORK/archive.tar.gz" || { cat "$CASE/out"; fail 'one-file batches'; }
+[ "$(cat "$CASE/first-batch")" -eq 1 ] && [ "$(wc -l <"$CASE/renames")" -eq 2 ] || fail 'low flash did not use one-file batches'
+assert_scans 4
+pass 'two one-file batches share one publication scan'
+
+prepare late-writer
+printf '# original damage\n' >>"$BASE/functions/update_mervlan.sh"
+cp "$BASE/functions/update_mervlan.sh" "$CASE/original"
+if FIXTURE_WRITER_SCAN=3 run_repair local "$WORK/archive.tar.gz"; then fail 'writer appearing after admission was accepted'; fi
+grep -q 'reason=recognized_writer' "$CASE/out" && [ ! -s "$CASE/renames" ] &&
+  cmp -s "$CASE/original" "$BASE/functions/update_mervlan.sh" || fail 'first publication scan missed the writer'
+assert_scans 5
+
+prepare ownership-loss
+for target in functions/update_mervlan.sh functions/mervlan_boot.sh; do
+  printf '# original damage\n' >>"$BASE/$target"
+done
+cp "$BASE/functions/update_mervlan.sh" "$CASE/update-before"
+cp "$BASE/functions/mervlan_boot.sh" "$CASE/boot-before"
+if FIXTURE_LOSE_OWNER=1 run_repair local "$WORK/archive.tar.gz"; then fail 'published after ownership loss'; fi
+[ "$(wc -l <"$CASE/renames")" -eq 1 ] && grep -q 'rollback skipped' "$CASE/out" || fail 'ownership loss did not stop publication'
+assert_scans 3
+set -- "$BACKUP"/mervlan.repair.*
+[ "$#" -eq 1 ] && grep -qx 'state=publishing' "$1/journal" || fail 'interrupted publication lost its recovery fence'
+REPAIR="$1/recover.sh" run_repair recover "${1##*/}" || { cat "$CASE/out"; fail 'cold recovery after ownership loss'; }
+cmp -s "$CASE/update-before" "$BASE/functions/update_mervlan.sh" && cmp -s "$CASE/boot-before" "$BASE/functions/mervlan_boot.sh" ||
+  fail 'cold Recovery did not restore both original files'
+assert_scans 4
+pass 'ownership loss stops the next file and cold Recovery restores the originals'
 prepare rollback
 printf '# original damage\n' >>"$BASE/functions/update_mervlan.sh"
 cp "$BASE/functions/update_mervlan.sh" "$CASE/original"
@@ -112,7 +244,290 @@ unset FAULT_ARG
 cmp -s "$CASE/original" "$BASE/functions/update_mervlan.sh" || fail 'rollback did not restore original'
 [ "$(stat -c %a "$BASE/functions/update_mervlan.sh")" = "$original_mode" ] || fail 'rollback did not restore mode'
 ! grep -Fq '] SUCCESS ' "$CASE/out" || fail 'failure reported success'
+assert_scans 5
 pass 'failure after first publication restores original'
+set -- "$BACKUP"/mervlan.repair.*
+[ "$#" -eq 1 ] && [ -f "$1/recover.sh" ] || fail 'persistent rollback helper missing'
+transaction=$1
+sed '/^state=rolled-back$/d' "$transaction/journal" >"$CASE/publishing"
+mkdir "$CASE/bin"
+cat >"$CASE/bin/ps" <<'PS'
+#!/bin/sh
+exec busybox ps "$@"
+PS
+cat >"$CASE/bin/ebtables" <<'EBTABLES'
+#!/bin/sh
+[ "$1:$2:$3" = '-t:filter:-L' ] || exit 2
+case "$4" in
+  INPUT|FORWARD) printf 'Bridge chain: %s, entries: 0, policy: ACCEPT\n' "$4" ;;
+  *) exit 1 ;;
+esac
+EBTABLES
+chmod 700 "$CASE/bin/ps" "$CASE/bin/ebtables"
+parent_run=boot-1704067245-2011
+printf 'parent_run_id=%s\nhandoff_id=pending\nwatchdog_state=abandoned\n' "$parent_run" >"$CASE/abandoned"
+run_retirement() {
+  PATH="$CASE/bin:$PATH" VAR_SETTINGS_LOADED=1 LOCKDIR="$CASE/locks" TMPDIR="$CASE/tmp" \
+    LOGDIR="$CASE/logs" LOGROOT="$CASE/logs" LOG_SYSLOG=0 MERV_STATE_ROOT="$CASE/state" \
+    MERV_DHCP_HOLD_STATE_ROOT="$CASE/locks/dhcp_hold" MERV_DHCP_HOLD_CHAIN=MERV_DHCP_HOLD \
+    REPAIR="$BASE/functions/mervlan_boot_wrap.sh" REPAIR_TEST_SHELL=$1 run_repair retire-abandoned-handoff "$parent_run"
+}
+for shell in dash busybox; do
+  cp "$CASE/publishing" "$transaction/journal"
+  cp -p "$REMOTE/functions/update_mervlan.sh" "$BASE/functions/update_mervlan.sh"
+  rm "$BASE/settings/lib_update_state.sh" "$BASE/settings/lib_owner_lock.sh"
+  mkdir -p "$CASE/locks/dhcp_hold/owners/fixture"
+  : >"$CASE/locks/dhcp_hold/owners/fixture/ready"
+  if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+    fail "$shell Recovery admitted an active DHCP hold"
+  fi
+  grep -q 'reason=boot_or_dhcp_protection_active' "$CASE/out" &&
+    cmp -s "$CASE/publishing" "$transaction/journal" &&
+    cmp -s "$REMOTE/functions/update_mervlan.sh" "$BASE/functions/update_mervlan.sh" ||
+    fail "$shell Recovery changed the active transaction on refusal"
+  rm "$CASE/locks/dhcp_hold/owners/fixture/ready"
+  rmdir "$CASE/locks/dhcp_hold/owners/fixture"
+  for marker in dhcp_hold/state.lock dhcp_hold/recovery.pending dhcp_hold/failsafe/fixture merv_boot_shield.handoff; do
+    case "$marker" in
+      */state.lock|*/failsafe/*) mkdir -p "$CASE/locks/$marker" ;;
+      merv_boot_shield.handoff)
+        { cat "$CASE/abandoned"; printf '\n'; } >"$CASE/locks/$marker" ;;
+      *) : >"$CASE/locks/$marker" ;;
+    esac
+    if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+      fail "$shell Recovery admitted unresolved $marker"
+    fi
+    grep -q 'reason=boot_or_dhcp_protection_active' "$CASE/out" &&
+      [ -e "$CASE/locks/$marker" ] && cmp -s "$CASE/publishing" "$transaction/journal" ||
+      fail "$shell refusal changed protection evidence or the Repair journal"
+    # Set aside synthetic obstructions before checking independent file restoration.
+    mv "$CASE/locks/$marker" "$CASE/$shell-${marker##*/}"
+  done
+  cp "$CASE/abandoned" "$CASE/locks/merv_boot_shield.handoff"
+  if run_retirement "$shell"; then fail "$shell boot retirement bypassed the publishing journal"; fi
+  grep -q 'settle the interrupted standalone Repair first' "$CASE/out" || fail "$shell boot fence did not report the dependency"
+  : >"$CASE/locks/merv_boot_shield.active"
+  if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+    fail "$shell Recovery admitted an abandoned handoff alongside active boot protection"
+  fi
+  mv "$CASE/locks/merv_boot_shield.active" "$CASE/$shell-boot-active"
+  : >"$CASE/locks/dhcp_hold/recovery.pending"
+  if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+    fail "$shell abandoned handoff overrode DHCP recovery evidence"
+  fi
+  cmp -s "$CASE/abandoned" "$CASE/locks/merv_boot_shield.handoff" &&
+    [ -f "$CASE/locks/dhcp_hold/recovery.pending" ] && cmp -s "$CASE/publishing" "$transaction/journal" ||
+    fail "$shell refusal altered the handoff or pending DHCP recovery"
+  mv "$CASE/locks/dhcp_hold/recovery.pending" "$CASE/$shell-coexisting-recovery.pending"
+  printf '/bin/sh\000%s/functions/heal_event.sh\000' "$BASE" >"$CASE/proc/$$/cmdline"
+  if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+    fail "$shell abandoned handoff bypassed a recognized live writer"
+  fi
+  grep -q 'reason=recognized_writer' "$CASE/out" || fail "$shell live writer did not trigger a scanner refusal"
+  printf 'fixture-worker\000' >"$CASE/proc/$$/cmdline"
+  REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}" ||
+    { cat "$CASE/out"; fail "$shell independent Recovery"; }
+  grep -qx 'state=rolled-back' "$transaction/journal" &&
+    cmp -s "$CASE/original" "$BASE/functions/update_mervlan.sh" &&
+    cmp -s "$REMOTE/settings/lib_update_state.sh" "$BASE/settings/lib_update_state.sh" &&
+    cmp -s "$REMOTE/settings/lib_owner_lock.sh" "$BASE/settings/lib_owner_lock.sh" || fail "$shell restoration differed"
+  cmp -s "$CASE/abandoned" "$CASE/locks/merv_boot_shield.handoff" || fail "$shell Recovery changed the abandoned record"
+  run_retirement "$shell" || { cat "$CASE/out"; fail "$shell production handoff retirement after settlement"; }
+  set -- "$CASE/locks/merv_boot_shield.handoff.retired."*
+  [ "$#" -eq 1 ] && cmp -s "$CASE/abandoned" "$1" && [ ! -e "$CASE/locks/merv_boot_shield.handoff" ] ||
+    fail "$shell retirement did not preserve the exact handoff"
+  mv "$1" "$CASE/$shell-retired"
+done
+pass 'persistent Recovery refuses DHCP Hold and restores files with installed libraries unavailable under Dash and BusyBox'
+pass 'stale publications fail closed and the production boot wrapper retires the exact abandoned handoff after Repair settlement'
+
+# Use the existing isolated ebtables backend with production DHCP lease and
+# settlement functions. Keep its command log to detect even transient writes.
+(
+PATH="$CASE/bin:$PATH"
+FAKE_EBTABLES_STATE="$CASE/firewall"
+export PATH FAKE_EBTABLES_STATE
+awk "/^cat > .* <<'FAKE_EBTABLES'/{copy=1; next} /^FAKE_EBTABLES$/{exit} copy" \
+  "$ROOT/dev-tools/tests/router/mervlan_selftest.sh" >"$CASE/bin/ebtables"
+[ -s "$CASE/bin/ebtables" ] || fail 'could not isolate fake ebtables'
+cat >"$CASE/dhcp-driver" <<'DHCP'
+set -eu
+. "$MERV_BASE/settings/lib_mervqt.sh"
+info() { :; }
+warn() { :; }
+error() { :; }
+observe_healthy() { printf 'healthy\n'; }
+case "$1" in
+  failsafe)
+    merv_dhcp_hold_acquire manager p3-repair-test
+    merv_dhcp_hold_mark_mutating "$MERV_DHCP_HOLD_TOKEN"
+    MERV_DHCP_FAILSAFE_FAILED_INTERFACES='wl0.1 wl1.1' \
+      MERV_DHCP_FAILSAFE_MISSING_RULES="$(merv_dhcp_hold_rules_observed)" \
+      merv_dhcp_hold_abandon "$MERV_DHCP_HOLD_TOKEN" final-verification-failed
+    merv_dhcp_hold_rules_present
+    ;;
+  pending)
+    merv_dhcp_state_lock_acquire
+    _merv_dhcp_queue_recovery_locked settle-verification-failed
+    merv_dhcp_state_lock_release "$MERV_DHCP_STATE_LOCK_NONCE"
+    ;;
+  settle)
+    merv_dhcp_hold_acquire manager p3-settlement-test
+    token=$MERV_DHCP_HOLD_TOKEN
+    merv_dhcp_hold_mark_mutating "$token"
+    if merv_dhcp_hold_clear_failsafes "$token" p3-placement-verified; then exit 1; fi
+    merv_dhcp_hold_wait_stable observe_healthy : 1 1
+    merv_dhcp_hold_mark_verified "$token" p3-placement-verified
+    merv_dhcp_hold_clear_failsafes "$token" p3-placement-verified
+    merv_dhcp_hold_release "$token"
+    merv_dhcp_hold_rules_absent
+    ;;
+esac
+DHCP
+run_dhcp() {
+  case "$shell" in
+    dash) set -- dash "$CASE/dhcp-driver" "$@" ;;
+    busybox) set -- busybox ash "$CASE/dhcp-driver" "$@" ;;
+  esac
+  env PATH="$CASE/bin:$PATH" MERV_BASE="$BASE" LOCKDIR="$CASE/locks" \
+    MERV_DHCP_HOLD_STATE_ROOT="$hold" MERV_DHCP_HOLD_CHAIN=MERV_DHCP_HOLD \
+    MERV_DHCP_SETTLE_TICK_CMD=: FAKE_EBTABLES_STATE="$CASE/firewall" "$@" >"$CASE/dhcp.out" 2>&1 ||
+    { cat "$CASE/dhcp.out"; fail "$shell production DHCP fixture"; }
+}
+hold="$CASE/locks/dhcp_hold"
+mkdir -p "$CASE/firewall/chains"
+: >"$CASE/firewall/chains/INPUT"; : >"$CASE/firewall/chains/FORWARD"
+for shell in dash busybox; do
+  for evidence in failsafe pending; do
+    run_dhcp "$evidence"
+    cp "$CASE/publishing" "$transaction/journal"
+    cp -p "$REMOTE/functions/update_mervlan.sh" "$BASE/functions/update_mervlan.sh"
+    rm "$BASE/settings/lib_mervqt.sh"
+    if [ "$evidence" = failsafe ]; then
+      for incomplete in .recovery.pending.tmp.123 intents/.claim handoffs/requested; do
+        : >"$hold/$incomplete"
+        if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+          fail "$shell accepted $incomplete alongside a retained failsafe"
+        fi
+        [ -f "$hold/$incomplete" ] && cmp -s "$CASE/publishing" "$transaction/journal" ||
+          fail "$shell refusal changed the protection or Repair journal"
+        rm "$hold/$incomplete"
+      done
+      set -- "$hold"/failsafe/*
+      canonical=$1
+      for invalid in 123 "heal-${canonical##*/}"; do
+        renamed="$hold/failsafe/$invalid"
+        mv "$canonical" "$renamed"
+        if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+          fail "$shell accepted failsafe directory $invalid with a mismatched identity"
+        fi
+        grep -q 'reason=boot_or_dhcp_protection_active' "$CASE/out" &&
+          cmp -s "$CASE/publishing" "$transaction/journal" &&
+          [ -f "$renamed/ready" ] || fail "$shell did not preserve the refused failsafe or transaction"
+        mv "$renamed" "$canonical"
+      done
+      mv "$1/ready" "$CASE/ready"
+      ln -s "$CASE/ready" "$1/ready"
+      if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+        fail "$shell accepted a symlinked failsafe field"
+      fi
+      rm "$1/ready"; mv "$CASE/ready" "$1/ready"
+    fi
+    cp -pR "$hold" "$CASE/hold.before"
+    cp -pR "$CASE/firewall" "$CASE/firewall.before"
+    REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}" ||
+      { cat "$CASE/out"; fail "$shell independent Recovery with production $evidence evidence"; }
+    assert_scans 4
+    grep -qx 'state=rolled-back' "$transaction/journal" &&
+      cmp -s "$CASE/original" "$BASE/functions/update_mervlan.sh" &&
+      cmp -s "$REMOTE/settings/lib_mervqt.sh" "$BASE/settings/lib_mervqt.sh" &&
+      diff -r "$CASE/hold.before" "$hold" && diff -r "$CASE/firewall.before" "$CASE/firewall" ||
+      fail "$shell restoration or protection changed unexpectedly with $evidence"
+    rm -rf "$CASE/hold.before" "$CASE/firewall.before"
+    run_dhcp settle
+    [ ! -e "$hold/recovery.pending" ] && [ -z "$(ls -A "$hold/failsafe")" ] ||
+      fail "$shell verified settlement left DHCP evidence behind"
+  done
+done
+pass 'cold Recovery preserves production DHCP failsafe and pending evidence and firewall rules until verified settlement'
+)
+
+copy_transaction() {
+  cp -pR "$1" "$2"
+  sed -i "s/^txn_id=.*/txn_id=${2##*/}/" "$2/READY"
+}
+rolled_back=$transaction
+prepare retention
+run_repair local "$WORK/archive.tar.gz" || fail 'retention no-op fixture'
+[ -z "$(ls -A "$BACKUP")" ] || fail 'empty adaptive no-op created a backup'
+printf '# first repair\n' >>"$BASE/functions/update_mervlan.sh"
+run_repair local "$WORK/archive.tar.gz" || { cat "$CASE/out"; fail 'retention initial commit'; }
+set -- "$BACKUP"/mervlan.repair.*
+[ "$#" -eq 1 ] && [ -f "$1/READY" ] || fail 'missing first committed backup'
+first=$1
+copy_transaction "$first" "$BACKUP/mervlan.repair.1.1.0"
+copy_transaction "$rolled_back" "$BACKUP/mervlan.repair.2.1.0"
+mkdir "$CASE/late-backups" "$BACKUP/.mervlan.recovery" "$BACKUP/mervlan.repair.unknown"
+printf 'format=1\nstate=prepared\n' >"$BACKUP/mervlan.repair.unknown/journal"
+for path in mervlan.backup.20261204-000000.tar.gz mervlan.manual.backup.20261204.tar.gz recover.sh; do
+  printf 'keep\n' >"$BACKUP/$path"
+done
+for id in 3 4 5 6 7 9 10; do copy_transaction "$first" "$CASE/late-backups/mervlan.repair.$id.1.0"; done
+sed -i '/^done|/d;s/^state=committed$/state=rolled-back/' "$CASE/late-backups/mervlan.repair.3.1.0/journal"
+sed -i '/^state=publishing$/d' "$CASE/late-backups/mervlan.repair.3.1.0/journal"
+sed -i '/^done|/d;/^state=committed$/d' "$CASE/late-backups/mervlan.repair.4.1.0/journal"
+printf 'garbage\nstate=rolled-back\n' >>"$CASE/late-backups/mervlan.repair.5.1.0/journal"
+ln -s "$BACKUP/recover.sh" "$CASE/late-backups/mervlan.repair.6.1.0/original/extra"
+printf 'keep\n' >"$CASE/late-backups/mervlan.repair.7.1.0/original/extra"
+ln -s "$BACKUP/.mervlan.recovery" "$CASE/late-backups/mervlan.repair.8.1.0"
+mkfifo "$CASE/late-backups/mervlan.repair.9.1.0/original/fifo"
+unsafe_name=$(printf 'unsafe\nname')
+: >"$CASE/late-backups/mervlan.repair.10.1.0/original/$unsafe_name"
+printf '# second repair\n' >>"$BASE/functions/update_mervlan.sh"
+run_repair local "$WORK/archive.tar.gz" || { cat "$CASE/out"; fail 'retention second commit'; }
+assert_scans 4
+[ -s "$CASE/retention-find" ] || fail 'retention did not use the restricted find fixture'
+for removed in "$first" "$BACKUP"/mervlan.repair.[12].1.0; do
+  [ ! -e "$removed" ] || fail "settled backup survived cleanup: $removed"
+done
+current=$(sed -n 's/.* SUCCESS .*backup=\([^ ]*\).*/\1/p' "$CASE/out")
+[ -f "$BACKUP/$current/READY" ] || fail 'retention removed current backup'
+for id in 3 4 5 6 7 8 9 10; do [ -e "$BACKUP/mervlan.repair.$id.1.0" ] || fail "removed unverified backup $id"; done
+[ -p "$BACKUP/mervlan.repair.9.1.0/original/fifo" ] &&
+  [ -f "$BACKUP/mervlan.repair.10.1.0/original/$unsafe_name" ] || fail 'retention changed unsupported members'
+for path in mervlan.backup.20261204-000000.tar.gz mervlan.manual.backup.20261204.tar.gz recover.sh; do
+  grep -qx keep "$BACKUP/$path" || fail "retention changed $path"
+done
+[ -d "$BACKUP/.mervlan.recovery" ] && [ -d "$BACKUP/mervlan.repair.unknown" ] ||
+  fail 'retention changed independent Recovery or an unexpected transaction name'
+mkdir "$CASE/unverified"
+mv "$BACKUP"/mervlan.repair.[3-9].1.0 "$BACKUP"/mervlan.repair.10.1.0 "$CASE/unverified/"
+
+printf '# third repair\n' >>"$BASE/functions/update_mervlan.sh"
+FIXTURE_RETENTION_FAULT=partial-delete run_repair local "$WORK/archive.tar.gz" ||
+  { cat "$CASE/out"; fail 'partial retention deletion invalidated commit'; }
+grep -q '] RETENTION .*cleanup incomplete' "$CASE/out" &&
+  [ ! -e "$BACKUP/$current" ] && [ -d "$BACKUP/.mervlan.repair-retired.${current#mervlan.repair.}" ] ||
+  fail 'failed cleanup left a partially deleted canonical transaction or hid a failure'
+current=$(sed -n 's/.* SUCCESS .*backup=\([^ ]*\).*/\1/p' "$CASE/out")
+before=$(ls -A "$BACKUP")
+run_repair local "$WORK/archive.tar.gz" || fail 'retention remnant blocked adaptive no-op'
+assert_scans 3
+[ "$(ls -A "$BACKUP")" = "$before" ] || fail 'adaptive no-op touched backups'
+
+printf '# fourth repair\n' >>"$BASE/functions/update_mervlan.sh"
+if FIXTURE_RETENTION_FAULT=lose-owner run_repair local "$WORK/archive.tar.gz"; then
+  fail 'success reported after loss of maintenance ownership'
+fi
+grep -q '] RETENTION .*cleanup incomplete' "$CASE/out" &&
+  grep -qx state=committed "$BACKUP"/mervlan.repair.[0-9]*/journal &&
+  [ -f "$BACKUP/.mervlan.repair-retired.${current#mervlan.repair.}/READY" ] ||
+  fail 'ownership loss allowed deletion or invalidated durable commit'
+printf '# fifth repair\n' >>"$BASE/functions/update_mervlan.sh"
+run_repair local "$WORK/archive.tar.gz" || { cat "$CASE/out"; fail 'retention repeat after interruption'; }
+set -- "$BACKUP"/mervlan.repair.[0-9]*
+[ "$#" -eq 1 ] && grep -qx state=committed "$1/journal" || fail 'repeated retention lost the latest commit'
+pass 'standalone retention verifies settled backups, retires before deletion, and preserves uncertain and unrelated records'
 prepare invalid
 for selector in '' refs/unknown/x 'bad..ref' '-bad' abcdef abcdef0123456789ABCDEF0123456789abcdef01 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; do
   if run_repair "$selector"; then fail "invalid selector $selector"; fi

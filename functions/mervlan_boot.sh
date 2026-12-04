@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: mervlan_boot.sh || version="0.72.6"                  #
+#              - File: mervlan_boot.sh || version="0.72.8"                  #
 # ============================================================================ #
 # - Purpose:    Manage MerVLAN Manager auto-start, service-event helper, and   #
 #               SSH propagation to nodes for fully automated VLAN management.  #
@@ -43,7 +43,9 @@ fi
   error -c vlan,cli "Unable to load the DHCP/L2 safety library; refusing boot action"
   exit 1
 }
-[ -n "${LIB_UPDATE_STATE_LOADED:-}" ] || . "$MERV_BASE/settings/lib_update_state.sh" 2>/dev/null || true
+if [ -z "${LIB_UPDATE_STATE_LOADED:-}" ] && [ -r "$MERV_BASE/settings/lib_update_state.sh" ]; then
+  . "$MERV_BASE/settings/lib_update_state.sh" 2>/dev/null || true
+fi
 [ -n "${LIB_NODE_RECONCILE_LOADED:-}" ] || . "$MERV_BASE/settings/lib_node_reconcile.sh" 2>/dev/null || true
 if [ -f "$MERV_BASE/settings/lib_action_ack.sh" ]; then
   [ -n "${LIB_ACTION_ACK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_ack.sh"
@@ -60,15 +62,26 @@ ACTION="$1"
 ACTION_REQUEST_TOKEN="$2"
 
 # Status/report is also a safe reconciliation entry point for owners left by a
-# killed manager. Mutating boot work reaches the same reconciliation through
-# the manager before it acquires its own lease.
+# killed manager. Only the reconciliation needs admission, so release any
+# Action lock acquired here before collecting status or querying nodes.
+boot_status_reconcile() {
+  type merv_dhcp_hold_reconcile >/dev/null 2>&1 || return 0
+  if [ -z "${LIB_ACTION_LOCK_LOADED:-}" ]; then
+    [ -r "$MERV_BASE/settings/lib_action_lock.sh" ] &&
+      . "$MERV_BASE/settings/lib_action_lock.sh" 2>/dev/null || return 0
+  fi
+  type merv_action_lock_enter_mutation >/dev/null 2>&1 && merv_action_lock_enter_mutation || return 0
+  local mode="$MERV_ACTION_LOCK_MODE" path="${MERV_ACTION_LOCK_PATH_ACTIVE:-}"
+  local nonce="${MERV_ACTION_LOCK_NONCE:-}" start="${MERV_ACTION_LOCK_START:-}" rc=0
+  merv_dhcp_hold_reconcile status-start >/dev/null 2>&1 || rc=1
+  if [ "$mode" = self ]; then
+    merv_action_lock_leave "$path" "$nonce" "$start" "$mode" || rc=1
+    merv_action_lock_clear_child_context
+  fi
+  [ "$rc" -eq 0 ] || warn -c vlan,cli "DHCP hold reconciliation or Action release could not complete before status"
+}
 case "$ACTION" in
-  status|report)
-    if type merv_dhcp_hold_reconcile >/dev/null 2>&1; then
-      merv_dhcp_hold_reconcile status-start >/dev/null 2>&1 ||
-        warn -c vlan,cli "DHCP hold reconciliation could not complete before status"
-    fi
-    ;;
+  status|report) boot_status_reconcile ;;
 esac
 
 boot_action_name() {
@@ -163,6 +176,10 @@ process_pending_node_reconcile() {
     merv_node_reconcile_clear || warn -c vlan,cli "Deferred node action succeeded but its retry marker could not be cleared"
     return 0
   fi
+  if [ "$_pnr_rc" -eq 75 ]; then
+    info -c vlan,cli "Deferred node action '$_pnr_action' is still pending: action or maintenance admission unavailable"
+    return 75
+  fi
   if node_preflight_failure_is_transient; then
     warn -c vlan,cli "Deferred node action '$_pnr_action' still cannot reach a node after the bounded retry; manual action is required"
   else
@@ -173,12 +190,20 @@ process_pending_node_reconcile() {
 }
 
   case "$ACTION" in
-    enable|disable|setupenable|setupdisable|nodeenable|nodedisable)
-      if type merv_update_mutation_blocked >/dev/null 2>&1 &&
-         merv_update_mutation_blocked; then
-        boot_action_ack_error "Boot action blocked: Update maintenance is active" '{}' "UPDATE_MAINTENANCE_ACTIVE"
-        error -c vlan,cli "Boot action '$ACTION' refused while Update maintenance is active"
+    enable|disable|setupenable|setupdisable|nodeenable|nodedisable|cronenable|crondisable)
+      if ! { [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh"; } ||
+         ! merv_action_lock_enter_mutation; then
+        boot_action_ack_error "Boot action blocked: action or maintenance admission unavailable" '{}' "UPDATE_MAINTENANCE_ACTIVE"
+        error -c vlan,cli "Boot action '$ACTION' refused: action or maintenance admission unavailable"
         exit 75
+      fi
+      if [ "$MERV_ACTION_LOCK_MODE" = self ]; then
+        _boot_action_path=$MERV_ACTION_LOCK_PATH_ACTIVE _boot_action_nonce=$MERV_ACTION_LOCK_NONCE
+        _boot_action_start=$MERV_ACTION_LOCK_START
+        trap '_boot_rc=$?; merv_action_lock_leave "$_boot_action_path" "$_boot_action_nonce" "$_boot_action_start" self || _boot_rc=1; exit "$_boot_rc"' 0
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
       fi
       ;;
   esac

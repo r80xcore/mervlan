@@ -1038,7 +1038,19 @@ Before publication, Repair saves and verifies the exact original bytes, modes, p
 
 The recovery helper refuses a missing or corrupt backup, an unknown target
 state, or an ambiguous lock. Do not delete its evidence or lock files to
-retry. The accepted standalone R3-R2 Repair was qualified on an XT8 MAIN for
+retry. With clear runtime ownership, the current helper can restore files
+while complete DHCP failsafe or pending-recovery records are retained. The
+records and firewall rules stay in place until the existing DHCP settlement
+path runs after restoration. Earlier saved helpers may still refuse this
+state. The current trusted standalone engine can run `recover` with the
+same transaction ID and verifies the original saved bundle before restoring.
+
+After a committed replacement, Repair keeps its current backup and removes
+older verified committed or rolled-back Repair backups. Ambiguous or
+unfinished transactions are kept. A failed cleanup may leave a retired
+directory for inspection. Adaptive no-op leaves backups alone.
+
+The accepted standalone R3-R2 Repair was qualified on an XT8 MAIN for
 the reported success and selective-repair scenarios. The controlled rollback
 following the eighth publication was not executed in that campaign.
 

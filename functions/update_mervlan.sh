@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.116"                  #
+#                - File: update_mervlan.sh || version="0.117"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -965,10 +965,13 @@ update_prepare_archive_metadata() {
 	_update_meta_archive="$1"
 	_update_meta_id="$2"
 	_update_meta_output="$3"
+	UPDATE_BACKUP_FAILURE=metadata-id
 	case "$_update_meta_id" in mervlan.backup.*.tar.gz) ;; *) return 1 ;; esac
+	UPDATE_BACKUP_FAILURE=metadata-checksum
 	_update_meta_checksum=$(update_checksum_value "$_update_meta_archive") || return 1
 	case "$_update_meta_checksum" in ''|*[!0123456789abcdefABCDEF]*) return 1 ;; esac
 	[ "${#_update_meta_checksum}" -eq 32 ] || return 1
+	UPDATE_BACKUP_FAILURE=metadata-write
 	{
 		printf 'format=1\n'
 		printf 'archive=%s\n' "$_update_meta_id"
@@ -976,17 +979,44 @@ update_prepare_archive_metadata() {
 		printf 'checksum=%s\n' "$_update_meta_checksum"
 		printf 'created=%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
 	} > "$_update_meta_output" 2>/dev/null || return 1
+	UPDATE_BACKUP_FAILURE=metadata-mode
 	chmod 600 "$_update_meta_output" 2>/dev/null || return 1
 }
 
+# Report only fixed categories. Tar stderr can contain private member names.
+update_backup_tar() {
+	local stage="$1" output rc hint
+	shift
+	UPDATE_BACKUP_FAILURE="$stage"
+	if output=$(tar "$@" 2>&1 >/dev/null); then
+		return 0
+	else
+		rc=$?
+	fi
+	case "$output" in
+		*"No space left on device"*) hint=no-space ;;
+		*"Permission denied"*) hint=permission-denied ;;
+		*"Read-only file system"*) hint=read-only-filesystem ;;
+		*"Input/output error"*) hint=io-error ;;
+		*"file changed as we read it"*) hint=source-changed ;;
+		*"unexpected end of file"*|*"short read"*) hint=short-read ;;
+		*) hint=unclassified ;;
+	esac
+	UPDATE_BACKUP_FAILURE="$stage rc=$rc hint=$hint"
+	return "$rc"
+}
+
 create_durable_preupdate_backup() {
+	local _update_backup_output _update_backup_rc
 	local _update_backup_check="$MERV_BASE/functions/mervlan_recover.sh"
+	UPDATE_BACKUP_FAILURE=source
 	_update_backup_source="${1:-$MERV_BASE}"
 	case "$_update_backup_source" in
 		"$MERV_BASE"|"$TMP_BASE"/*) ;;
 		*) return 1 ;;
 	esac
 	[ -d "$_update_backup_source" ] || return 1
+	UPDATE_BACKUP_FAILURE=timestamp
 	timestamp="$(date +%Y%m%d-%H%M%S 2>/dev/null | tr -d '\n')"
 	[ -n "$timestamp" ] || return 1
 	CURRENT_BACKUP_NAME="mervlan.backup.$timestamp"
@@ -997,52 +1027,86 @@ create_durable_preupdate_backup() {
 	UPDATE_BACKUP_META_PARTIAL="$UPDATE_BACKUP_META_FINAL.partial.$$"
 	_update_backup_archive_parent="$TMP_BASE/preupdate-archive-source"
 	_update_backup_archive_source="$_update_backup_archive_parent/${_update_backup_source##*/}"
+	UPDATE_BACKUP_FAILURE=backup-root
 	merv_maintenance_recovery_root_prepare || return 1
+	UPDATE_BACKUP_FAILURE=backup-root-mode
 	chmod 700 "$MERVLAN_BACKUP_DIR" 2>/dev/null || return 1
+	UPDATE_BACKUP_FAILURE=stale-partials
 	update_cleanup_files "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_META_PARTIAL" || return 1
+	UPDATE_BACKUP_FAILURE=stale-archive-source
 	update_cleanup_tree "$_update_backup_archive_parent" || return 1
+	UPDATE_BACKUP_FAILURE=archive-name
 	update_path_absent_authoritative "$UPDATE_BACKUP_FINAL" || return 1
+	UPDATE_BACKUP_FAILURE=metadata-name
 	update_path_absent_authoritative "$UPDATE_BACKUP_META_FINAL" || return 1
+	UPDATE_BACKUP_FAILURE=archive-source-directory
 	mkdir "$_update_backup_archive_parent" 2>/dev/null || return 1
 	info -c cli,vlan "Creating durable pre-update backup $UPDATE_BACKUP_ID"
 	if ! {
-		merv_backup_state_prepare_tree "$_update_backup_source" \
+		UPDATE_BACKUP_FAILURE=backup-state-prepare
+		MERV_BACKUP_STATE_LAST_ERROR=
+		if merv_backup_state_prepare_tree "$_update_backup_source" \
 			"$_update_backup_archive_source" \
-			"$_update_backup_source/settings/settings.json" "$MERV_SSH_TRUST_FILE" "$TMP_BASE" &&
-		tar -czf "$UPDATE_BACKUP_PARTIAL" -C "$_update_backup_archive_parent" \
-			"${_update_backup_archive_source##*/}" 2>/dev/null
+			"$_update_backup_source/settings/settings.json" "$MERV_SSH_TRUST_FILE" "$TMP_BASE"; then
+			update_backup_tar archive-create -czf "$UPDATE_BACKUP_PARTIAL" \
+				-C "$_update_backup_archive_parent" "${_update_backup_archive_source##*/}"
+		else
+			case "$MERV_BACKUP_STATE_LAST_ERROR" in
+				state-input|state-node-settings|state-trust-validation|state-trust-required|\
+				state-format-write|state-trust-copy|state-source|state-tree-copy)
+					UPDATE_BACKUP_FAILURE="$MERV_BACKUP_STATE_LAST_ERROR" ;;
+			esac
+			false
+		fi
 	}; then
 		update_cleanup_tree "$_update_backup_archive_parent" || UPDATE_PRESERVE_TMP="1"
 		update_cleanup_files "$UPDATE_BACKUP_PARTIAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
 	fi
+	UPDATE_BACKUP_FAILURE=archive-source-cleanup
 	if ! update_cleanup_tree "$_update_backup_archive_parent"; then
 		UPDATE_PRESERVE_TMP="1"
 		return 1
 	fi
-	if ! tar -tzf "$UPDATE_BACKUP_PARTIAL" >/dev/null 2>&1; then
+	if ! update_backup_tar archive-list -tzf "$UPDATE_BACKUP_PARTIAL"; then
 		update_cleanup_files "$UPDATE_BACKUP_PARTIAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
 	fi
+	UPDATE_BACKUP_FAILURE=metadata-prepare
 	if ! update_prepare_archive_metadata "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_ID" "$UPDATE_BACKUP_META_PARTIAL"; then
 		update_cleanup_files "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_META_PARTIAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
 	fi
+	UPDATE_BACKUP_FAILURE=metadata-publish
 	if ! mv -f "$UPDATE_BACKUP_META_PARTIAL" "$UPDATE_BACKUP_META_FINAL" 2>/dev/null; then
 		update_cleanup_files "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_META_PARTIAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
 	fi
+	UPDATE_BACKUP_FAILURE=archive-publish
 	if ! mv -f "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_FINAL" 2>/dev/null; then
 		update_cleanup_files "$UPDATE_BACKUP_PARTIAL" "$UPDATE_BACKUP_META_FINAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
 	fi
+	UPDATE_BACKUP_FAILURE=recovery-helper
 	if [ -x "$_update_backup_check" ]; then
-		MERVLAN_RECOVERY_BACKUP_ROOT="$MERVLAN_BACKUP_DIR" \
-		MERVLAN_RECOVERY_TMP_ROOT="$TMP_BASE/recovery-check" \
-			sh "$_update_backup_check" check "$UPDATE_BACKUP_ID" >/dev/null 2>&1 || {
-				update_cleanup_files "$UPDATE_BACKUP_FINAL" "$UPDATE_BACKUP_META_FINAL" || UPDATE_PRESERVE_TMP="1"
-				return 1
-			}
+		if _update_backup_output=$(
+			MERVLAN_RECOVERY_BACKUP_ROOT="$MERVLAN_BACKUP_DIR" \
+			MERVLAN_RECOVERY_TMP_ROOT="$TMP_BASE/recovery-check" \
+			MERVLAN_RECOVERY_CHECK_DIAGNOSTICS=1 \
+				sh "$_update_backup_check" check "$UPDATE_BACKUP_ID" 2>/dev/null
+		); then
+			:
+		else
+			_update_backup_rc=$?
+			case "$_update_backup_output" in
+				recovery-id|recovery-workspace|recovery-archive|recovery-checksum|recovery-stage|				recovery-verbose-list|recovery-member-types|recovery-member-list|recovery-member-paths|				recovery-archive-root|recovery-extract|recovery-tree|recovery-backup-state|				recovery-mac-state|recovery-state-parser|recovery-trust-copy|recovery-state-cleanup)
+					UPDATE_BACKUP_FAILURE="$_update_backup_output" ;;
+				*) UPDATE_BACKUP_FAILURE=recovery-check ;;
+			esac
+			UPDATE_BACKUP_FAILURE="$UPDATE_BACKUP_FAILURE rc=$_update_backup_rc"
+			update_cleanup_files "$UPDATE_BACKUP_FINAL" "$UPDATE_BACKUP_META_FINAL" || UPDATE_PRESERVE_TMP="1"
+			return 1
+		fi
 	else
 		update_cleanup_files "$UPDATE_BACKUP_FINAL" "$UPDATE_BACKUP_META_FINAL" || UPDATE_PRESERVE_TMP="1"
 		return 1
@@ -2318,6 +2382,7 @@ update_require_space_kb "$MERVLAN_BACKUP_DIR" "$UPDATE_BACKUP_SOURCE_KB" "persis
 UPDATE_BACKUP_ARCHIVE_OK=0
 if ! create_durable_preupdate_backup "$UPDATE_BACKUP_SOURCE_DIR"; then
 	if ! update_cleanup_files "${UPDATE_BACKUP_PARTIAL:-}" "${UPDATE_BACKUP_META_PARTIAL:-}"; then UPDATE_PRESERVE_TMP="1"; fi
+	error -c cli,vlan "Durable pre-update backup substage: $UPDATE_BACKUP_FAILURE"
 	fail_update backing_up "Failed to create and validate the durable pre-update backup"
 fi
 

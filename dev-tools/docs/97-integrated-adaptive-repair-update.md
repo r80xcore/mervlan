@@ -47,12 +47,21 @@ normalizing a member path during listing.
 Repair uses a 120-second admission budget measured with kernel uptime,
 including time spent classifying processes. It polls canonical live owners
 before scanning, including Heal's `vlan_event.lock`, the observation worker
-lock, and the MAC snapshot lock. It reuses the staged snapshot while waiting.
+lock, the MAC snapshot lock, and the boot shield transient lock. It also checks
+boot shield publications and canonical DHCP Hold state. It reuses the staged
+snapshot while waiting.
 After acquiring ownership it rechecks the runtime locks and scans again.
 If it encounters verified contention, it releases its own claims before
 waiting. A sequential Repair worker retains the authenticated parent's
 action context. A cluster snapshot that needs that action owner defers on
 contention and leaves its observation generation pending.
+
+Repair scans once more before the first installed-file rename and during
+final verification. A successful write run has four scans regardless of the
+publication batch size. A verified Adaptive no-op has three. Each rename
+still checks ownership and the prepared and original files. The phase scans
+provide fewer opportunities to see a writer that appears and exits between
+checks. Cooperative ownership and runtime admission provide exclusion.
 
 The scanner compares the PID's start time around argv and cwd inspection.
 If the process has exited, it continues with the remaining PIDs. A changed
@@ -60,6 +69,68 @@ generation requires a fresh complete scan. Unverifiable live processes and
 unknown lock ownership still refuse admission. Heal's existing maintenance
 checks defer new work, and the observation worker checks Manager ownership
 under its own worker lock before processing a pending generation.
+Heal reconciles DHCP Hold after its lock and maintenance checks. Boot shield
+startup rechecks Maintenance under its transient lock. Direct hardware probe,
+boot enable/disable, and cron toggles use the global Action lock unless an
+authenticated lifecycle already owns Maintenance. The immediate dispatcher
+shield relink remains available during maintenance. Standalone Recovery uses
+the same runtime admission checks without sourcing installed libraries and
+leaves blocked or interrupted restoration evidence intact.
+
+Direct boot `status` and `report` use Action or authenticated Maintenance for
+DHCP reconciliation only. They skip that step on admission refusal and
+continue with status output. A deferred node retry that gets exit 75 keeps its
+original marker for the next scheduled Heal tick. Duplicate Heal coalescing
+may finish across the Maintenance boundary. Under `dhcp_hold/state.lock` it
+only atomically records `heal.pending`. It creates no lease, modifies no
+handoff record, and performs no bridge or firewall operation. Repair may defer
+if it observes the short-lived state lock.
+
+After Repair or Recovery releases ownership, an admitted boot `status` or
+`report` can reconcile dead DHCP owners and reclaim a provably stale DHCP
+state lock. Let live protection drain. Dead protected or verified leases can
+retire; an interrupted mutation may leave a failsafe and `recovery.pending`.
+The existing Manager Apply path can clear pending recovery and covered
+failsafes after final security verification.
+
+Cold Repair Recovery can restore files with the exact abandoned pending boot
+handoff accepted by the existing retirement command, after it claims
+ownership and verifies runtime admission. It leaves the handoff bytes
+untouched. Recover the files, durably settle the Repair journal and release
+ownership before invoking the existing boot retirement command.
+An earlier saved helper retains its original admission policy. The updated
+standalone engine accepts the existing `recover` command and verifies the
+original transaction-bound helper and backup before restoring files.
+Cold Recovery also accepts complete, recognized DHCP failsafes and
+`recovery.pending` records when no active owner, legacy marker, state lock,
+DHCP handoff, incomplete publication or unknown Hold state is present. It
+restores manifest bytes and modes, keeps the exact protection evidence and
+leaves firewall rules untouched. The existing Manager settlement path
+requires working restored DHCP libraries and final verification. Preserve
+the Repair and DHCP records if admission refuses ambiguous or incomplete
+evidence or settlement still cannot run. New Repair continues to defer while
+retained DHCP protection or the abandoned boot handoff is present.
+
+Synchronous rollback scans before restore or sibling cleanup and before
+settlement. Cold Recovery adds scans before acquisition and after runtime
+admission. Re-verifying an already rolled-back transaction uses only the
+two admission scans.
+
+After durably committing a replacement transaction, Repair keeps its current
+backup and, while it still owns maintenance, removes earlier Repair backups
+with verified payloads and complete committed or rolled-back journals. It
+preserves unknown, malformed, incomplete and unresolved transactions.
+Retirement renames an eligible directory out of the canonical Repair namespace
+before deletion. Failed or interrupted deletion can leave a
+`.mervlan.repair-retired.*` directory for inspection and does not undo the
+commit or fence future admission. Adaptive no-op leaves backups alone.
+Ordinary Update retains its existing three-archive policy. Repair retention
+does not touch manual archives or the independent Recovery cache.
+
+Ordinary Update 0.117 reports fixed backup substages and allowlisted tar
+error hints. Recovery 0.21 can return a fixed validation substage to the
+Update caller. The diagnostic output excludes raw tar errors and archive
+member names. Backup validation and failure cleanup still guard publication.
 
 Install the simplified generation on a settled `32241db8` installation
 using an ordinary Update without a Repair selector. Its ordinary inventory
@@ -323,9 +394,10 @@ listing with both policies can still establish chain evidence when the
 standard listing is unavailable. Positive Hold evidence or contradictory
 chain policies in either listing block admission.
 
-Target-tree and runtime-code checks use `find -name` and `-print` followed by shell file tests. The XT8
+Target-tree, runtime-code and Repair retention checks use `find -name` and
+`-print` followed by shell file tests. The XT8
 BusyBox 1.25.1 build rejected grouped expressions and did not advertise
-`-type`. Both checks reject unsupported names before splitting paths.
+`-type`. These checks reject unsupported names before splitting paths.
 Final comparison reserves space for a filtered live copy and an
 extracted original, with the existing reserve covering measured backup-state
 overhead when that overhead fits within it.

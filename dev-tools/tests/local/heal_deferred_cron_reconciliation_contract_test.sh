@@ -44,7 +44,7 @@ sed '$d' "$TEST_ROOT/event.branch.raw" |
 
 awk '
   $0 == "if ! type merv_update_mutation_blocked >/dev/null 2>&1; then" { copying=1 }
-  copying && index($0, "# Every event and health-cron entry reconciles interrupted token owners") { exit }
+  copying && $0 == "# END MERVLAN_HEAL_INITIAL_ADMISSION_CONTRACT" { exit }
   copying { print }
 ' "$HEAL" >"$TEST_ROOT/admission.branch" || fail 'could not extract production Heal admission gate'
 [ -s "$TEST_ROOT/admission.branch" ] || fail 'production Heal admission gate is empty'

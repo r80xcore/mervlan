@@ -1007,16 +1007,26 @@ fi
         mv.chmod(0o755)
         pid = str(os.getpid())
         r = f.run({'MERV_TEST_WRITER_PID': pid})
-        refused(r, 'publication failed')
-        assert f'reason=recognized_writer pid={pid}' in r.stderr
-        assert (f.base / 'changelog.txt').is_file()
-        assert current_state(f, 'mervlan.asp') == f.original['mervlan.asp'][0]
+        verification_error = 'final content, mode, protected-state or owner verification failed'
+        refused(r, verification_error)
+        assert 'publication failed' not in r.stderr
+        writer_diagnostic = f'reason=recognized_writer pid={pid}\n'
+        verify_log, _, rollback_log = r.stderr.partition(verification_error)
+        assert writer_diagnostic in verify_log
+        assert writer_diagnostic in rollback_log
+        assert 'synchronous rollback incomplete; persistent evidence retained' in rollback_log
+        assert (f.proc / pid / 'cmdline').is_file(), 'writer injection did not run'
+        assert_cohort_matches_snapshot(f)
+        bundle = f.bundle()
+        journal = (bundle / 'journal').read_text()
+        assert 'state=committed' not in journal and 'state=rolled-back' not in journal
+        assert (bundle / 'READY').is_file()
         shutil.rmtree(f.proc / pid)
         f.reboot_tmp()
-        bundle = f.bundle()
         recovery = subprocess.run([*TEST_SHELL, bundle / 'recover.sh', 'recover', bundle.name],
                                   env=f.env, capture_output=True, text=True, timeout=60)
         ok(recovery)
+        assert (bundle / 'journal').read_text().endswith('state=rolled-back\n')
         f.assert_original()
         f.assert_protected()
     finally:
@@ -1244,13 +1254,24 @@ def test_preserves_predecessor_bundles():
                            'state=committed\n')
         ready = old_r1 / 'READY'
         ready.write_text(ready.read_text().replace(old_r2.name, old_r1.name))
-        before = {p: (p.read_bytes(), p.stat().st_ino)
-                  for directory in (old_r1, old_r2) for p in directory.rglob('*') if p.is_file()}
+        r1_paths = {old_r1, *old_r1.rglob('*')}
+        r1_inodes = {p: p.stat().st_ino for p in r1_paths}
+        r1_bytes = {p: p.read_bytes() for p in r1_paths if p.is_file()}
         f.make_archive()
         # The R3 engine is the only incorrect target on the R2 installation.
-        ok(f.run({'FULL': '0'}))
-        assert len(list(f.backups.iterdir())) == 3
-        assert all((p.read_bytes(), p.stat().st_ino) == state for p, state in before.items())
+        result = f.run({'FULL': '0'})
+        ok(result)
+        success = next(line for line in result.stderr.splitlines() if ' SUCCESS ' in line)
+        current = f.backups / success.split(' backup=', 1)[1].split()[0]
+        assert current not in (old_r1, old_r2)
+        assert set(f.backups.iterdir()) == {old_r1, current}, 'unexpected Repair backup inventory'
+        assert {old_r1, *old_r1.rglob('*')} == r1_paths
+        assert all(p.stat().st_ino == inode for p, inode in r1_inodes.items())
+        assert all(p.read_bytes() == data for p, data in r1_bytes.items())
+        # Recovery validates the current bundle before refusing a committed journal.
+        recovery = subprocess.run([*TEST_SHELL, current / 'recover.sh', 'recover', current.name],
+                                  env=f.env, capture_output=True, text=True, timeout=60)
+        refused(recovery, 'committed repair is not eligible for rollback')
         assert_cohort_matches_snapshot(f)
     finally:
         f.close()

@@ -57,5 +57,9 @@ Use when editing or reviewing runtime shell files.
   creation with a restrictive umask for combined Update and independent
   Recovery. When testing the missing-provider case, exclude both PATH
   executables and BusyBox applet resolution.
+- The RC3 P2 native probe on XT8 MAIN (Merlin `3004.388.9_2-gnuton2`,
+  BusyBox ash 1.25.1) returned exit 2 and `illegal option -d` for delimiter
+  tests. Retain the full `tr '\000' '\n'` procfs reader for Repair until an
+  alternative demonstrates equivalent full-read and error behavior.
 - Use temporary-file-plus-same-directory-`mv` for shared state publication.
 - Never source markers, status files, or result files as shell code. Parse and validate them as untrusted text.

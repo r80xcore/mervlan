@@ -14,7 +14,7 @@ for file in $files; do
   printf '%s %s\n' "$(sha256sum "$repo/$file" | awk '{print $1}')" "$file" >> "$root/manifest"
 done
 sed -n '/^# ================================================== MerVLAN environment setup #$/,/^# =========================================== End of MerVLAN environment setup #$/p' "$repo/functions/mervlan_boot.sh" > "$root/preamble"
-[ "$(sha256sum "$root/preamble" | awk '{print $1}')" = 9e823fe3846ef2d26420893734629a869108ac7ffa61991f7bcd6f959de1179b ] || { echo 'FAIL: boot initialization boundary changed' >&2; exit 1; }
+[ "$(sha256sum "$root/preamble" | awk '{print $1}')" = 654fbaeb115a0fc355022f904ea08150f51bfaa7160b94b2fa0d2cf5beffe8a8 ] || { echo 'FAIL: boot initialization boundary changed' >&2; exit 1; }
 cat > "$root/live/templates/mervlan_templates.sh" <<'REPLACEMENT'
 printf 'replacement\n' > "$FIX_ROOT/replacement-template"
 MERV_TEMPLATE_LIB_LOADED=1
@@ -30,9 +30,10 @@ mktemp() { : > "$FIX_ROOT/render/template.$$"; printf '%s\n' "$FIX_ROOT/render/t
 MERV_BASE=$FIX_ROOT/live
 MERV_STATE_ROOT=$FIX_ROOT/live-state
 export MERV_BASE MERV_STATE_ROOT
-if [ "$BOOT_CASE" = ordinary ]; then
+if [ "$BOOT_CASE" = ordinary ] || [ "$BOOT_CASE" = no-update-state ]; then
   . "$FIX_ROOT/preamble"
   [ -f "$FIX_ROOT/replacement-template" ] || exit 10
+  if [ "$BOOT_CASE" = no-update-state ] && type merv_update_mutation_blocked >/dev/null 2>&1; then exit 18; fi
   exit 0
 fi
 if [ "$BOOT_CASE" = marker-only ]; then
@@ -116,6 +117,14 @@ if [ "$shell" = busybox ]; then
 else
   env -i PATH="$PATH" FIX_ROOT="$root" LOGROOT="$root/logs" LOG_SYSLOG=0 BOOT_CASE=ordinary dash "$root/child" || fail 'ordinary import'
 fi
+rm "$root/replacement-template"
+mv "$root/live/settings/lib_update_state.sh" "$root/update-state.saved"
+if [ "$shell" = busybox ]; then
+  env -i PATH="$PATH" FIX_ROOT="$root" LOGROOT="$root/logs" LOG_SYSLOG=0 BOOT_CASE=no-update-state busybox sh "$root/child" || fail 'missing Update-state import'
+else
+  env -i PATH="$PATH" FIX_ROOT="$root" LOGROOT="$root/logs" LOG_SYSLOG=0 BOOT_CASE=no-update-state dash "$root/child" || fail 'missing Update-state import'
+fi
+mv "$root/update-state.saved" "$root/live/settings/lib_update_state.sh"
 rm "$root/replacement-template"
 mv "$root/live/templates/mervlan_templates.sh" "$root/template-live.saved"
 if [ "$shell" = busybox ]; then

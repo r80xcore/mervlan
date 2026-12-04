@@ -240,12 +240,15 @@ merv_backup_state_inject_tree() {
   _mbs_inject_settings="$2"
   _mbs_inject_trust="${3:-}"
   _mbs_inject_workspace="$4"
+  MERV_BACKUP_STATE_LAST_ERROR=state-input
   [ ! -L "$_mbs_inject_tree" ] && [ -d "$_mbs_inject_tree" ] || return 1
   [ -f "$_mbs_inject_settings" ] || return 1
   merv_backup_state_path_present "$_mbs_inject_tree/$MERV_BACKUP_STATE_DIR_NAME" && return 1
   [ -n "$_mbs_inject_workspace" ] || return 1
 
+  MERV_BACKUP_STATE_LAST_ERROR=state-node-settings
   _mbs_inject_nodes=$(merv_backup_state_configured_nodes "$_mbs_inject_settings" 2>/dev/null) || return 1
+  MERV_BACKUP_STATE_LAST_ERROR=state-trust-validation
   _mbs_inject_trust_present=0
   if [ -n "$_mbs_inject_trust" ]; then
     [ ! -L "$_mbs_inject_trust" ] || return 1
@@ -256,8 +259,10 @@ merv_backup_state_inject_tree() {
       return 1
     fi
   fi
+  MERV_BACKUP_STATE_LAST_ERROR=state-trust-required
   [ -n "$_mbs_inject_nodes" ] && [ "$_mbs_inject_trust_present" -eq 0 ] && return 1
 
+  MERV_BACKUP_STATE_LAST_ERROR=state-format-write
   _mbs_inject_state="$_mbs_inject_tree/$MERV_BACKUP_STATE_DIR_NAME"
   _mbs_inject_trust_dir="$_mbs_inject_state/$MERV_BACKUP_STATE_TRUST_DIR_NAME"
   mkdir -p "$_mbs_inject_state" 2>/dev/null || return 1
@@ -267,12 +272,14 @@ merv_backup_state_inject_tree() {
       > "$_mbs_inject_state/$MERV_BACKUP_STATE_FORMAT_FILE_NAME"
   ) 2>/dev/null || return 1
   chmod 600 "$_mbs_inject_state/$MERV_BACKUP_STATE_FORMAT_FILE_NAME" 2>/dev/null || return 1
+  MERV_BACKUP_STATE_LAST_ERROR=state-trust-copy
   if [ "$_mbs_inject_trust_present" -eq 1 ]; then
     mkdir "$_mbs_inject_trust_dir" 2>/dev/null || return 1
     chmod 700 "$_mbs_inject_trust_dir" 2>/dev/null || return 1
     cp -p "$_mbs_inject_trust" "$_mbs_inject_trust_dir/$MERV_BACKUP_STATE_TRUST_FILE_NAME" 2>/dev/null || return 1
     chmod 600 "$_mbs_inject_trust_dir/$MERV_BACKUP_STATE_TRUST_FILE_NAME" 2>/dev/null || return 1
   fi
+  MERV_BACKUP_STATE_LAST_ERROR=
   return 0
 }
 
@@ -282,9 +289,11 @@ merv_backup_state_prepare_tree() {
   _mbs_prepare_settings="$3"
   _mbs_prepare_trust="${4:-}"
   _mbs_prepare_workspace="$5"
+  MERV_BACKUP_STATE_LAST_ERROR=state-source
   [ ! -L "$_mbs_prepare_source" ] && [ -d "$_mbs_prepare_source" ] || return 1
   merv_backup_state_path_present "$_mbs_prepare_source/$MERV_BACKUP_STATE_DIR_NAME" && return 1
   [ ! -e "$_mbs_prepare_stage" ] && [ ! -L "$_mbs_prepare_stage" ] || return 1
+  MERV_BACKUP_STATE_LAST_ERROR=state-tree-copy
   cp -pR "$_mbs_prepare_source" "$_mbs_prepare_stage" 2>/dev/null || return 1
   if ! merv_backup_state_inject_tree "$_mbs_prepare_stage" \
       "$_mbs_prepare_stage/${_mbs_prepare_settings#$_mbs_prepare_source/}" \
@@ -292,6 +301,7 @@ merv_backup_state_prepare_tree() {
     rm -rf "$_mbs_prepare_stage" 2>/dev/null || :
     return 1
   fi
+  MERV_BACKUP_STATE_LAST_ERROR=
   return 0
 }
 

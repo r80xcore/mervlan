@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.72"                     #
+#                  - File: heal_event.sh || version="0.73"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -50,14 +50,7 @@ if merv_update_mutation_blocked; then
   info -c vlan "Heal deferred: Update/Repair maintenance is active"
   exit 0
 fi
-
-# Every event and health-cron entry reconciles interrupted token owners before
-# observing or mutating bridge state. Compatibility heal ownership remains in
-# place until the Round 3 handoff migration.
-if type merv_dhcp_hold_reconcile >/dev/null 2>&1; then
-  merv_dhcp_hold_reconcile heal-start >/dev/null 2>&1 || \
-    warn -c vlan "Heal: DHCP ownership reconciliation reported an unresolved fault"
-fi
+# END MERVLAN_HEAL_INITIAL_ADMISSION_CONTRACT
 
 # Bootstrap hardware layout (MAX_SSIDS, ETH_PORTS) similar to mervlan_manager.sh
 : "${HW_SETTINGS_FILE:=$SETTINGS_FILE}"
@@ -178,53 +171,6 @@ any_vlan_configured() {
 # execution, and initialize cooldown/debounce mechanisms.                      #
 # ============================================================================ #
 
-# Fast path: distinguish known-empty settings from unknown configuration state.
-_any_vlan_rc=0
-any_vlan_configured || _any_vlan_rc=$?
-case "$_any_vlan_rc" in
-  0)
-    ;;
-  1)
-    info -c cli,vlan "Heal: no VLANs configured in settings; exiting"
-    exit 0
-    ;;
-  *)
-    error -c vlan "Heal: VLAN configuration state is unknown; refusing to run"
-    exit 1
-    ;;
-esac
-
-# Skip if vlan manager already busy (avoid holding our lock needlessly).
-# Uses the shared lock-state helper so a CRASHED manager (lock dir left behind
-# with a dead/absent PID) cannot block every future heal forever — that was the
-# old failure mode that required a manual cleanup or reboot.
-MANAGER_LOCK="$LOCKDIR/mervlan_manager.lock"
-if type merv_owner_lock_state >/dev/null 2>&1; then
-  _mgr_state=$(merv_owner_lock_state "$MANAGER_LOCK")
-else
-  # The owner-aware lock contract is mandatory for mutating heal work.
-  error -c vlan "Heal: owner-aware lock support is unavailable; refusing to run"
-  exit 1
-fi
-case "$_mgr_state" in
-  live|unknown)
-    type merv_dhcp_handoff_coalesce >/dev/null 2>&1 &&
-      merv_dhcp_handoff_coalesce heal manager manager-active >/dev/null 2>&1 || :
-    info -c vlan "Heal: skipping [${1:-initial}] because mervlan_manager is active (${_mgr_state})"
-    exit 0
-    ;;
-  dead|reused)
-    warn -c vlan "Heal: mervlan_manager.lock has a dead owner; continuing without deleting it"
-    ;;
-  absent)
-    :
-    ;;
-  *)
-    error -c vlan "Heal: invalid manager lock state '${_mgr_state}'; refusing to run"
-    exit 1
-    ;;
-esac
-
 # Ensure locks directory exists for all lock/cooldown files
 mkdir -p "$LOCKDIR" 2>/dev/null
 
@@ -284,7 +230,7 @@ if type merv_owner_lock_acquire >/dev/null 2>&1; then
     trap 'HEAL_EXIT_REASON=signal-term; exit 143' TERM
     trap heal_cleanup_on_exit EXIT
   else
-    type merv_dhcp_handoff_coalesce >/dev/null 2>&1 &&
+    ! merv_update_mutation_blocked && type merv_dhcp_handoff_coalesce >/dev/null 2>&1 &&
       merv_dhcp_handoff_coalesce heal manager duplicate-heal >/dev/null 2>&1 || :
     info -c vlan "Heal: skipping [${1:-initial}] — vlan_event.lock held by another instance"
     exit 0
@@ -301,7 +247,61 @@ if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
   info -c vlan "Heal deferred after runtime-lock admission: maintenance active or unverifiable"
   exit 75
 fi
+# Reconcile before early exits, under the Heal lock and after maintenance
+# admission. The reconciler only takes the inner DHCP state lock.
+if type merv_dhcp_hold_reconcile >/dev/null 2>&1; then
+  merv_dhcp_hold_reconcile heal-start >/dev/null 2>&1 || \
+    warn -c vlan "Heal: DHCP ownership reconciliation reported an unresolved fault"
+fi
+
 # END MERVLAN_HEAL_LOCK_ADMISSION_CONTRACT
+
+# Fast path: distinguish known-empty settings from unknown configuration state.
+_any_vlan_rc=0
+any_vlan_configured || _any_vlan_rc=$?
+case "$_any_vlan_rc" in
+  0)
+    ;;
+  1)
+    info -c cli,vlan "Heal: no VLANs configured in settings; exiting"
+    exit 0
+    ;;
+  *)
+    error -c vlan "Heal: VLAN configuration state is unknown; refusing to run"
+    exit 1
+    ;;
+esac
+
+# Release the Heal lock on exit if Manager is already busy.
+# Uses the shared lock-state helper so a CRASHED manager (lock dir left behind
+# with a dead/absent PID) cannot block every future heal forever — that was the
+# old failure mode that required a manual cleanup or reboot.
+MANAGER_LOCK="$LOCKDIR/mervlan_manager.lock"
+if type merv_owner_lock_state >/dev/null 2>&1; then
+  _mgr_state=$(merv_owner_lock_state "$MANAGER_LOCK")
+else
+  # The owner-aware lock contract is mandatory for mutating heal work.
+  error -c vlan "Heal: owner-aware lock support is unavailable; refusing to run"
+  exit 1
+fi
+case "$_mgr_state" in
+  live|unknown)
+    type merv_dhcp_handoff_coalesce >/dev/null 2>&1 &&
+      merv_dhcp_handoff_coalesce heal manager manager-active >/dev/null 2>&1 || :
+    info -c vlan "Heal: skipping [${1:-initial}] because mervlan_manager is active (${_mgr_state})"
+    exit 0
+    ;;
+  dead|reused)
+    warn -c vlan "Heal: mervlan_manager.lock has a dead owner; continuing without deleting it"
+    ;;
+  absent)
+    :
+    ;;
+  *)
+    error -c vlan "Heal: invalid manager lock state '${_mgr_state}'; refusing to run"
+    exit 1
+    ;;
+esac
 
 if type merv_observation_wait_idle >/dev/null 2>&1 &&
    ! merv_observation_wait_idle "${MERV_OBSERVATION_WAIT_SEC:-120}"; then

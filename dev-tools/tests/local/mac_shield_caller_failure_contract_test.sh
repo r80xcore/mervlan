@@ -154,6 +154,9 @@ printf '%s\n' \
 for _lib in var_settings.sh log_settings.sh lib_json.sh lib_ssh.sh lib_owner_lock.sh lib_mervqt.sh lib_update_state.sh lib_node_reconcile.sh lib_action_ack.sh; do
   printf '%s\n' '. "$MERV_BASE/settings/common.sh"' > "$BOOT_ROOT/settings/$_lib" || exit 1
 done
+printf '%s\n' 'LIB_ACTION_LOCK_LOADED=1' \
+  'merv_action_lock_enter_mutation() { MERV_ACTION_LOCK_MODE=none; return 0; }' \
+  > "$BOOT_ROOT/settings/lib_action_lock.sh" || exit 1
 printf '%s\n' \
   'tpl_path() { cp "$TEMPLATE_SERVICES" "$MERV_TEST_ROOT/rendered-template" || return 1; printf "%s\n" "$MERV_TEST_ROOT/rendered-template"; }' \
   > "$BOOT_ROOT/settings/template.sh" || exit 1
