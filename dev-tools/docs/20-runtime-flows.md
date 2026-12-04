@@ -132,8 +132,16 @@ node command still enforces its pinned host key independently.
 
 ## Update, restore, keys, and service actions
 
-Maintenance actions use the shared loading/progress lifecycle and bounded
-polling. Update/restore activation is staged and validated; Update records a
+The Update modal saves the submitted ref, Repair mode, log policy, start time
+and token in browser session storage. Reopening or reloading the same tab
+resumes observation without submitting again. After 15 minutes the modal
+offers Resume monitoring and keeps Update and Restore guarded while the
+result is unresolved. The dispatcher progress record supplies the canonical
+terminal result. Current-run CLI Repair and VLAN Update log lines supply
+stage details when a log boundary can be established. Older parents can
+still submit ordinary Update with legacy log-based monitoring.
+
+Update/restore activation is staged and validated; Update records a
 durable phase journal, performs a measured RAM/tmp-space check, enters an
 explicit maintenance-quiesce state before extraction, and keeps the manager,
 healer, boot wrapper, Save/APMO, Apply, and ordinary node-sync workers from

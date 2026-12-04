@@ -22,11 +22,11 @@ done
 
 printf '%s\n' "$input_block" | grep -Fq 'clearCustomBranchTarget(runUpdateBtn);' || fail 'input change retains stale custom target'
 printf '%s\n' "$input_block" | grep -Fq 'const validation = await fetchCustomBranchVersion(branch);' || fail 'input never validates remote version'
-[ "$(printf '%s\n' "$input_block" | grep -Fc 'checkSequence !== _customBranchCheckSequence')" -ge 2 ] || fail 'stale request guards are incomplete'
+printf '%s\n' "$input_block" | grep -Fq 'if (checkSequence !== _customBranchCheckSequence || input.value.trim() !== branch) return;' || fail 'stale validation results can publish'
 printf '%s\n' "$input_block" | grep -Fq 'if (!validation.ok)' || fail 'input validation is not fail closed'
 ! printf '%s\n' "$input_block" | grep -Fq 'is ready to install. Its version could not be compared' || fail 'legacy fail-open message remains'
 
-printf '%s\n' "$submit_block" | grep -Fq 'if (!isValidCustomBranchName(branch))' || fail 'submit does not share syntax gate'
+printf '%s\n' "$submit_block" | grep -Fq 'channel === "custom" && !isValidCustomBranchName(branch)' || fail 'submit does not share syntax gate'
 printf '%s\n' "$submit_block" | grep -Fq 'const validation = await fetchCustomBranchVersion(branch);' || fail 'submit-time GET/version validation missing'
 printf '%s\n' "$submit_block" | grep -Fq 'if (!validation.ok)' || fail 'submit-time validation is not fail closed'
 ! printf '%s\n' "$submit_block" | grep -Fq 'method: "HEAD"' || fail 'submit path still uses HEAD'

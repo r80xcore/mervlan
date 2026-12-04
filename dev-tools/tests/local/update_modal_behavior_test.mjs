@@ -1,0 +1,567 @@
+// Exercise production Update modal and parent code with a fake DOM and router.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const ui = readFileSync(new URL('../../../www/index.html', import.meta.url), 'utf8');
+const asp = readFileSync(new URL('../../../mervlan.asp', import.meta.url), 'utf8');
+function section(source, start, end) {
+  const offset = source.indexOf(start);
+  const limit = source.indexOf(end, offset + start.length);
+  assert.ok(offset >= 0 && limit > offset, start);
+  return source.slice(offset, limit);
+}
+
+const source = [
+  section(ui, 'function normalizeVersionString(', 'const MAX_NODES'),
+  section(ui, 'function mvmIsModalVisible(', 'function ensureConfigViewForModal('),
+  section(ui, '// === Version/update modal live status', '/* === BEGIN: temporarily disable toggleHelp'),
+  section(ui, 'function queueServiceAction(', 'function triggerAction('),
+  section(ui, 'function setMaintenanceBusy(', 'function formatBackupSize('),
+  section(ui, 'function startMaintenanceOperation(', 'function refreshBackupInventory('),
+  section(ui, 'function openVersionModal(', '// Advanced Port Mapping Override – Modal Logic'),
+  section(ui, 'let _releasesData', 'function fetchSSHKey(')
+].join('\n');
+const parentSource = section(asp, 'function MVM_updateRef(', 'function MVM_hexAscii(');
+const key = 'mervlan.update.request.v1';
+const historical = '2026-12-03 12:00:00 [INFO] MerVLAN update completed successfully. Undo Update is available until the router reboots.\n';
+const version = text => response('MerVLAN v' + text + '\n');
+const response = (body, status = 200) => ({ ok: status === 200, status, text: async () => body, json: async () => body });
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+let seed = 0;
+const settle = () => new Promise(resolve => setImmediate(resolve));
+function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent = {}, output = [] } = {}) {
+  const els = new Map();
+  const timers = new Map();
+  const info = { requests: [], restores: 0 };
+  let timerId = 0;
+  let progress = null;
+  let cli = '';
+  let vlan = historical;
+  let route = () => undefined;
+  const element = id => {
+    if (!els.has(id)) {
+      const cls = new Set();
+      const el = {
+        id, style: { display: '' }, dataset: {}, value: '', checked: false,
+        options: [{}, {}, {}], textContent: '', children: [],
+        classList: {
+          add: (...names) => names.forEach(name => cls.add(name)),
+          remove: (...names) => names.forEach(name => cls.delete(name)),
+          contains: name => cls.has(name),
+          toggle: (name, value) => value ? cls.add(name) : cls.delete(name)
+        },
+        focus() {}, setAttribute() {}, removeAttribute() {},
+        appendChild(child) { this.children.push(child); },
+        querySelector() { return null; }
+      };
+      els.set(id, el);
+    }
+    return els.get(id);
+  };
+  if (!Object.hasOwn(parent, 'MVM_SEQUENTIAL_UPDATE')) {
+    const transport = vm.createContext({
+      MVM_exec(action, payload, opts) {
+        output.push({ action, payload, opts });
+        if (parent.result instanceof Error) throw parent.result;
+        return parent.result !== false;
+      }
+    });
+    vm.runInContext(parentSource, transport);
+    Object.assign(parent, { MVM_SEQUENTIAL_UPDATE: 1, MVM_updateRef: transport.MVM_updateRef });
+  }
+
+  const context = vm.createContext({
+    window: {
+      parent,
+      getComputedStyle: el => ({ display: el.style.display || (el.id === 'versionModal' ? 'none' : 'block') }),
+      sessionStorage: {
+        getItem: name => storage.get(name) ?? null,
+        setItem: (name, value) => storage.set(name, value),
+        removeItem: name => storage.delete(name)
+      },
+      crypto: { getRandomValues: bytes => bytes.fill(++seed) }
+    },
+    document: { getElementById: element, createElement: () => ({ setAttribute() {}, appendChild() {}, querySelector() { return null; } }) },
+    PATHS: { CLI_LOG: 'tmp/logs/cli_output.json', UPDATE_LOG: 'tmp/logs/vlan_manager.json' },
+    Date: class extends Date { static now() { return clock.now; } },
+    AbortController,
+    async fetch(url) {
+      const path = url.split('?')[0];
+      info.requests.push(path);
+      const override = route(path);
+      if (override !== undefined) return override;
+      if (path.startsWith('tmp/progress/')) return progress ? response(progress) : response(null, 404);
+      if (path.endsWith('cli_output.json')) return response(cli);
+      if (path.endsWith('vlan_manager.json')) return response(vlan);
+      if (path.includes('/releases')) return response([
+        { tag_name: 'v3.0', body: '<b>latest release notes</b>' },
+        { tag_name: 'v2.0', body: 'installed release notes' },
+        { tag_name: 'v1.0', body: 'older release notes' }
+      ]);
+      if (path.endsWith('/changelog.txt')) return version('3.0');
+      throw new Error('Unexpected request ' + path);
+    },
+    setTimeout(fn, delay) {
+      timers.set(++timerId, { fn, at: clock.now + delay });
+      return timerId;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval() { return ++timerId; },
+    clearInterval() {},
+    getIndexHtmlVersion: () => '2.0',
+    formatBackupSize: bytes => bytes + ' B',
+    ensureConfigViewForModal() {}, settleMaintenanceConfirmation() {}, anchorModalToForm() {},
+    syncInfoLatchVisibility() {}, setMaintenanceStatus() {}, updateBackupActionState() {},
+    validateManualBackupTag() {}, releaseAnchoredModal() {}, stopPolling() {}, startPolling() {},
+    appendCliText() {}, releaseActionLock() {}, stopMaintenancePolling() {},
+    withActionLock: (action, handler) => handler(),
+    refreshBackupInventory() { info.restores++; }
+  });
+  vm.runInContext(source, context);
+  return {
+    el: element, sameTab: { storage, clock, parent, output }, output, info,
+    run: code => vm.runInContext(code, context),
+    request: () => JSON.parse(storage.get(key) || 'null'),
+    setVlan: text => { vlan = text; },
+    setCli: text => { cli = text; },
+    setProgress: value => { progress = value; },
+    setRoute: fn => { route = fn; },
+    open() { this.run('openVersionModal()'); },
+    choose(channel) {
+      element('versionChannelSelect').value = channel;
+      this.run('onChannelSelectChange()');
+    },
+    mode(value) {
+      element('updateRepairMode').value = value;
+      this.run('onRepairModeChange()');
+    },
+    advance(ms) {
+      clock.now += ms;
+      for (const [id, timer] of timers) {
+        if (timer.at > clock.now) continue;
+        timers.delete(id);
+        timer.fn();
+      }
+    },
+    async submit() {
+      await this.run('runUpdateFromModal(document.getElementById("runUpdateBtn"))');
+      await settle();
+    },
+    async poll(state, which = {}) {
+      if (state) progress = { token: this.request().token, action: 'updateref_vlanmgr', state, ...which };
+      await this.run('pollUpdateLogOnce()');
+    }
+  };
+}
+
+{
+  const panel = section(ui, '<div id="versionUpdatePanel"', '<div id="versionRestorePanel"');
+  const layout = ['versionChannelSelect', 'channelCapabilityHint', 'customBranchInput', 'releaseSelect',
+    'checkUpdateBtn', 'toggleChangelogBtn', 'changelogSection', 'updateRepairMode', 'clearLogsBeforeUpdate', 'updateStatusText'];
+  let position = -1;
+  for (const id of layout) {
+    const next = panel.indexOf('id="' + id + '"');
+    assert.ok(next > position, id + ' is out of order in the Update panel');
+    position = next;
+  }
+  assert.match(panel, /<option value="off">OFF<\/option>\s*<option value="adaptive">Adaptive \(recommended\)<\/option>\s*<option value="full">Full<\/option>/);
+  const b = browser();
+  b.open();
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+  assert.match(b.el('channelCapabilityHint').textContent, /Uses the GitHub API, which has rate limits/);
+  assert.equal(b.el('updateRepairCompatibility').style.display, 'none');
+  b.mode('adaptive');
+  assert.equal(b.el('updateRepairCompatibility').style.display, 'block');
+  assert.match(b.el('updateRepairHint').textContent, /only missing or mismatched files/);
+  b.mode('full');
+  assert.match(b.el('updateRepairHint').textContent, /even if they already match/);
+  b.choose('custom');
+  assert.equal(b.el('checkUpdateBtn').textContent, 'Check branch');
+  assert.match(b.el('updateComparisonText').textContent, /click Check branch/);
+  b.choose('main_direct');
+  assert.equal(b.el('checkUpdateBtn').textContent, 'Check for updates');
+  assert.match(b.el('channelCapabilityHint').textContent, /No GitHub API required for version checks/);
+}
+console.log('PASS: Update decision order, Repair descriptions and channel-specific check labels');
+
+for (const [mode, policy, channel, refKind, refName] of [
+  ['off', 'keep', 'main', 't', 'v3.0'],
+  ['adaptive', 'clear', 'dev', 'h', 'dev'],
+  ['full', 'keep', 'main_direct', 'h', 'main']
+]) {
+  const b = browser();
+  assert.equal(b.run('mvmIsModalVisible("versionModal")'), false);
+  b.open();
+  assert.equal(b.run('mvmIsModalVisible("versionModal")'), true);
+  assert.equal(b.el('versionChannelSelect').value, 'main');
+  assert.equal(b.el('updateRepairMode').value, 'off');
+  assert.equal(b.el('clearLogsBeforeUpdate').checked, false);
+  b.mode(mode);
+  b.choose(channel);
+  b.el('clearLogsBeforeUpdate').checked = policy === 'clear';
+  await b.run('checkForUpdates()');
+  Object.assign(b.el('runUpdateBtn').dataset, { channel: 'custom', ref: 'refs/heads/wrong' });
+  await Promise.all([b.submit(), b.submit()]);
+  const { token, ref, startedAt } = b.request();
+  assert.match(token, /^[a-f0-9]{12}$/);
+  assert.equal(ref, `refs/${refKind === 't' ? 'tags' : 'heads'}/${refName}`);
+  assert.equal(b.output.length, 1);
+  assert.equal(b.output[0].action, `updateref_vlanmgr_${mode[0]}${policy[0]}_${token}_${refKind}_${Buffer.from(refName).toString('hex')}`);
+  assert.equal(b.output[0].payload, null);
+  assert.equal(b.output[0].opts.skipRefresh, true);
+  assert.equal(b.el('versionRestoreTab').disabled, true);
+  b.run('selectVersionModalTab("restore")');
+  b.run('startMaintenanceOperation({ parentMethod: "MVM_restoreBackup" })');
+  assert.equal(b.info.restores, 0);
+  assert.equal(b.output.length, 1);
+  b.run('closeVersionModal()');
+  assert.equal(b.el('updateExitWarning').style.display, 'block');
+  assert.equal(b.run('mvmIsModalVisible("versionModal")'), true);
+  b.run('forceCloseVersionModal()');
+  assert.equal(b.run('mvmIsModalVisible("versionModal")'), false);
+  const reads = b.info.requests.length;
+  b.run('startUpdateLogPolling(true)');
+  assert.equal(b.info.requests.length, reads);
+  b.open();
+  assert.equal(b.run('mvmIsModalVisible("versionModal")'), true);
+  assert.equal(b.el('updateRepairMode').value, mode);
+  assert.equal(b.el('clearLogsBeforeUpdate').checked, policy === 'clear');
+  const reload = browser(b.sameTab);
+  reload.open();
+  await settle();
+  assert.equal(reload.output.length, 1);
+  assert.equal(reload.request().token, token);
+  assert.equal(reload.request().startedAt, startedAt);
+  assert.equal(reload.info.requests.some(url => url.endsWith('/progress/' + token + '.json')), true);
+}
+console.log('PASS: all mode/ref/log mappings, single submission, modal guards and same-tab reconnection');
+
+{
+  const b = browser();
+  b.open();
+  await b.run('checkForUpdates()');
+  assert.equal(b.el('updateTargetStatus').textContent, 'Update available');
+  assert.equal(b.el('updateComparisonText').textContent, 'Selected version: v3.0');
+  assert.equal(b.el('updateOperationSummary').textContent, 'Standard Update');
+  b.el('releaseSelect').value = 'v2.0';
+  b.run('onReleaseSelectChange()');
+  assert.equal(b.el('updateTargetStatus').textContent, 'Already up to date');
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+  assert.equal(b.el('runUpdateBtn').style.display, 'none');
+  for (const mode of ['adaptive', 'full']) {
+    b.mode(mode);
+    assert.equal(b.el('runUpdateBtn').style.display, 'inline-block');
+    assert.equal(b.el('updateOperationSummary').textContent, mode === 'full' ? 'Full Repair + Update' : 'Adaptive Repair + Update');
+  }
+  await b.run('toggleChangelogDisplay()');
+  assert.equal(b.el('changelogContent').textContent, 'installed release notes');
+  b.el('releaseSelect').value = 'v1.0';
+  b.run('onReleaseSelectChange()');
+  assert.equal(b.el('changelogContent').textContent, '');
+  assert.equal(b.el('downgradeWarning').style.display, 'block');
+  assert.equal(b.el('updateComparisonText').textContent, 'Selected version: v1.0');
+  assert.equal(b.el('updateTargetStatus').textContent, '');
+  assert.equal(b.el('runUpdateBtn').classList.contains('update-btn--warn'), true);
+  await b.run('toggleChangelogDisplay()');
+  assert.equal(b.el('changelogContent').textContent, 'older release notes');
+  b.el('releaseSelect').value = 'v3.0';
+  await b.submit();
+  assert.equal(b.output.length, 0, 'unchecked release change must not reuse the previous target');
+  b.run('onReleaseSelectChange()');
+  await b.run('toggleChangelogDisplay()');
+  assert.equal(b.el('changelogContent').textContent, '<b>latest release notes</b>');
+
+  const old = deferred();
+  b.choose('main_direct');
+  await b.run('checkForUpdates()');
+  b.setRoute(path => path.includes('/main/changelog.txt') ? old.promise : undefined);
+  const older = b.run('toggleChangelogDisplay()');
+  b.setRoute(() => undefined);
+  b.choose('dev');
+  await b.run('checkForUpdates()');
+  b.setRoute(path => path.includes('/dev/changelog.txt') ? response('Dev log') : undefined);
+  await b.run('toggleChangelogDisplay()');
+  old.resolve(response('Stale main log'));
+  await older;
+  assert.equal(b.el('changelogContent').textContent, 'Dev log');
+
+  b.choose('custom');
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+  const input = b.el('customBranchInput');
+  input.value = 'a'.repeat(41);
+  b.run('onCustomBranchInput()');
+  await b.submit();
+  assert.equal(b.output.length, 0);
+  assert.equal(b.run('isValidCustomBranchName("a".repeat(40))'), true);
+  input.value = 'feature/g1';
+  b.setRoute(path => path.includes('/feature/g1/changelog.txt') ? version('1.0') : undefined);
+  b.run('onCustomBranchInput()');
+  assert.equal(b.el('updateTargetStatus').textContent, '');
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+  b.advance(400);
+  await settle();
+  assert.equal(b.el('downgradeWarning').style.display, 'block');
+  assert.match(b.el('updateComparisonText').textContent, /Selected version: v1\.0/);
+  const closed = deferred();
+  b.setRoute(path => path.includes('/feature/g1/changelog.txt') ? closed.promise : undefined);
+  const late = b.run('toggleChangelogDisplay()');
+  b.run('closeVersionModal()');
+  closed.resolve(response('Late custom log'));
+  await late;
+  assert.equal(b.el('changelogContent').textContent, '');
+  b.open();
+  b.choose('custom');
+  input.value = 'feature/g1';
+  b.setRoute(() => undefined);
+  b.run('onCustomBranchInput()');
+  b.advance(400);
+  await settle();
+  b.setRoute(path => path.includes('/feature/g1/changelog.txt') ? response('Custom log') : undefined);
+  await b.run('toggleChangelogDisplay()');
+  assert.equal(b.el('changelogContent').textContent, 'Custom log');
+  b.setRoute(path => path.includes('/feature/g1/changelog.txt') ? response('', 404) : undefined);
+  await b.submit();
+  assert.equal(b.output.length, 0, 'custom target is revalidated at submission');
+  assert.match(b.el('updateStatusText').textContent, /was not found/);
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+
+  b.choose('custom');
+  const staleValidation = deferred();
+  b.setRoute(path => path.includes('/old/changelog.txt') ? staleValidation.promise
+    : path.includes('/current/changelog.txt') ? version('2.0') : undefined);
+  input.value = 'old';
+  b.run('onCustomBranchInput()');
+  b.advance(400);
+  input.value = 'current';
+  b.run('onCustomBranchInput()');
+  b.advance(400);
+  await settle();
+  staleValidation.resolve(version('1.0'));
+  await settle();
+  assert.match(b.el('updateComparisonText').textContent, /Custom branch current/);
+  assert.equal(b.el('updateTargetStatus').textContent, 'Branch verified');
+  b.mode('full');
+  await b.submit();
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+  const { token } = b.request();
+  assert.equal(b.output[0].action, `updateref_vlanmgr_fk_${token}_h_${Buffer.from('current').toString('hex')}`);
+}
+console.log('PASS: same-version Repair, downgrade warning, changelog binding, and custom validation');
+
+{
+  const b = browser();
+  b.open();
+  b.mode('adaptive');
+  await b.run('checkForUpdates()');
+  await b.submit();
+  const token = b.request().token;
+  b.sameTab.parent.MVM_trigger = () => false;
+  assert.equal(await b.run('queueServiceAction("unrelated_vlanmgr")'), false);
+  assert.equal(b.request().token, token);
+
+  b.setCli('[mervlan-lean] SELECT elapsed=3s files=73 replacements=4 bytes=100\n' +
+    '[mervlan-lean] PUBLISH elapsed=6s replaced=2 verified=2/73\n');
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /2 of 4 replaced.*2 replacements verified.*73 manifest/);
+  b.setCli('[mervlan-lean] STAGING elapsed=3s complete files=17 bytes=512\n');
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /staged 17 components \(512 B\)/);
+  b.setCli('[mervlan-lean] SUCCESS elapsed=9s files=41 replaced=0 verified no-op\n');
+  b.setVlan(historical + '2026-12-04 12:00:10 [INFO] MerVLAN update completed successfully.\n');
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /verified 41 components.*No replacements/);
+  assert.equal(b.request().token, token);
+  await b.poll('complete', { action: 'sync_vlanmgr' });
+  assert.equal(b.request().token, token);
+  await b.poll('failed', { token: '0123456789ab' });
+  assert.equal(b.request().token, token);
+
+  b.advance(392000);
+  b.setRoute(path => path.startsWith('tmp/progress/') ? Promise.reject(new Error('offline')) : undefined);
+  await b.poll();
+  assert.match(b.el('updateLogLine').textContent, /Monitoring will retry/);
+  assert.equal(b.run('updateFlowState'), 'running');
+  b.advance(900000 - 392000);
+  assert.equal(b.run('updateFlowState'), 'unknown');
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+  assert.equal(b.el('versionRestoreTab').disabled, true);
+  assert.equal(b.el('resumeUpdateMonitoringBtn').style.display, 'inline-block');
+  await b.submit();
+  assert.equal(b.output.length, 1);
+  b.setRoute(() => undefined);
+  b.run('startUpdateLogPolling(true)');
+  await settle();
+  b.setVlan(historical + '2026-12-04 12:05:10 [INFO] Update step start: Sync Nodes\n');
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /Update step start/);
+  await b.poll('complete');
+  assert.equal(b.request(), null);
+  assert.equal(b.run('updateFlowState'), 'success');
+  assert.equal(b.el('updateOperationSummary').style.display, 'none');
+  assert.match(b.el('updateCompleteMessage').textContent, /Check Backups.*confirm whether/);
+  assert.equal(b.el('refreshNowBtn').style.display, 'inline-block');
+  b.run('selectVersionModalTab("restore")');
+  assert.equal(b.info.restores, 1);
+  assert.equal(b.output.length, 1);
+}
+console.log('PASS: correlated terminal authority, dynamic stages, timeout, retry and Restore access');
+
+{
+  const b = browser();
+  b.open();
+  await b.run('checkForUpdates()');
+  b.sameTab.parent.result = false;
+  await b.submit();
+  assert.equal(b.request(), null);
+  assert.equal(b.run('updateFlowState'), 'failed');
+  assert.equal(b.el('versionRestoreTab').disabled, false);
+  b.sameTab.parent.result = new Error('transport uncertain');
+  await b.submit();
+  assert.equal(b.run('updateFlowState'), 'unknown');
+  const token = b.request().token;
+  const stale = deferred();
+  b.setRoute(path => path.startsWith('tmp/progress/') ? stale.promise : undefined);
+  b.run('startUpdateLogPolling(true)');
+  b.run('forceCloseVersionModal()');
+  b.setRoute(() => undefined);
+  b.open();
+  await settle();
+  await b.poll('failed', { message: 'Dispatcher reported failure' });
+  assert.equal(b.request(), null);
+  assert.equal(b.run('updateFlowState'), 'failed');
+  assert.equal(b.el('updateLogLine').textContent, 'Dispatcher reported failure');
+  assert.equal(b.el('versionRestoreTab').disabled, false);
+  assert.equal(b.output.length, 2);
+  b.sameTab.parent.result = true;
+  await b.run('checkForUpdates()');
+  await b.submit();
+  const newer = b.request().token;
+  assert.notEqual(newer, token);
+  stale.resolve(response({ token, action: 'updateref_vlanmgr', state: 'complete' }));
+  await settle();
+  assert.equal(b.request().token, newer);
+}
+console.log('PASS: explicit rejection, transport uncertainty, stale poll and matching failure');
+
+{
+  const old = [];
+  const b = browser({ parent: { MVM_SEQUENTIAL_UPDATE: 0, MVM_exec: (...args) => { old.push(args); } } });
+  b.open();
+  await b.run('checkForUpdates()');
+  assert.equal(b.el('updateRepairMode').options[1].disabled, true);
+  b.mode('full');
+  await b.submit();
+  assert.equal(old.length, 0);
+  assert.match(b.el('updateStatusText').textContent, /require a sequential/);
+  b.mode('off');
+  await b.submit();
+  assert.equal(old.length, 1);
+  assert.equal(old[0][0], 'updatedev_vlanmgr');
+  assert.equal(old[0][1].vlanmgr_update_ref, 'refs/tags/v3.0');
+  assert.equal(old[0][2].updateToken, undefined);
+  assert.equal(b.run('updateFlowState'), 'running');
+  assert.equal(b.request().canonical, false);
+  b.setVlan('arbitrary truncated output\n' + historical);
+  await b.poll();
+  assert.equal(b.run('updateFlowState'), 'running');
+  b.setVlan(historical + '2026-12-04 12:00:30 [INFO] MerVLAN update completed successfully\n');
+  await b.poll();
+  assert.equal(b.run('updateFlowState'), 'success');
+}
+console.log('PASS: legacy OFF fallback, capable-parent requirement and historical log exclusion');
+
+{
+  const b = browser();
+  b.open();
+  b.el('clearLogsBeforeUpdate').checked = true;
+  await b.run('checkForUpdates()');
+  await b.submit();
+  b.setVlan('2026-12-04 12:06:00 [INFO] Existing MerVLAN log history cleared by update policy; complete update log begins here\n' +
+    '2026-12-04 12:06:01 [INFO] Validating staged files\n');
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /Validating staged files/);
+}
+
+for (const mode of ['adaptive', 'full']) {
+  const b = browser();
+  const keep = '2026-12-04 12:06:00 [INFO] Update log policy: preserving existing history (subject to configured log limits)\n';
+  const stage = '2026-12-04 12:06:01 [INFO] Validating staged files\n';
+  const oldKeep = keep.replace('12-04', '12-02');
+  const oldStage = stage.replace('12-04', '12-02');
+  b.open();
+  b.mode(mode);
+  b.el('clearLogsBeforeUpdate').checked = true;
+  b.setCli('old CLI history\n');
+  b.setVlan(oldKeep + oldStage + historical + '2026-12-03 12:00:01 [INFO] Later log line\n');
+  await b.run('checkForUpdates()');
+  await b.submit();
+
+  const repair = '[mervlan-lean] ADMISSION elapsed=12s standalone Repair admitted for selected-source\n' +
+    (mode === 'adaptive'
+      ? '[mervlan-lean] SELECT elapsed=13s files=44 replacements=0 bytes=0\n' +
+        '[mervlan-lean] SUCCESS elapsed=15s files=44 replaced=0 verified no-op\n'
+      : '[mervlan-lean] PUBLISH elapsed=55s replaced=44 verified=44/44\n' +
+        '[mervlan-lean] SUCCESS elapsed=60s files=44 backup=repair-1 replaced=44 no Update/Apply invoked\n');
+  b.setCli(repair);
+  b.setVlan('');
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, mode === 'adaptive' ? /No replacements/ : /replaced 44/);
+
+  b.setVlan(oldKeep + oldStage);
+  await b.poll('running');
+  assert.doesNotMatch(b.el('updateLogLine').textContent, /Validating staged files/);
+  b.setCli(repair + oldKeep);
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /Waiting for current-run log output/);
+
+  b.setCli(repair + keep);
+  const replacement = '2026-12-04 12:05:58 [INFO] Update node preflight passed on attempt 1\n' + keep;
+  b.setVlan(replacement + keep + stage);
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /Waiting for current-run log output/);
+  b.setVlan(replacement + stage);
+  b.setRoute(path => path.endsWith('vlan_manager.json') ? response('', 503) : undefined);
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /Waiting for current-run log output/);
+  b.setRoute(() => undefined);
+  await b.poll('running');
+  assert.match(b.el('updateLogLine').textContent, /Validating staged files/);
+  assert.ok(b.request(), 'sequential handoff only supplies advisory progress');
+}
+console.log('PASS: sequential Clear logs handoff for Adaptive no-op and Full');
+
+{
+  const missing = browser();
+  missing.open();
+  await missing.run('checkForUpdates()');
+  missing.setRoute(path => path.endsWith('vlan_manager.json') ? response('', 503) : undefined);
+  await missing.submit();
+  missing.setRoute(() => undefined);
+  missing.setVlan(historical + '2026-12-03 12:00:01 [INFO] Validating staged files\n');
+  await missing.poll('running');
+  assert.match(missing.el('updateLogLine').textContent, /Waiting for current-run/);
+  missing.setVlan(historical + '2026-12-03 12:00:01 [INFO] Validating staged files\n' +
+    '2026-12-04 12:00:00 [INFO] Public install refreshed\n');
+  await missing.poll('running');
+  assert.match(missing.el('updateLogLine').textContent, /Public install refreshed/);
+
+  const cancelled = browser();
+  cancelled.open();
+  await cancelled.run('checkForUpdates()');
+  const beforeSubmit = deferred();
+  cancelled.setRoute(path => path.endsWith('vlan_manager.json') ? beforeSubmit.promise : undefined);
+  const preparing = cancelled.submit();
+  cancelled.run('forceCloseVersionModal()');
+  cancelled.open();
+  beforeSubmit.resolve(response(historical));
+  await preparing;
+  assert.equal(cancelled.output.length, 0);
+  assert.equal(cancelled.request(), null);
+}
+console.log('PASS: clear-log boundaries, failed initial baseline recovery and pre-submission cancellation');

@@ -137,8 +137,23 @@
 
     .update-downgrade-warn {
       color: #ffaa6b;
-      font-size: 0.88rem;
-      margin: 4px 0 0;
+    }
+
+    .update-target-result {
+      margin-top: 8px;
+      padding: 6px 8px;
+      background: rgba(0, 0, 0, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+
+    .update-target-result p {
+      margin: 0;
+    }
+
+    #updateTargetStatus:empty {
+      display: none;
     }
 
     .update-changelog-pre {
@@ -149,11 +164,11 @@
       background: rgba(0, 0, 0, 0.2);
       border: 1px solid rgba(255, 255, 255, 0.08);
       border-radius: 4px;
-      padding: 8px;
+      padding: 8px 10px;
       max-height: 200px;
       overflow-y: auto;
       color: #ccc;
-      margin: 4px 0 0;
+      margin: 8px 0 0;
     }
 
     .update-complete-msg {
@@ -179,16 +194,60 @@
       border-color: #6cbaf5;
     }
 
-    .custom-branch-devwarn {
-      color: #ff8a8a;
-      font-size: 0.82rem;
-      margin: 2px 0 0;
-    }
-
     .channel-capability-hint {
       font-size: 0.82rem;
       color: #888;
       margin: 3px 0 0;
+    }
+
+    #versionUpdatePanel .channel-capability-hint {
+      color: #b6c0c3;
+    }
+
+    .update-select-row {
+      display: grid;
+      grid-template-columns: 10em minmax(0, 1fr);
+      align-items: center;
+      gap: 4px 8px;
+    }
+
+    .update-select-row select {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .update-check-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .update-preferences,
+    #updateModalActions {
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      padding-top: 8px;
+    }
+
+    #updateModalActions {
+      flex-wrap: wrap;
+      row-gap: 4px;
+    }
+
+    #updateOperationSummary {
+      flex-basis: 100%;
+      text-align: center;
+      color: #b6c0c3;
+      font-size: 0.82rem;
+    }
+
+    #updateStatusText:empty {
+      display: none;
+    }
+
+    @media (max-width: 460px) {
+      .update-select-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
 
     .version-modal-tabs {
@@ -437,36 +496,42 @@
     }
 
     #versionModal.version-modal--restore,
-    #versionModal.version-modal--restore .backup-inventory-list {
+    #versionModal.version-modal--restore .backup-inventory-list,
+    .update-changelog-pre {
       scrollbar-width: thin;
       scrollbar-color: #569AC7 #1F2D35;
     }
 
     #versionModal.version-modal--restore::-webkit-scrollbar,
-    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar {
+    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar,
+    .update-changelog-pre::-webkit-scrollbar {
       width: 10px;
       height: 10px;
     }
 
     #versionModal.version-modal--restore::-webkit-scrollbar-track,
-    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-track {
+    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-track,
+    .update-changelog-pre::-webkit-scrollbar-track {
       background: #1F2D35;
     }
 
     #versionModal.version-modal--restore::-webkit-scrollbar-thumb,
-    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-thumb {
+    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-thumb,
+    .update-changelog-pre::-webkit-scrollbar-thumb {
       background: #569AC7;
       border-radius: 8px;
       border: 2px solid #1F2D35;
     }
 
     #versionModal.version-modal--restore::-webkit-scrollbar-thumb:hover,
-    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-thumb:hover {
+    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-thumb:hover,
+    .update-changelog-pre::-webkit-scrollbar-thumb:hover {
       background: #77A5C6;
     }
 
     #versionModal.version-modal--restore::-webkit-scrollbar-corner,
-    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-corner {
+    #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-corner,
+    .update-changelog-pre::-webkit-scrollbar-corner {
       background: #1F2D35;
     }
 
@@ -1446,79 +1511,86 @@
         <div id="versionUpdatePanel" role="tabpanel">
 
           <div class="modal__section">
-            <label for="versionChannelSelect"><strong>Channel:</strong></label>
-            <select id="versionChannelSelect" class="input_option" onchange="onChannelSelectChange()">
-              <option value="main">Stable (releases)</option>
-              <option value="main_direct">Stable (latest only)</option>
-              <option value="dev">Development (dev)</option>
-              <option value="custom">Custom branch (dev only)</option>
-            </select>
+            <div class="update-select-row">
+              <label for="versionChannelSelect"><strong>Channel:</strong></label>
+              <select id="versionChannelSelect" class="input_option" onchange="onChannelSelectChange()"
+                aria-describedby="channelCapabilityHint">
+                <option value="main">Stable (releases)</option>
+                <option value="main_direct">Stable (latest only)</option>
+                <option value="dev">Development (dev)</option>
+                <option value="custom">Custom branch (dev only)</option>
+              </select>
+            </div>
             <p id="channelCapabilityHint" class="channel-capability-hint"></p>
+
+            <div id="customBranchSection" style="display:none;">
+              <input type="text" id="customBranchInput" class="custom-branch-input" aria-label="GitHub branch"
+                placeholder="e.g. dev-test1" maxlength="40" oninput="onCustomBranchInput()">
+            </div>
+
+            <div class="update-select-row" id="releaseSelectSection" style="display:none;">
+              <label for="releaseSelect"><strong>Version:</strong></label>
+              <select id="releaseSelect" class="input_option" onchange="onReleaseSelectChange()"></select>
+            </div>
+          </div>
+
+          <div class="modal__section">
+            <div class="update-check-actions">
+              <button type="button" class="button_gen" id="checkUpdateBtn" onclick="checkForUpdates()">
+                Check for updates
+              </button>
+              <span id="changelogToggleSection" style="display:none;">
+                <button type="button" class="button_gen" id="toggleChangelogBtn" onclick="toggleChangelogDisplay()">
+                  Show Changelog
+                </button>
+              </span>
+            </div>
+
+            <div id="updateDetailsSection" class="update-target-result" role="status" style="display:none;">
+              <p id="updateComparisonText"></p>
+              <strong id="updateTargetStatus"></strong>
+              <div id="downgradeWarning" class="update-downgrade-warn" style="display:none;">
+                <strong>&#x26A0; Downgrade</strong>
+                <p>Downgrading may cause compatibility issues. Proceed with caution.</p>
+              </div>
+            </div>
+
+            <div id="changelogSection" style="display:none;">
+              <pre id="changelogContent" class="update-changelog-pre"></pre>
+            </div>
+          </div>
+
+          <div class="modal__section update-preferences">
+            <div class="update-select-row">
+              <label for="updateRepairMode"><strong>Repair mode:</strong></label>
+              <select id="updateRepairMode" class="input_option" onchange="onRepairModeChange()"
+                aria-describedby="updateRepairHint updateRepairCompatibility">
+                <option value="off">OFF</option>
+                <option value="adaptive">Adaptive (recommended)</option>
+                <option value="full">Full</option>
+              </select>
+            </div>
+            <p id="updateRepairHint" class="channel-capability-hint"></p>
+            <div id="updateRepairCompatibility" class="channel-capability-hint" style="display:none;">
+              <p>Repair preserves your settings and creates a backup if files need to be replaced.</p>
+              <p>When installing an older version without Repair support, select OFF.</p>
+            </div>
           </div>
 
           <div class="modal__section">
             <label class="backup-checkbox-label" for="clearLogsBeforeUpdate">
-              <input type="checkbox" id="clearLogsBeforeUpdate">
-              <strong>Clear existing logs before update</strong>
+              <input type="checkbox" id="clearLogsBeforeUpdate" onchange="renderUpdateOperationSummary()">
+              <strong>Clear existing logs</strong>
             </label>
-            <p class="channel-capability-hint">When unchecked, existing history is retained subject to the configured
-              log limits. Clearing occurs inside the locked update transaction, so the complete new update remains
-              logged.</p>
+            <p class="channel-capability-hint">Clears previous MerVLAN logs for a fresh start. Leave unchecked to keep
+              your log history.</p>
           </div>
 
-          <div class="modal__section">
-            <label class="backup-checkbox-label" for="repairBeforeUpdate">
-              <input type="checkbox" id="repairBeforeUpdate">
-              <strong>Repair update components before update</strong>
-            </label>
-            <p id="repairBeforeUpdateHint" class="channel-capability-hint">Downloads and restores the MerVLAN
-              update/runtime components before starting the update. Settings, keys, backups and user data are not
-              changed.</p>
-          </div>
-
-          <div class="modal__section">
-            <button type="button" class="button_gen" id="checkUpdateBtn" onclick="checkForUpdates()">
-              Check for updates
-            </button>
-            <span id="updateStatusText" class="muted" style="margin-left:8px;"></span>
-          </div>
-
-          <!-- Stable: release version picker (populated after check) -->
-          <div class="modal__section" id="releaseSelectSection" style="display:none;">
-            <label for="releaseSelect"><strong>Version:</strong></label>
-            <select id="releaseSelect" class="input_option" onchange="onReleaseSelectChange()"></select>
-          </div>
-
-          <!-- Custom branch input (shown when custom branch option selected) -->
-          <div class="modal__section" id="customBranchSection" style="display:none;">
-            <input type="text" id="customBranchInput" class="custom-branch-input" placeholder="e.g. dev-test1"
-              maxlength="100" oninput="onCustomBranchInput()">
-            <p class="custom-branch-devwarn">&#x26A0; Development use only. Not a supported update path. May break your
-              install.</p>
-          </div>
-
-          <!-- Comparison text + downgrade warning -->
-          <div class="modal__section" id="updateDetailsSection" style="display:none;">
-            <p id="updateComparisonText"></p>
-            <p id="downgradeWarning" class="update-downgrade-warn" style="display:none;">
-              &#x26A0; This version is older than your current install. Downgrading may cause issues &#x2014; proceed
-              with caution.
-            </p>
-          </div>
-
-          <!-- Changelog toggle button -->
-          <div class="modal__section" id="changelogToggleSection" style="display:none;">
-            <button type="button" class="button_gen" id="toggleChangelogBtn" onclick="toggleChangelogDisplay()">Show
-              Changelog</button>
-          </div>
-
-          <!-- Inline changelog content -->
-          <div id="changelogSection" style="display:none;">
-            <pre id="changelogContent" class="update-changelog-pre"></pre>
-          </div>
+          <p id="updateStatusText" class="channel-capability-hint" role="status"></p>
 
           <!-- One-line update log output -->
           <div class="modal__section modal__section--log" id="updateLogSection" style="display:none;">
+            <div id="updateRequestSummary" class="channel-capability-hint" style="display:none;"></div>
             <div id="updateLogLine" class="update-log-line" aria-live="polite"></div>
             <div id="updateCompleteMessage" class="update-complete-msg" style="display:none;">
               Update complete &#x2014; please refresh your browser to load the new version.
@@ -1591,10 +1663,13 @@
       </div>
 
       <div class="modal__actions" id="updateModalActions">
+        <div id="updateOperationSummary" style="display:none;"></div>
         <button type="button" class="button_gen" id="runUpdateBtn" onclick="runUpdateFromModal(this)"
           style="display:none;">
           Update now
         </button>
+        <button type="button" class="button_gen" id="resumeUpdateMonitoringBtn" onclick="startUpdateLogPolling(true)"
+          style="display:none;">Resume monitoring</button>
         <button type="button" class="button_gen" id="refreshNowBtn" onclick="window.location.reload()"
           style="display:none;">
           Refresh Now
@@ -3593,7 +3668,7 @@
 
       function isValidCustomBranchName(value) {
         const branch = String(value || "").trim();
-        return branch.length > 0 &&
+        return branch.length > 0 && branch.length <= 40 &&
           /^[a-zA-Z0-9][a-zA-Z0-9._\-\/]*[a-zA-Z0-9]$|^[a-zA-Z0-9]$/.test(branch) &&
           !branch.includes("//") && !branch.includes("..") && !branch.endsWith(".lock");
       }
@@ -7190,19 +7265,17 @@
       // === Version/update modal live status ===
       let updateSpinnerTimer = null;
       let updateSpinnerPhase = 0;
-      let isUpdateInProgress = false;
+      let maintenanceBusy = false;
       let updateFlowState = "idle";
-      let updateRequestToken = "";
+      const UPDATE_REQUEST_KEY = "mervlan.update.request.v1";
+      const UPDATE_OBSERVATION_MS = 15 * 60 * 1000;
+      let updateRequest = readUpdateRequest();
+      let updatePreparation = null;
+      let updateObserver = null;
+      let updateOutcome = null;
       let updateActionIdleText = "Update now";
       let updateActionIdleDisplay = "none";
 
-      let updateLogTimer = null;
-      let updateLogPollInFlight = false;
-      let lastUpdateLogLine = "";
-      let lastUpdateLogSnapshot = "";
-      let updateLogBaselineText = "";
-      let updateLogBaselineReady = false;
-      let _updateTimeoutId = null;
       let maintenancePollTimer = null;
       let maintenancePollInFlight = false;
       let maintenanceTimeoutTimer = null;
@@ -7221,14 +7294,13 @@
         statusEl.style.color = color || "";
       }
 
-      function updateFlowLocksControls(state) {
-        return state === "checking" || state === "repairing" || state === "running" || state === "success" ||
-          state === "detached" || state === "timeout";
+      function updateFlowLocksControls() {
+        return !!(updateRequest || updatePreparation) || updateFlowState === "success";
       }
 
       function setUpdateControlsLocked(locked) {
         ["checkUpdateBtn", "versionChannelSelect", "releaseSelect", "customBranchInput",
-          "clearLogsBeforeUpdate", "repairBeforeUpdate", "versionRestoreTab"]
+          "clearLogsBeforeUpdate", "updateRepairMode"]
           .forEach(id => {
             const el = document.getElementById(id);
             if (el) el.disabled = !!locked;
@@ -7243,27 +7315,22 @@
 
       function setUpdateFlowState(state) {
         updateFlowState = state;
-        isUpdateInProgress = state === "checking" || state === "repairing" || state === "running";
-        setUpdateControlsLocked(updateFlowLocksControls(state));
+        setUpdateControlsLocked(updateFlowLocksControls());
+        document.getElementById("versionRestoreTab").disabled = !!(updateRequest || updatePreparation);
+        document.getElementById("resumeUpdateMonitoringBtn").style.display = state === "unknown" ? "inline-block" : "none";
 
         const button = document.getElementById("runUpdateBtn");
         const refreshButton = document.getElementById("refreshNowBtn");
         if (refreshButton) refreshButton.style.display = state === "success" ? "inline-block" : "none";
         if (!button) return;
 
-        button.classList.toggle("update-action--busy", state === "checking" || state === "repairing" || state === "running");
+        button.classList.toggle("update-action--busy", state === "checking" || state === "running");
         if (state === "checking") {
           button.style.display = updateActionIdleDisplay === "none" ? "inline-block" : updateActionIdleDisplay;
           button.textContent = "Checking...";
           button.disabled = true;
           button.setAttribute("aria-busy", "true");
           button.removeAttribute("aria-label");
-        } else if (state === "repairing") {
-          button.style.display = updateActionIdleDisplay === "none" ? "inline-block" : updateActionIdleDisplay;
-          button.textContent = "Repairing...";
-          button.disabled = true;
-          button.setAttribute("aria-busy", "true");
-          button.setAttribute("aria-label", "Repairing update components");
         } else if (state === "running") {
           button.style.display = updateActionIdleDisplay === "none" ? "inline-block" : updateActionIdleDisplay;
           button.disabled = true;
@@ -7273,7 +7340,7 @@
           button.disabled = true;
           button.removeAttribute("aria-busy");
           button.removeAttribute("aria-label");
-        } else if (state === "detached" || state === "timeout") {
+        } else if (state === "unknown") {
           button.style.display = "inline-block";
           button.textContent = "Update status unknown";
           button.disabled = true;
@@ -7286,6 +7353,7 @@
           button.removeAttribute("aria-busy");
           button.removeAttribute("aria-label");
         }
+        renderUpdateOperationSummary();
       }
 
       function renderUpdateButtonProgress(dots) {
@@ -7314,7 +7382,7 @@
       function startUpdateSpinner() {
         const patterns = ["", ".", "..", "..."];
         updateSpinnerPhase = 0;
-        setUpdateStatus("Update in progress");
+        setUpdateStatus("Monitoring Update");
 
         const renderButton = () => {
           renderUpdateButtonProgress(patterns[updateSpinnerPhase]);
@@ -7347,199 +7415,264 @@
         sec.style.display = show ? "block" : "none";
       }
 
-      function showUpdateLogViewer(show) {
-        const viewer = document.getElementById("updateLogLine");
-        if (viewer) viewer.style.display = show ? "block" : "none";
+      function validUpdateRef(ref) {
+        const match = typeof ref === "string" && /^refs\/(heads|tags)\/(.+)$/.exec(ref);
+        return !!match && match[0] === ref && match[2] === match[2].trim() && isValidCustomBranchName(match[2]);
       }
 
-      function updateLogTextAfterBaseline(text) {
-        const current = String(text || "");
-        const baseline = String(updateLogBaselineText || "");
-        if (!baseline) return current;
-        if (current.startsWith(baseline)) return current.slice(baseline.length);
-
-        // Trimming may remove the beginning of the retained log while leaving
-        // its former last line. Use that line as a boundary when possible. If
-        // the update intentionally cleared/truncated the file, no boundary will
-        // remain and the entire current file belongs to this request.
-        const baselineLines = baseline.replace(/\r\n/g, "\n").split("\n");
-        let anchor = "";
-        for (let i = baselineLines.length - 1; i >= 0; i--) {
-          if (baselineLines[i]) {
-            anchor = baselineLines[i];
-            break;
-          }
-        }
-        if (anchor) {
-          const anchorIndex = current.lastIndexOf(anchor);
-          if (anchorIndex !== -1) {
-            return current.slice(anchorIndex + anchor.length).replace(/^\r?\n/, "");
-          }
-        }
-        return current;
-      }
-
-      async function captureUpdateLogBaseline() {
+      function readUpdateRequest() {
         try {
-          const r = await fetch(PATHS.UPDATE_LOG + "?_=" + Date.now());
-          if (r.ok) {
-            updateLogBaselineText = await r.text();
-            lastUpdateLogSnapshot = updateLogBaselineText;
-            updateLogBaselineReady = true;
-            return;
-          }
-          // A missing log is a valid empty baseline.
-          if (r.status === 404) {
-            updateLogBaselineText = "";
-            lastUpdateLogSnapshot = "";
-            updateLogBaselineReady = true;
-          }
-        } catch (e) {
-          // The first successful poll will establish a safe fallback baseline.
+          const request = JSON.parse(window.sessionStorage.getItem(UPDATE_REQUEST_KEY));
+          if (request && typeof request.token === "string" && /^[0-9a-f]{12}$/.test(request.token) &&
+              validUpdateRef(request.ref) &&
+              ["main", "main_direct", "dev", "custom"].includes(request.channel) &&
+              ["off", "adaptive", "full"].includes(request.mode) &&
+              ["keep", "clear"].includes(request.logPolicy) &&
+              Number.isSafeInteger(request.startedAt) && request.startedAt > 0 &&
+              typeof request.canonical === "boolean" && (request.canonical || request.mode === "off") &&
+              request.baselines && ["cli", "vlan"].every(channel => {
+                const baseline = request.baselines[channel];
+                return baseline === null || (baseline && typeof baseline.empty === "boolean" &&
+                  typeof baseline.first === "string" && baseline.first.length <= 512 &&
+                  typeof baseline.tail === "string" && baseline.tail.length <= 2048);
+              })) return request;
+        } catch (_) { }
+        return null;
+      }
+
+      function saveUpdateRequest(request) {
+        try {
+          if (request) window.sessionStorage.setItem(UPDATE_REQUEST_KEY, JSON.stringify(request));
+          else window.sessionStorage.removeItem(UPDATE_REQUEST_KEY);
+          return true;
+        } catch (_) {
+          return false;
         }
+      }
+
+      async function readUpdateFile(path, json = false, missing = null) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const response = await fetch(path + "?_=" + Date.now(), { cache: "no-store", signal: controller.signal });
+          if (response.status === 404) return missing;
+          return response.ok ? await (json ? response.json() : response.text()) : null;
+        } catch (_) {
+          return null;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      function summarizeUpdateLog(text) {
+        if (text === null) return null;
+        const lines = text.replace(/\r?\n$/, "").split(/\r?\n/);
+        const tail = lines.slice(-3);
+        while (tail.join("\n").length > 2048) tail.shift();
+        return { empty: !text.trim(), first: lines[0].slice(0, 512), tail: tail.join("\n") };
+      }
+
+      async function captureUpdateLogBaseline(repairMode) {
+        const [cli, vlan] = await Promise.all([
+          repairMode === "off" ? null : readUpdateFile(PATHS.CLI_LOG, false, ""),
+          readUpdateFile(PATHS.UPDATE_LOG, false, "")
+        ]);
+        return { cli: summarizeUpdateLog(cli), vlan: summarizeUpdateLog(vlan) };
+      }
+
+      function updateLogTextAfterBaseline(text, baseline, clearPolicy, repairLog, sequentialKeep) {
+        if (!text || !baseline) return "";
+        text = text.replace(/\r\n/g, "\n");
+        if (baseline.empty) return text;
+        const end = "\n" + text;
+        const anchor = "\n" + baseline.tail + "\n";
+        // A retained complete-line boundary still works after head trimming.
+        const index = baseline.tail ? end.indexOf(anchor) : -1;
+        if (index >= 0) {
+          return end.indexOf(anchor, index + 1) < 0 ? end.slice(index + anchor.length) : "";
+        }
+        if (!clearPolicy) return "";
+
+        // A replaced log needs a recognizable, newer boundary.
+        const first = text.split("\n", 1)[0];
+        if (first.slice(0, 512) === baseline.first || baseline.tail.split("\n").includes(first)) return "";
+        if (repairLog) {
+          return /^\[mervlan-lean\] ADMISSION elapsed=\d+s standalone Repair admitted for /.test(first) ? text : "";
+        }
+        const start = sequentialKeep || first;
+        const stamp = start.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[INFO\] (.*)$/);
+        if (!stamp || (!sequentialKeep && !stamp[2].startsWith("Existing MerVLAN log history cleared by update policy;"))) return "";
+        const previous = Array.from(baseline.tail.matchAll(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[/gm));
+        if (!previous.length || stamp[1] <= previous[previous.length - 1][1]) return "";
+        const marker = "\n" + start + "\n";
+        const boundary = end.indexOf(marker);
+        return boundary >= 0 && end.indexOf(marker, boundary + 1) < 0 ? end.slice(boundary + 1) : "";
+      }
+
+      function describeRepairStage(text) {
+        let message = "";
+        let selected = "";
+        for (const line of text.split("\n")) {
+          const stage = /^\[mervlan-lean\] ([A-Z]+) elapsed=\d+s (.*)$/.exec(line);
+          if (!stage) continue;
+          const [, name, detail] = stage;
+          let counts;
+          if (name === "ADMISSION" && detail.startsWith("standalone Repair admitted for ")) {
+            message = "Repair: checking the staged components.";
+            selected = "";
+          } else if (name === "STAGING" && (counts = /files=(\d+) bytes=(\d+)/.exec(detail))) {
+            message = `Repair: staged ${counts[1]} components (${formatBackupSize(counts[2])}).`;
+          } else if (name === "SELECT" && (counts = /files=(\d+) replacements=(\d+) bytes=(\d+)/.exec(detail))) {
+            selected = counts[2];
+            message = `Repair: checked ${counts[1]} manifest components and selected ${selected} replacements.`;
+          } else if (name === "BACKUP") {
+            message = selected ? "Repair: persistent backup prepared for " + selected + " replacements."
+              : "Repair: persistent backup prepared.";
+          } else if (name === "PUBLISH" && (counts = /replaced=(\d+) verified=(\d+)\/(\d+)/.exec(detail))) {
+            const replaced = selected ? `${counts[1]} of ${selected}` : counts[1];
+            message = `Repair: ${replaced} replaced, ${counts[2]} replacements verified (${counts[3]} manifest components).`;
+          } else if (name === "SUCCESS" && (counts = /files=(\d+) .*?replaced=(\d+)/.exec(detail))) {
+            message = counts[2] === "0"
+              ? `Repair verified ${counts[1]} components. No replacements were needed. Waiting for Update output…`
+              : `Repair verified ${counts[1]} components and replaced ${counts[2]}. Waiting for Update output…`;
+          } else if (name === "ROLLBACK") {
+            message = "Repair: rollback reported. Waiting for the Update result…";
+          }
+        }
+        return message;
+      }
+
+      function renderUpdateResult(outcome) {
+        const complete = outcome.state === "success";
+        dismissUpdateExitWarning();
+        stopUpdateSpinner(outcome.title, complete ? "#7bd77b" : "#ff8a8a");
+        setUpdateFlowState(outcome.state);
+        showUpdateLogSection(true);
+        const line = document.getElementById("updateLogLine");
+        line.textContent = outcome.message;
+        line.classList.toggle("update-log-line--success", complete);
+        line.classList.toggle("update-log-line--error", !complete);
+        const guidance = document.getElementById("updateCompleteMessage");
+        guidance.style.display = complete ? "block" : "none";
+        if (complete) {
+          guidance.textContent = "Refresh your browser to load the new version. Use Check Backups on the Restore tab to confirm whether Undo Update is available. The temporary shortcut expires on reboot.";
+        }
+      }
+
+      function finishUpdateRequest(request, state, title, message) {
+        if (updateRequest !== request) return;
+        stopUpdateLogPolling();
+        updateRequest = null;
+        saveUpdateRequest(null);
+        updateOutcome = { state, title, message };
+        if (mvmIsModalVisible("versionModal")) renderUpdateResult(updateOutcome);
       }
 
       async function pollUpdateLogOnce() {
-        const logLineEl = document.getElementById("updateLogLine");
-        if (!logLineEl) return;
-        if (updateLogPollInFlight) return;
-        updateLogPollInFlight = true;
-
+        const observer = updateObserver;
+        const request = updateRequest;
+        if (!observer || observer.inFlight || !request) return;
+        observer.inFlight = true;
+        const current = () => updateObserver === observer && updateRequest === request;
         try {
-          const token = updateRequestToken;
-          if (token) {
-            const progress = await fetch('tmp/progress/' + token + '.json?_=' + Date.now(), { cache: "no-store" })
-              .then(response => response.ok ? response.json() : null).catch(() => null);
-            if (token !== updateRequestToken) return;
-            if (progress && progress.token === token && progress.action === "updateref_vlanmgr" &&
-                (progress.state === "complete" || progress.state === "failed")) {
-              const complete = progress.state === "complete";
-              updateRequestToken = "";
-              logLineEl.textContent = progress.message || (complete ? "Update completed" : "Update failed");
-              logLineEl.classList.add(complete ? "update-log-line--success" : "update-log-line--error");
-              stopUpdateSpinner(complete ? "Update completed" : "Update failed", complete ? "#7bd77b" : "#ff8a8a");
-              setUpdateFlowState(complete ? "success" : "failed");
-              stopUpdateLogPolling();
+          const { token, canonical, mode, logPolicy, baselines } = request;
+          const progress = canonical ? await readUpdateFile("tmp/progress/" + token + ".json", true) : null;
+          if (!current()) return;
+          const matches = progress && progress.token === token && progress.action === "updateref_vlanmgr";
+          if (matches && (progress.state === "complete" || progress.state === "failed")) {
+            const complete = progress.state === "complete";
+            const title = complete ? "Update completed" : "Update failed";
+            finishUpdateRequest(request, complete ? "success" : "failed", title,
+              typeof progress.message === "string" && progress.message ? progress.message : title);
+            return;
+          }
+
+          const running = matches && ["starting", "running"].includes(progress.state);
+          const [cli, vlan] = await Promise.all([
+            mode === "off" ? null : readUpdateFile(PATHS.CLI_LOG),
+            readUpdateFile(PATHS.UPDATE_LOG)
+          ]);
+          if (!current()) return;
+          // If the initial read failed, observe a boundary for later polls
+          // without replaying the contents of the first successful read.
+          let captured = false;
+          for (const [channel, text] of [["cli", cli], ["vlan", vlan]]) {
+            if (baselines[channel] === null && text !== null) {
+              baselines[channel] = summarizeUpdateLog(text);
+              captured = true;
+            }
+          }
+          if (captured) saveUpdateRequest(request);
+          const clear = logPolicy === "clear";
+          const cliRun = mode === "off" ? "" : updateLogTextAfterBaseline(cli, baselines.cli, clear, true);
+          // Repair clears both logs. The following Update writes the same keep-policy
+          // line to both channels, after Repair's success in the current CLI output.
+          const repairSuccess = clear && /^\[mervlan-lean\] SUCCESS elapsed=\d+s files=\d+ /m.exec(cliRun);
+          const sequentialKeep = repairSuccess && cliRun.slice(repairSuccess.index).match(
+            /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[INFO\] Update log policy: preserving existing history \(subject to configured log limits\)$/m
+          )?.[0];
+          const vlanRun = updateLogTextAfterBaseline(vlan, baselines.vlan, clear, false, sequentialKeep);
+          const updateLines = vlanRun.split("\n").filter(line =>
+            /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(?:INFO|WARN|ERROR)\] /.test(line));
+          if (!canonical) {
+            const terminal = updateLines.slice().reverse().find(line =>
+              /\] (?:MerVLAN update completed successfully|Update failed in stage:)/.test(line));
+            if (terminal) {
+              const complete = terminal.includes("MerVLAN update completed successfully");
+              finishUpdateRequest(request, complete ? "success" : "failed", complete ? "Update completed" : "Update failed", terminal);
               return;
             }
           }
-          const r = await fetch(PATHS.UPDATE_LOG + "?_=" + Date.now());
-          if (!r.ok) {
-            if (!lastUpdateLogLine) {
-              logLineEl.textContent = "Waiting for update output...";
-            }
-            return;
-          }
-
-          const text = await r.text();
-          if (!updateLogBaselineReady) {
-            updateLogBaselineText = text;
-            lastUpdateLogSnapshot = text;
-            updateLogBaselineReady = true;
-            return;
-          }
-          if (text === lastUpdateLogSnapshot) {
-            return;
-          }
-          lastUpdateLogSnapshot = text;
-
-          const currentRunText = updateLogTextAfterBaseline(text);
-          if (!currentRunText.trim()) {
-            if (!lastUpdateLogLine) {
-              logLineEl.textContent = "Waiting for update output...";
-            }
-            return;
-          }
-
-          const lines = currentRunText.trim().split(/\r?\n/);
-          const lastLine = lines[lines.length - 1] || "";
-
-          if (!lastLine || lastLine === lastUpdateLogLine) {
-            return;
-          }
-
-          lastUpdateLogLine = lastLine;
-          logLineEl.textContent = lastLine;
-          logLineEl.classList.remove("update-log-line--success", "update-log-line--error");
-
-          if (token) return;
-          if (lines.slice(-Math.min(5, lines.length)).some(line => /MerVLAN update completed successfully/i.test(line))) {
-            logLineEl.classList.add("update-log-line--success");
-            stopUpdateSpinner("Update completed", "#7bd77b");
-            setUpdateFlowState("success");
-            stopUpdateLogPolling();
-            showUpdateLogViewer(false);
-            const completeMsg = document.getElementById("updateCompleteMessage");
-            if (completeMsg) {
-              const undoAvailable = lines.slice(-Math.min(20, lines.length)).some(line => /Undo Update is available until the router reboots/i.test(line));
-              completeMsg.textContent = undoAvailable
-                ? "Update complete — Undo Update is available from the Restore tab until reboot. Refresh your browser to load the new version."
-                : "Update complete — no temporary Undo Update shortcut is available. Refresh your browser to load the new version.";
-              completeMsg.style.display = "block";
-            }
-          } else if (lines.slice(-Math.min(10, lines.length)).some(line => /Update failed in stage:|update.*fail/i.test(line))) {
-            logLineEl.classList.add("update-log-line--error");
-            stopUpdateSpinner("Update failed", "#ff8a8a");
-            setUpdateFlowState("failed");
-            stopUpdateLogPolling();
-          }
-        } catch (e) {
-          if (!lastUpdateLogLine) {
-            logLineEl.textContent = "Update output is temporarily unavailable; retrying...";
-          }
+          const updateStage = updateLines.slice().reverse().find(line =>
+            /\] (?:Update log policy:|Existing MerVLAN log history cleared by update policy;|Update step (?:start|complete):|Update waiting for|Update node preflight|Backing up user configuration|(?:Downloading|Acquiring) .*MerVLAN|Extracting archive|Updating from |Validating staged files|Creating durable pre-update backup|Swapping active installation|Reprovisioning public\/runtime|Public install refreshed|Synchronizing nodes)/.test(line));
+          const repairStage = !sequentialKeep && describeRepairStage(cliRun);
+          document.getElementById("updateLogLine").textContent = (running || !canonical ? updateStage || repairStage : "") ||
+            (running ? "The router is working. Waiting for current-run log output…"
+              : "Waiting for Update status from the router. Monitoring will retry…");
         } finally {
-          updateLogPollInFlight = false;
+          observer.inFlight = false;
         }
       }
 
-      async function startUpdateLogPolling() {
-        const logLineEl = document.getElementById("updateLogLine");
-        if (logLineEl) {
-          logLineEl.textContent = "Waiting for update output...";
-          logLineEl.classList.remove("update-log-line--success", "update-log-line--error");
-        }
-
-        lastUpdateLogLine = "";
-        lastUpdateLogSnapshot = "";
-        updateLogBaselineText = "";
-        updateLogBaselineReady = false;
+      function pauseUpdateMonitoring(message) {
+        stopUpdateLogPolling();
+        stopUpdateSpinner("Update status unknown", "#ffaa6b");
+        setUpdateFlowState("unknown");
         showUpdateLogSection(true);
-        showUpdateLogViewer(true);
+        document.getElementById("updateLogLine").textContent = message;
+      }
 
-        // Capture the retained log before submitting this update. Completion and
-        // failure detection then inspect only content written after this point.
-        await captureUpdateLogBaseline();
-
-        if (updateLogTimer) {
-          clearInterval(updateLogTimer);
+      function startUpdateLogPolling(resume = false) {
+        if (!updateRequest || !mvmIsModalVisible("versionModal")) return;
+        stopUpdateLogPolling();
+        const remaining = resume ? UPDATE_OBSERVATION_MS : UPDATE_OBSERVATION_MS - (Date.now() - updateRequest.startedAt);
+        if (remaining <= 0) {
+          pauseUpdateMonitoring("Live observation ended. The operation may still be running. Resume monitoring to check the same request.");
+          return;
         }
-        updateLogTimer = setInterval(pollUpdateLogOnce, 1500);
-
-        // Safety timeout: stop spinner after 5 minutes with no success/failure
-        if (_updateTimeoutId) clearTimeout(_updateTimeoutId);
-        _updateTimeoutId = setTimeout(() => {
-          if (isUpdateInProgress) {
-            stopUpdateSpinner("Status unknown", "#ffaa6b");
-            setUpdateFlowState("timeout");
-            stopUpdateLogPolling();
-            const logLineEl2 = document.getElementById("updateLogLine");
-            if (logLineEl2) {
-              logLineEl2.textContent = "Live progress timed out \u2014 the update may still be running. Continue monitoring it from the INFO tab.";
-              logLineEl2.classList.add("update-log-line--error");
-            }
-          }
-        }, 300000);
+        showUpdateLogSection(true);
+        const line = document.getElementById("updateLogLine");
+        line.classList.remove("update-log-line--success", "update-log-line--error");
+        line.textContent = "Waiting for Update status from the router…";
+        setUpdateFlowState("running");
+        startUpdateSpinner();
+        const observer = {
+          inFlight: false,
+          interval: setInterval(pollUpdateLogOnce, 2000),
+          timeout: setTimeout(() => {
+            if (updateObserver !== observer) return;
+            pauseUpdateMonitoring("Live observation ended. The operation may still be running. Resume monitoring to check the same request.");
+          }, remaining)
+        };
+        updateObserver = observer;
+        pollUpdateLogOnce();
       }
 
       function stopUpdateLogPolling() {
-        if (updateLogTimer) {
-          clearInterval(updateLogTimer);
-          updateLogTimer = null;
-        }
-        if (_updateTimeoutId) {
-          clearTimeout(_updateTimeoutId);
-          _updateTimeoutId = null;
-        }
+        if (!updateObserver) return;
+        clearInterval(updateObserver.interval);
+        clearTimeout(updateObserver.timeout);
+        updateObserver = null;
       }
 
       /* === BEGIN: temporarily disable toggleHelp ===
@@ -9801,7 +9934,6 @@
           }
 
           if (submitted === false) {
-            updateRequestToken = "";
             appendCliText(`[${new Date().toLocaleString()}] Parent rejected or deduplicated ${description}.\n`, { scroll: 'force' });
             if (loadingTask) loadingTask.fail('The action was rejected or is already running.');
             releaseActionLock(actionScriptName);
@@ -13056,10 +13188,10 @@
       }
 
       function setMaintenanceBusy(busy) {
-        isUpdateInProgress = !!busy;
+        maintenanceBusy = !!busy;
         ["versionUpdateTab", "versionRestoreTab", "refreshBackupsBtn", "restoreSelectedBtn",
           "deleteSelectedBackupBtn", "createManualBackupBtn", "deleteAllBackupsBtn", "manualBackupTag",
-          "undoRestoreBtn", "undoUpdateBtn", "clearLogsBeforeUpdate", "repairBeforeUpdate"]
+          "undoRestoreBtn", "undoUpdateBtn"]
           .forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
@@ -13080,8 +13212,8 @@
       }
 
       function selectVersionModalTab(tab) {
-        if (isUpdateInProgress) return;
-        if (tab === "restore" && updateFlowLocksControls(updateFlowState)) return;
+        if (maintenanceBusy) return;
+        if (tab === "restore" && (updateRequest || updatePreparation)) return;
         const restore = tab === "restore";
         const updatePanel = document.getElementById("versionUpdatePanel");
         const restorePanel = document.getElementById("versionRestorePanel");
@@ -13104,7 +13236,10 @@
         if (versionModal && versionModal.style.display !== "none") {
           anchorModalToForm(versionModal);
         }
-        if (restore && !backupInventoryData) refreshBackupInventory(document.getElementById("refreshBackupsBtn"));
+        if (restore) {
+          hideChangelogDisplay();
+          if (!backupInventoryData) refreshBackupInventory(document.getElementById("refreshBackupsBtn"));
+        }
       }
 
       function formatBackupSize(bytes) {
@@ -13157,13 +13292,13 @@
         const selected = !!selectedBackupId();
         const restoreBtn = document.getElementById("restoreSelectedBtn");
         const deleteBtn = document.getElementById("deleteSelectedBackupBtn");
-        if (restoreBtn && !isUpdateInProgress) restoreBtn.disabled = !selected;
-        if (deleteBtn && !isUpdateInProgress) deleteBtn.disabled = !selected;
+        if (restoreBtn && !maintenanceBusy) restoreBtn.disabled = !selected;
+        if (deleteBtn && !maintenanceBusy) deleteBtn.disabled = !selected;
         const undo = backupInventoryData && backupInventoryData.undo ? backupInventoryData.undo : {};
         const undoRestoreBtn = document.getElementById("undoRestoreBtn");
         const undoUpdateBtn = document.getElementById("undoUpdateBtn");
-        if (undoRestoreBtn && !isUpdateInProgress) undoRestoreBtn.disabled = !(undo.restore && undo.restore.available === true);
-        if (undoUpdateBtn && !isUpdateInProgress) undoUpdateBtn.disabled = !(undo.update && undo.update.available === true);
+        if (undoRestoreBtn && !maintenanceBusy) undoRestoreBtn.disabled = !(undo.restore && undo.restore.available === true);
+        if (undoUpdateBtn && !maintenanceBusy) undoUpdateBtn.disabled = !(undo.update && undo.update.available === true);
       }
 
       function renderBackupInventory(data) {
@@ -13263,6 +13398,7 @@
       }
 
       function startMaintenanceOperation(options) {
+        if (maintenanceBusy || updateRequest || updatePreparation) return false;
         stopMaintenancePolling();
         const token = makeMaintenanceRequestToken();
         maintenanceRequestToken = token;
@@ -13363,7 +13499,7 @@
       function validateManualBackupTag() {
         const input = document.getElementById("manualBackupTag");
         const btn = document.getElementById("createManualBackupBtn");
-        if (!input || !btn || isUpdateInProgress) return;
+        if (!input || !btn || maintenanceBusy) return;
         const valid = /^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$/.test(input.value.trim());
         const manualCount = backupInventoryData ? Number(backupInventoryData.manual_count || 0) : 0;
         const manualLimit = backupInventoryData ? Number(backupInventoryData.manual_limit || 3) : 3;
@@ -13462,25 +13598,46 @@
 
       function openVersionModal() {
         const modal = document.getElementById("versionModal");
-        if (!modal) return;
+        if (!modal || mvmIsModalVisible("versionModal")) return;
         ensureConfigViewForModal();
-        const retainedUpdateFlowState = updateFlowState;
         settleMaintenanceConfirmation(false);
         modal.scrollTop = 0;
-
-        const overlay = document.getElementById("leftPanelOverlay");
         const current = getIndexHtmlVersion();
-        const currentText = document.getElementById("currentVersionText");
-        if (currentText) {
-          currentText.textContent = current ? "v" + current : "unknown";
+        document.getElementById("currentVersionText").textContent = current ? "v" + current : "unknown";
+        if (!maintenanceBusy) {
+          if (updateRequest) {
+            selectVersionModalTab("update");
+            clearCustomBranchTarget(document.getElementById("runUpdateBtn"));
+            for (const id of ["customBranchSection", "releaseSelectSection", "updateDetailsSection"]) {
+              document.getElementById(id).style.display = "none";
+            }
+            document.getElementById("updateCompleteMessage").style.display = "none";
+            document.getElementById("versionChannelSelect").value = updateRequest.channel;
+            document.getElementById("updateRepairMode").value = updateRequest.mode;
+            document.getElementById("clearLogsBeforeUpdate").checked = updateRequest.logPolicy === "clear";
+            updateChannelCapabilityHint(updateRequest.channel);
+            showUpdateRequestSummary(updateRequest);
+          } else {
+            initializeVersionModal();
+            selectVersionModalTab("update");
+          }
+          onRepairModeChange();
         }
 
-        isUpdateInProgress = false;
-        stopUpdateSpinner("");
-        stopUpdateLogPolling();
-        stopMaintenancePolling();
-        maintenanceRequestToken = "";
-        maintenanceRequestSeen = false;
+        modal.style.display = "block";
+        if (updateRequest) startUpdateLogPolling();
+        else if (updateOutcome && !maintenanceBusy) renderUpdateResult(updateOutcome);
+        anchorModalToForm(modal);
+        const overlay = document.getElementById("leftPanelOverlay");
+        if (overlay) {
+          overlay.classList.add("is-active");
+          overlay.style.display = "block";
+          overlay.style.pointerEvents = "auto";
+        }
+        syncInfoLatchVisibility();
+      }
+
+      function initializeVersionModal() {
         backupInventoryData = null;
         setMaintenanceStatus("");
         const maintenanceRefreshBtn = document.getElementById("maintenanceRefreshBtn");
@@ -13506,129 +13663,38 @@
         const manualTag = document.getElementById("manualBackupTag");
         if (manualTag) manualTag.value = "";
         setMaintenanceBusy(false);
-        selectVersionModalTab("update");
-        showUpdateLogSection(false);
-        const logLineEl = document.getElementById("updateLogLine");
-        if (logLineEl) {
-          logLineEl.textContent = "";
-          logLineEl.style.display = "block";
-          logLineEl.classList.remove("update-log-line--success", "update-log-line--error");
-        }
-
-        const statusEl = document.getElementById("updateStatusText");
-        const detailsSection = document.getElementById("updateDetailsSection");
-        const runUpdateBtn = document.getElementById("runUpdateBtn");
-        if (statusEl) statusEl.textContent = "";
-        if (detailsSection) detailsSection.style.display = "none";
-        if (runUpdateBtn) {
-          runUpdateBtn.style.display = "none";
-          runUpdateBtn.textContent = "Update now";
-          runUpdateBtn.disabled = false;
-          runUpdateBtn.classList.remove("update-action--busy");
-          runUpdateBtn.removeAttribute("aria-busy");
-          runUpdateBtn.classList.remove("update-btn--warn");
-          runUpdateBtn.removeAttribute("data-channel");
-          runUpdateBtn.removeAttribute("data-latest");
-          runUpdateBtn.removeAttribute("data-ref");
-        }
+        if (!updateOutcome || updateOutcome.state !== "success") updateOutcome = null;
         updateActionIdleText = "Update now";
         updateActionIdleDisplay = "none";
-
-        const releaseSelectSection = document.getElementById("releaseSelectSection");
-        if (releaseSelectSection) releaseSelectSection.style.display = "none";
-        const customBranchSection = document.getElementById("customBranchSection");
-        if (customBranchSection) customBranchSection.style.display = "none";
-        const customBranchInput = document.getElementById("customBranchInput");
-        if (customBranchInput) customBranchInput.value = "";
-        _customBranchCheckSequence += 1;
-        if (_customBranchCheckTimer) {
-          clearTimeout(_customBranchCheckTimer);
-          _customBranchCheckTimer = null;
-        }
-        const changelogToggleSection = document.getElementById("changelogToggleSection");
-        if (changelogToggleSection) changelogToggleSection.style.display = "none";
-        const changelogSection = document.getElementById("changelogSection");
-        if (changelogSection) changelogSection.style.display = "none";
-        const toggleChangelogBtn = document.getElementById("toggleChangelogBtn");
-        if (toggleChangelogBtn) toggleChangelogBtn.textContent = "Show Changelog";
-        const downgradeWarn = document.getElementById("downgradeWarning");
-        if (downgradeWarn) downgradeWarn.style.display = "none";
-        const exitWarning = document.getElementById("updateExitWarning");
-        if (exitWarning) exitWarning.style.display = "none";
-        const completeMsg = document.getElementById("updateCompleteMessage");
-        if (completeMsg) {
-          completeMsg.textContent = "Update complete — please refresh your browser to load the new version.";
-          completeMsg.style.display = "none";
-        }
-        const refreshNowBtn = document.getElementById("refreshNowBtn");
-        if (refreshNowBtn) refreshNowBtn.style.display = "none";
-
-        const channelSelect = document.getElementById("versionChannelSelect");
-        if (channelSelect) {
-          channelSelect.value = "main";
-        }
-        const clearLogsBeforeUpdate = document.getElementById("clearLogsBeforeUpdate");
-        if (clearLogsBeforeUpdate) clearLogsBeforeUpdate.checked = false;
-        const repairBeforeUpdate = document.getElementById("repairBeforeUpdate");
-        if (repairBeforeUpdate) {
-          repairBeforeUpdate.checked = false;
-          repairBeforeUpdate.disabled = false;
-        }
-        const repairBeforeUpdateHint = document.getElementById("repairBeforeUpdateHint");
-        if (repairBeforeUpdateHint) repairBeforeUpdateHint.textContent = "Downloads and restores the MerVLAN update/runtime components before starting the update. Settings, keys, backups and user data are not changed.";
-        updateChannelCapabilityHint("main");
-
-        modal.style.display = "block";
-        if (retainedUpdateFlowState === "success") {
-          setUpdateFlowState("success");
-          setUpdateStatus("Update completed", "#7bd77b");
-          showUpdateLogSection(true);
-          showUpdateLogViewer(false);
-          if (completeMsg) {
-            completeMsg.textContent = "Update complete \u2014 refresh your browser to load the new version.";
-            completeMsg.style.display = "block";
-          }
-        } else if (updateRequestToken) {
-          setUpdateFlowState("running");
-          startUpdateSpinner();
-          startUpdateLogPolling();
-        } else if (retainedUpdateFlowState === "detached" || retainedUpdateFlowState === "timeout") {
-          setUpdateFlowState(retainedUpdateFlowState);
-          setUpdateStatus("Continue monitoring from INFO", "#ffaa6b");
-          showUpdateLogSection(true);
-          if (logLineEl) {
-            logLineEl.textContent = retainedUpdateFlowState === "timeout"
-              ? "Live progress timed out \u2014 the update may still be running. Continue monitoring it from the INFO tab."
-              : "Live progress was closed. The update continues in the background; monitor it from the INFO tab.";
-            logLineEl.classList.remove("update-log-line--success", "update-log-line--error");
-          }
-        } else {
-          setUpdateFlowState("idle");
-        }
-        anchorModalToForm(modal);
-
-        if (overlay) {
-          overlay.classList.add("is-active");
-          overlay.style.display = "block";
-          overlay.style.pointerEvents = "auto";
-        }
-        syncInfoLatchVisibility();
+        document.getElementById("updateCompleteMessage").style.display = "none";
+        document.getElementById("versionChannelSelect").value = "main";
+        document.getElementById("updateRepairMode").value = "off";
+        document.getElementById("clearLogsBeforeUpdate").checked = false;
+        dismissUpdateExitWarning();
+        showUpdateLogSection(false);
+        showUpdateRequestSummary(null);
+        setUpdateFlowState("idle");
+        onChannelSelectChange();
       }
 
-      function closeVersionModal() {
-        if (isUpdateInProgress) {
+      function closeVersionModal(force = false) {
+        if (!force && (updatePreparation || updateRequest || maintenanceBusy)) {
           const exitWarning = document.getElementById("updateExitWarning");
-          const exitWarningText = document.getElementById("updateExitWarningText");
-          if (exitWarningText) {
-            exitWarningText.textContent = updateFlowState === "checking" || updateFlowState === "running"
-              ? "Update in progress. Exiting will not stop the update, but you will lose automated progress tracking in this window. Check the progress from the INFO tab and refresh the UI (F5) upon success."
-              : "A maintenance operation is in progress. Exiting will not stop it, but live progress in this window will be lost.";
-          }
-          if (exitWarning) {
-            exitWarning.style.display = "block";
-            return;
-          }
+          document.getElementById("updateExitWarningText").textContent = updatePreparation
+            ? "Exit and cancel submission of this Update request?"
+            : updateRequest
+              ? "The Update may still be running. Reopen this window to monitor the same request."
+              : "A maintenance operation is in progress. You can reopen this window to see its status.";
+          exitWarning.style.display = "block";
+          return;
         }
+        dismissUpdateExitWarning();
+        _updateTargetSequence += 1;
+        cancelCustomBranchCheck();
+        hideChangelogDisplay();
+        updatePreparation = null;
+        stopUpdateSpinner();
+        stopUpdateLogPolling();
         settleMaintenanceConfirmation(false);
 
         const modal = document.getElementById("versionModal");
@@ -13648,13 +13714,6 @@
           }
         }
         syncInfoLatchVisibility();
-
-        isUpdateInProgress = false;
-        stopUpdateSpinner("");
-        stopUpdateLogPolling();
-        stopMaintenancePolling();
-        maintenanceRequestToken = "";
-        showUpdateLogSection(false);
       }
 
       // ============================================================================
@@ -14598,146 +14657,159 @@
         }, 10000);
       }
 
-      async function checkForUpdates() {
-        const statusEl = document.getElementById("updateStatusText");
-        const detailsSection = document.getElementById("updateDetailsSection");
-        const comparisonEl = document.getElementById("updateComparisonText");
-        const downgradeWarn = document.getElementById("downgradeWarning");
-        const runUpdateBtn = document.getElementById("runUpdateBtn");
-        const channelSelect = document.getElementById("versionChannelSelect");
-        const checkBtn = document.getElementById("checkUpdateBtn");
-        const releaseSelectSection = document.getElementById("releaseSelectSection");
-        const changelogToggleSection = document.getElementById("changelogToggleSection");
+      let _releasesData = [];
+      let _checkedUpdateTarget = null;
+      let _updateTargetSequence = 0;
+      let _changelogSequence = 0;
+      let _customBranchCheckTimer = null;
+      let _customBranchCheckSequence = 0;
 
-        if (!statusEl || !detailsSection || !comparisonEl || !runUpdateBtn || !channelSelect || !checkBtn) return;
+      function parentSupportsSequentialUpdate(parentWin) {
+        return !!parentWin && parentWin.MVM_SEQUENTIAL_UPDATE === 1 && typeof parentWin.MVM_updateRef === "function";
+      }
 
-        const channel = channelSelect.value || "main";
-        const current = getIndexHtmlVersion() || "0.0";
+      function selectedUpdateTarget() {
+        const target = _checkedUpdateTarget;
+        const channel = document.getElementById("versionChannelSelect").value;
+        if (!target || target.channel !== channel) return null;
+        if (channel === "main" && target.ref !== "refs/tags/" + document.getElementById("releaseSelect").value) return null;
+        if (channel === "custom" && target.ref !== "refs/heads/" + document.getElementById("customBranchInput").value.trim()) return null;
+        return target;
+      }
 
-        statusEl.textContent = "Checking...";
-        detailsSection.style.display = "none";
-        clearCustomBranchTarget(runUpdateBtn);
-        if (releaseSelectSection) releaseSelectSection.style.display = "none";
-        if (changelogToggleSection) changelogToggleSection.style.display = "none";
+      function renderUpdateOperationSummary() {
+        const summary = document.getElementById("updateOperationSummary");
+        const button = document.getElementById("runUpdateBtn");
+        const mode = document.getElementById("updateRepairMode").value;
+        const parentWin = window.parent;
+        const canSubmit = mode === "off"
+          ? parentWin && (typeof parentWin.MVM_updateRef === "function" || typeof parentWin.MVM_exec === "function" ||
+            (typeof parentWin.MVM_updateRelease === "function" && !document.getElementById("clearLogsBeforeUpdate").checked))
+          : parentSupportsSequentialUpdate(parentWin);
+        const labels = { off: "Standard Update", adaptive: "Adaptive Repair + Update", full: "Full Repair + Update" };
+        const ready = canSubmit && !updateFlowLocksControls() && !maintenanceBusy && !updateOutcome &&
+          button.style.display !== "none" && !button.disabled && selectedUpdateTarget();
+        summary.textContent = ready ? labels[mode] : "";
+        summary.style.display = ready ? "block" : "none";
+      }
+
+      function onRepairModeChange() {
+        const select = document.getElementById("updateRepairMode");
+        const mode = select.value;
+        const supported = parentSupportsSequentialUpdate(window.parent);
+        select.options[1].disabled = !supported;
+        select.options[2].disabled = !supported;
+        const descriptions = {
+          off: "Performs a normal update without running Repair first. Faster, but Adaptive is recommended.",
+          adaptive: "Checks all update-related files against the selected version and replaces only missing or mismatched files before updating.",
+          full: "Replaces all update-related files before updating, even if they already match the selected version. Takes longer than Adaptive."
+        };
+        document.getElementById("updateRepairHint").textContent = descriptions[mode] +
+          (supported ? "" : " The loaded router page supports only OFF. Adaptive and Full require sequential Update support.");
+        document.getElementById("updateRepairCompatibility").style.display = mode === "off" ? "none" : "block";
+        if (updateFlowLocksControls()) return;
+
+        const button = document.getElementById("runUpdateBtn");
+        const target = selectedUpdateTarget();
+        const allowed = target && (mode === "off" ? target.offAllowed : supported);
+        button.textContent = target && target.offAllowed ? target.label : "Repair and update";
+        button.style.display = allowed ? "inline-block" : "none";
+        rememberUpdateAction(button);
+        renderUpdateOperationSummary();
+      }
+
+      function clearCustomBranchTarget(runUpdateBtn) {
+        _checkedUpdateTarget = null;
+        runUpdateBtn.style.display = "none";
+        runUpdateBtn.classList.remove("update-btn--warn");
+        document.getElementById("changelogToggleSection").style.display = "none";
         hideChangelogDisplay();
+        showUpdateTargetResult("");
+        renderUpdateOperationSummary();
+      }
+
+      function showUpdateTargetResult(message, status = "", downgrade = false) {
+        document.getElementById("updateComparisonText").textContent = message;
+        document.getElementById("updateTargetStatus").textContent = status;
+        document.getElementById("updateDetailsSection").style.display = message ? "block" : "none";
+        document.getElementById("downgradeWarning").style.display = downgrade ? "block" : "none";
+      }
+
+      function presentUpdateTarget(target, message, comparison) {
+        const button = document.getElementById("runUpdateBtn");
+        _checkedUpdateTarget = validUpdateRef(target.ref) ? target : null;
+        const downgrade = !!_checkedUpdateTarget && comparison < 0;
+        if (!_checkedUpdateTarget) {
+          showUpdateTargetResult("This release reference cannot be sent by the router page.", "Target unavailable");
+        } else {
+          let status = "Update available";
+          if (downgrade) status = "";
+          else if (target.channel === "custom" && comparison === 0) status = "Branch verified";
+          else if (!target.offAllowed) status = "Already up to date";
+          showUpdateTargetResult(message, status, downgrade);
+        }
+        document.getElementById("changelogToggleSection").style.display = _checkedUpdateTarget ? "block" : "none";
+        button.classList.toggle("update-btn--warn", downgrade);
+        onRepairModeChange();
+      }
+
+      async function checkForUpdates() {
+        if (updateFlowLocksControls() || maintenanceBusy) return;
+        const channel = document.getElementById("versionChannelSelect").value;
+        const checkBtn = document.getElementById("checkUpdateBtn");
+        if (channel === "custom") {
+          onCustomBranchInput();
+          document.getElementById("customBranchInput").focus();
+          return;
+        }
+
+        const sequence = ++_updateTargetSequence;
+        const currentCheck = () => sequence === _updateTargetSequence;
+        setUpdateStatus("Checking…");
+        document.getElementById("releaseSelectSection").style.display = "none";
+        clearCustomBranchTarget(document.getElementById("runUpdateBtn"));
         checkBtn.disabled = true;
 
         try {
-          if (channel === "custom") {
-            const customBranchSection = document.getElementById("customBranchSection");
-            const customBranchInput = document.getElementById("customBranchInput");
-            if (customBranchSection) customBranchSection.style.display = "block";
-            if (detailsSection) detailsSection.style.display = "block";
-            if (comparisonEl) comparisonEl.textContent = "Enter a branch name, then click Install branch.";
-            if (customBranchInput) customBranchInput.focus();
-            statusEl.textContent = "";
-          } else if (channel === "main") {
-            const releases = await fetchReleasesFromAPI();
-            if (!releases || releases.length === 0) throw new Error("No releases found");
-
-            populateReleaseDropdown(releases);
-            if (releaseSelectSection) releaseSelectSection.style.display = "block";
-            if (changelogToggleSection) changelogToggleSection.style.display = "block";
-
-            const newest = releases[0];
-            updateReleaseComparison(newest.tag, current, runUpdateBtn, comparisonEl, downgradeWarn, detailsSection);
-          } else if (channel === "main_direct") {
-            const latest = await fetchLatestVersionFromChangelog("main");
-            const currentIsDev = current.endsWith("-dev");
-            const cmp = compareVersions(latest, current);
-            runUpdateBtn.dataset.channel = "main_direct";
-            runUpdateBtn.dataset.ref = "main";
-            runUpdateBtn.dataset.latest = latest;
-
-            if (cmp > 0) {
-              comparisonEl.textContent = `Update available: v${current} \u2192 ${latest}`;
-              runUpdateBtn.textContent = "Update now";
-              runUpdateBtn.classList.remove("update-btn--warn");
-              runUpdateBtn.style.display = "inline-block";
-              if (downgradeWarn) downgradeWarn.style.display = "none";
-            } else if (cmp === 0 && currentIsDev) {
-              comparisonEl.textContent = `${latest} \u2014 switching from dev to stable build.`;
-              runUpdateBtn.textContent = "Switch to Stable";
-              runUpdateBtn.classList.remove("update-btn--warn");
-              runUpdateBtn.style.display = "inline-block";
-              if (downgradeWarn) downgradeWarn.style.display = "none";
-            } else if (cmp < 0) {
-              comparisonEl.textContent = currentIsDev
-                ? `Your dev build (v${current}) is ahead of the latest stable (${latest}). You can still switch to stable.`
-                : `The latest stable (${latest}) is older than your current install (v${current}).`;
-              runUpdateBtn.textContent = currentIsDev ? "Switch to Stable" : "Install anyway";
-              runUpdateBtn.classList.add("update-btn--warn");
-              runUpdateBtn.style.display = "inline-block";
-              if (downgradeWarn) downgradeWarn.style.display = "block";
-            } else {
-              // cmp === 0 and the current install is already stable
-              comparisonEl.textContent = `You are on the latest stable release (v${latest}).`;
-              runUpdateBtn.style.display = "none";
-              if (downgradeWarn) downgradeWarn.style.display = "none";
-            }
-            detailsSection.style.display = "block";
-            if (changelogToggleSection) changelogToggleSection.style.display = "block";
-          } else {
-            const latest = await fetchLatestVersionFromChangelog("dev");
-            const currentIsDev = current.endsWith("-dev");
-            const cmp = compareVersions(latest, current);
-            runUpdateBtn.dataset.channel = "dev";
-            runUpdateBtn.dataset.ref = "dev";
-            runUpdateBtn.dataset.latest = latest;
-
-            if (cmp > 0) {
-              comparisonEl.textContent = `A newer version is available on dev (${latest} > ${current}).`;
-              runUpdateBtn.textContent = "Update now";
-              runUpdateBtn.classList.remove("update-btn--warn");
-              runUpdateBtn.style.display = "inline-block";
-              if (downgradeWarn) downgradeWarn.style.display = "none";
-            } else if (cmp === 0 && !currentIsDev) {
-              comparisonEl.textContent = `${latest} \u2014 switching from stable to dev build.`;
-              runUpdateBtn.textContent = "Switch to Dev";
-              runUpdateBtn.classList.remove("update-btn--warn");
-              runUpdateBtn.style.display = "inline-block";
-              if (downgradeWarn) downgradeWarn.style.display = "none";
-            } else if (cmp === 0) {
-              comparisonEl.textContent = `You are already on the latest dev version (${current}).`;
-              runUpdateBtn.style.display = "none";
-              if (downgradeWarn) downgradeWarn.style.display = "none";
-            } else {
-              comparisonEl.textContent = `Your installed build (v${current}) is ahead of the dev channel (${latest}). You can still switch to dev.`;
-              runUpdateBtn.textContent = "Install anyway";
-              runUpdateBtn.classList.add("update-btn--warn");
-              runUpdateBtn.style.display = "inline-block";
-              if (downgradeWarn) downgradeWarn.style.display = "block";
-            }
-            detailsSection.style.display = "block";
-            if (changelogToggleSection) changelogToggleSection.style.display = "block";
-          }
-
-          statusEl.textContent = "";
-        } catch (err) {
-          let errMsg = "Error: " + err.message;
+          const current = getIndexHtmlVersion() || "0.0";
           if (channel === "main") {
-            errMsg += " \u2014 try \u201cStable (latest only)\u201d to install the newest version without version selection.";
+            const releases = await fetchReleasesFromAPI();
+            if (!currentCheck()) return;
+            if (!releases.length) throw new Error("No releases found");
+            populateReleaseDropdown(releases);
+            document.getElementById("releaseSelectSection").style.display = "grid";
+            onReleaseSelectChange();
+          } else {
+            const branch = channel === "main_direct" ? "main" : "dev";
+            const latest = await fetchLatestVersionFromChangelog(branch);
+            if (!currentCheck()) return;
+            const cmp = compareVersions(latest, current);
+            const currentIsDev = current.endsWith("-dev");
+            const switchChannel = currentIsDev !== (branch === "dev");
+            let label = "Update now";
+            if (!cmp && switchChannel) {
+              label = branch === "main" ? "Switch to Stable" : "Switch to Dev";
+            } else if (cmp < 0) {
+              label = branch === "main" && currentIsDev ? "Switch to Stable" : "Install anyway";
+            }
+            presentUpdateTarget({ channel, ref: "refs/heads/" + branch, label, offAllowed: cmp !== 0 || switchChannel },
+              `Selected version: v${normalizeVersionString(latest)}`, cmp);
           }
-          statusEl.textContent = errMsg;
-          statusEl.style.color = "";
-          detailsSection.style.display = "none";
-          runUpdateBtn.style.display = "none";
+          setUpdateStatus("");
+        } catch (error) {
+          if (!currentCheck()) return;
+          const alternative = channel === "main" ? " — try Stable (latest only) to check the latest branch version." : "";
+          setUpdateStatus("");
+          showUpdateTargetResult(error.message + alternative, "Target unavailable");
         } finally {
-          checkBtn.disabled = false;
+          if (currentCheck()) checkBtn.disabled = updateFlowLocksControls();
         }
       }
-
-      // ── releases.json helpers ────────────────────────────────────────────────────
-
-      let _releasesData = [];
-      const _changelogCache = new Map();
-      let _customBranchCheckTimer = null;
-      let _customBranchCheckSequence = 0;
 
       async function fetchReleasesFromAPI() {
         const url = "https://api.github.com/repos/r80xcore/mervlan/releases?per_page=5";
         const resp = await fetch(url, { headers: { "Accept": "application/vnd.github+json" } });
-        if (resp.status === 403) throw new Error("GitHub API rate limit reached \u2014 try again shortly.");
+        if (resp.status === 403) throw new Error("GitHub API rate limit reached — try again shortly.");
         if (!resp.ok) throw new Error("HTTP " + resp.status);
         const data = await resp.json();
         if (!Array.isArray(data)) throw new Error("Unexpected API response format");
@@ -14749,302 +14821,151 @@
       }
 
       async function fetchBranchChangelog(branch) {
-        const cacheKey = "cl_" + branch;
-        if (_changelogCache.has(cacheKey)) return _changelogCache.get(cacheKey);
-        const url = "https://raw.githubusercontent.com/r80xcore/mervlan/" + branch + "/changelog.txt?_=" + Date.now();
-        const resp = await fetch(url);
+        const encoded = branch.split("/").map(encodeURIComponent).join("/");
+        const url = "https://raw.githubusercontent.com/r80xcore/mervlan/" + encoded + "/changelog.txt?_=" + Date.now();
+        const resp = await fetch(url, { cache: "no-store" });
         if (!resp.ok) throw new Error("HTTP " + resp.status);
         const text = await resp.text();
         const endIdx = text.indexOf("END OF CURRENT CHANGELOG");
-        const content = endIdx >= 0 ? text.slice(0, endIdx).trimEnd() : text.trimEnd();
-        _changelogCache.set(cacheKey, content);
-        return content;
-      }
-
-      async function fetchDevChangelog() {
-        return fetchBranchChangelog("dev");
+        return (endIdx >= 0 ? text.slice(0, endIdx) : text).trimEnd();
       }
 
       function populateReleaseDropdown(releases) {
         _releasesData = releases;
         const releaseSelect = document.getElementById("releaseSelect");
-        if (!releaseSelect) return;
-        releaseSelect.innerHTML = "";
+        releaseSelect.textContent = "";
         releases.forEach(r => {
           const opt = document.createElement("option");
           opt.value = r.tag;
-          opt.textContent = r.tag + (r.date ? "  \u2014  " + r.date : "");
+          opt.textContent = r.tag + (r.date ? "  —  " + r.date : "");
           releaseSelect.appendChild(opt);
         });
+        releaseSelect.value = releases[0].tag;
       }
 
-      function updateReleaseComparison(tagName, current, runUpdateBtn, comparisonEl, downgradeWarn, detailsSection) {
-        const ver = normalizeVersionString(tagName);
-        const currentIsDev = (current || "").endsWith("-dev");
-        const cmp = compareVersions(ver, current);
-        const ref = "refs/tags/" + tagName;
-
-        if (cmp > 0) {
-          if (comparisonEl) comparisonEl.textContent = `Update available: v${current} \u2192 ${tagName}`;
-          if (downgradeWarn) downgradeWarn.style.display = "none";
-          if (runUpdateBtn) {
-            runUpdateBtn.textContent = "Update now";
-            runUpdateBtn.classList.remove("update-btn--warn");
-            runUpdateBtn.style.display = "inline-block";
-            runUpdateBtn.dataset.channel = "main";
-            runUpdateBtn.dataset.ref = ref;
-            runUpdateBtn.dataset.latest = ver;
-          }
-        } else if (cmp === 0 && currentIsDev) {
-          if (comparisonEl) comparisonEl.textContent = `${tagName} \u2014 switching from dev to stable build.`;
-          if (downgradeWarn) downgradeWarn.style.display = "none";
-          if (runUpdateBtn) {
-            runUpdateBtn.textContent = "Switch to Stable";
-            runUpdateBtn.classList.remove("update-btn--warn");
-            runUpdateBtn.style.display = "inline-block";
-            runUpdateBtn.dataset.channel = "main";
-            runUpdateBtn.dataset.ref = ref;
-            runUpdateBtn.dataset.latest = ver;
-          }
-        } else if (cmp === 0) {
-          if (comparisonEl) comparisonEl.textContent = `${tagName} is already installed.`;
-          if (downgradeWarn) downgradeWarn.style.display = "none";
-          if (runUpdateBtn) runUpdateBtn.style.display = "none";
-        } else {
-          if (comparisonEl) {
-            const stableTarget = _releasesData.length && _releasesData[0].tag === tagName
-              ? "latest stable"
-              : "selected stable release";
-            comparisonEl.textContent = currentIsDev
-              ? `Your dev build (v${current}) is ahead of the ${stableTarget} (${ver}). You can still switch to stable.`
-              : `${tagName} is older than your current install (v${current}).`;
-          }
-          if (downgradeWarn) downgradeWarn.style.display = "block";
-          if (runUpdateBtn) {
-            runUpdateBtn.textContent = currentIsDev ? "Switch to Stable" : "Install anyway";
-            runUpdateBtn.classList.add("update-btn--warn");
-            runUpdateBtn.style.display = "inline-block";
-            runUpdateBtn.dataset.channel = "main";
-            runUpdateBtn.dataset.ref = ref;
-            runUpdateBtn.dataset.latest = ver;
-          }
+      function updateReleaseComparison(tagName, current) {
+        const cmp = compareVersions(tagName, current);
+        const currentIsDev = current.endsWith("-dev");
+        let label = "Update now";
+        if (!cmp && currentIsDev) {
+          label = "Switch to Stable";
+        } else if (cmp < 0) {
+          label = currentIsDev ? "Switch to Stable" : "Install anyway";
         }
-
-        if (detailsSection) detailsSection.style.display = "block";
+        presentUpdateTarget({ channel: "main", ref: "refs/tags/" + tagName, label, offAllowed: cmp !== 0 || currentIsDev },
+          `Selected version: ${tagName}`, cmp);
       }
 
       function onReleaseSelectChange() {
-        const current = getIndexHtmlVersion() || "0.0";
-        const releaseSelect = document.getElementById("releaseSelect");
-        if (!releaseSelect) return;
-        const selectedTag = releaseSelect.value;
-        const customBranchSection = document.getElementById("customBranchSection");
-        const customBranchInput = document.getElementById("customBranchInput");
-        const changelogToggleSection = document.getElementById("changelogToggleSection");
-        const runUpdateBtn = document.getElementById("runUpdateBtn");
-        const comparisonEl = document.getElementById("updateComparisonText");
-        const downgradeWarn = document.getElementById("downgradeWarning");
-        const detailsSection = document.getElementById("updateDetailsSection");
-
-        if (customBranchSection) customBranchSection.style.display = "none";
-        if (customBranchInput) customBranchInput.value = "";
-        if (changelogToggleSection) changelogToggleSection.style.display = "block";
-
-        updateReleaseComparison(selectedTag, current, runUpdateBtn, comparisonEl, downgradeWarn, detailsSection);
-        hideChangelogDisplay();
-        const toggleBtn = document.getElementById("toggleChangelogBtn");
-        if (toggleBtn) toggleBtn.textContent = "Show Changelog";
+        if (updateFlowLocksControls()) return;
+        const selectedTag = document.getElementById("releaseSelect").value;
+        clearCustomBranchTarget(document.getElementById("runUpdateBtn"));
+        if (_releasesData.some(release => release.tag === selectedTag)) {
+          updateReleaseComparison(selectedTag, getIndexHtmlVersion() || "0.0");
+        }
       }
 
-      function clearCustomBranchTarget(runUpdateBtn) {
-        const button = runUpdateBtn || document.getElementById("runUpdateBtn");
-        if (!button) return;
-        button.style.display = "none";
-        button.classList.remove("update-btn--warn");
-        button.removeAttribute("data-channel");
-        button.removeAttribute("data-ref");
-        button.removeAttribute("data-latest");
+      function cancelCustomBranchCheck() {
+        _customBranchCheckSequence += 1;
+        clearTimeout(_customBranchCheckTimer);
+        _customBranchCheckTimer = null;
       }
 
       function onCustomBranchInput() {
+        if (updateFlowLocksControls() || document.getElementById("versionChannelSelect").value !== "custom") return;
         const input = document.getElementById("customBranchInput");
         const runUpdateBtn = document.getElementById("runUpdateBtn");
-        const comparisonEl = document.getElementById("updateComparisonText");
-        const downgradeWarn = document.getElementById("downgradeWarning");
-        if (!input || !runUpdateBtn) return;
         const branch = input.value.trim();
-        const valid = isValidCustomBranchName(branch);
 
-        _customBranchCheckSequence += 1;
+        cancelCustomBranchCheck();
         const checkSequence = _customBranchCheckSequence;
-        if (_customBranchCheckTimer) {
-          clearTimeout(_customBranchCheckTimer);
-          _customBranchCheckTimer = null;
-        }
-        // Clear stale target metadata before validating the newly typed branch.
         clearCustomBranchTarget(runUpdateBtn);
-        if (downgradeWarn) downgradeWarn.style.display = "none";
-        const statusEl = document.getElementById("updateStatusText");
-        if (statusEl) { statusEl.textContent = ""; statusEl.style.color = ""; }
-
-        if (valid) {
-          if (comparisonEl) comparisonEl.textContent = "Checking branch version\u2026";
-
-          _customBranchCheckTimer = setTimeout(async () => {
-            try {
-              const validation = await fetchCustomBranchVersion(branch);
-              if (checkSequence !== _customBranchCheckSequence || input.value.trim() !== branch) return;
-              if (!validation.ok) {
-                if (comparisonEl) comparisonEl.textContent = customBranchValidationMessage(validation);
-                if (statusEl) { statusEl.textContent = customBranchValidationMessage(validation); statusEl.style.color = "#ff8a8a"; }
-                clearCustomBranchTarget(runUpdateBtn);
-                return;
-              }
-              const targetVersion = validation.version;
-              const current = getIndexHtmlVersion() || "0.0";
-              const cmp = compareVersions(targetVersion, current);
-              runUpdateBtn.textContent = "Install branch";
-              runUpdateBtn.dataset.channel = "custom";
-              runUpdateBtn.dataset.ref = "refs/heads/" + branch;
-              runUpdateBtn.dataset.latest = branch;
-              runUpdateBtn.style.display = "inline-block";
-              runUpdateBtn.classList.toggle("update-btn--warn", cmp < 0);
-              if (statusEl) { statusEl.textContent = ""; statusEl.style.color = ""; }
-              if (cmp < 0) {
-                if (comparisonEl) comparisonEl.textContent = `Custom branch ${branch} (${targetVersion}) is older than your current install (v${current}).`;
-                if (downgradeWarn) downgradeWarn.style.display = "block";
-              } else if (cmp > 0) {
-                if (comparisonEl) comparisonEl.textContent = `Custom branch ${branch} will update v${current} \u2192 ${targetVersion}.`;
-              } else if (comparisonEl) {
-                comparisonEl.textContent = `Custom branch ${branch} reports version ${targetVersion}.`;
-              }
-            } catch (_) {
-              if (checkSequence !== _customBranchCheckSequence || input.value.trim() !== branch) return;
-              const result = { ok: false, kind: "network", branch };
-              const message = customBranchValidationMessage(result);
-              if (comparisonEl) comparisonEl.textContent = message;
-              if (statusEl) { statusEl.textContent = message; statusEl.style.color = "#ff8a8a"; }
-              clearCustomBranchTarget(runUpdateBtn);
-            }
-          }, 400);
-        } else {
-          if (comparisonEl) comparisonEl.textContent = branch ? "Enter a valid custom branch name." : "Enter a branch name.";
+        setUpdateStatus("");
+        if (!isValidCustomBranchName(branch)) {
+          showUpdateTargetResult(branch ? "Enter a valid custom branch name (up to 40 characters)." : "Enter a branch name.",
+            branch ? "Target unavailable" : "");
+          return;
         }
+
+        showUpdateTargetResult("Checking branch version…");
+        _customBranchCheckTimer = setTimeout(async () => {
+          const validation = await fetchCustomBranchVersion(branch);
+          if (checkSequence !== _customBranchCheckSequence || input.value.trim() !== branch) return;
+          if (!validation.ok) {
+            showUpdateTargetResult(customBranchValidationMessage(validation), "Target unavailable");
+            return;
+          }
+          const current = getIndexHtmlVersion() || "0.0";
+          const cmp = compareVersions(validation.version, current);
+          const message = `Custom branch ${branch} · Selected version: v${normalizeVersionString(validation.version)}`;
+          presentUpdateTarget({ channel: "custom", ref: "refs/heads/" + branch, version: validation.version, label: "Install branch", offAllowed: true },
+            message, cmp);
+        }, 400);
       }
 
       function onChannelSelectChange() {
-        const channelSelectEl = document.getElementById("versionChannelSelect");
-        const selectedChannel = channelSelectEl ? channelSelectEl.value : "main";
-        updateChannelCapabilityHint(selectedChannel);
-        const detailsSection = document.getElementById("updateDetailsSection");
-        const releaseSelectSection = document.getElementById("releaseSelectSection");
-        const runUpdateBtn = document.getElementById("runUpdateBtn");
-        const changelogToggleSection = document.getElementById("changelogToggleSection");
-        const statusEl = document.getElementById("updateStatusText");
-        const downgradeWarn = document.getElementById("downgradeWarning");
-        const repairBeforeUpdate = document.getElementById("repairBeforeUpdate");
-        const repairHint = document.getElementById("repairBeforeUpdateHint");
-
-        if (detailsSection) detailsSection.style.display = "none";
-        if (releaseSelectSection) releaseSelectSection.style.display = "none";
-        clearCustomBranchTarget(runUpdateBtn);
-        if (changelogToggleSection) changelogToggleSection.style.display = "none";
-        if (statusEl) { statusEl.textContent = ""; statusEl.style.color = ""; }
-        if (downgradeWarn) downgradeWarn.style.display = "none";
-        const customBranchSection = document.getElementById("customBranchSection");
-        if (customBranchSection) customBranchSection.style.display = "none";
-        const customBranchInput = document.getElementById("customBranchInput");
-        if (customBranchInput) customBranchInput.value = "";
-        _customBranchCheckSequence += 1;
-        if (_customBranchCheckTimer) {
-          clearTimeout(_customBranchCheckTimer);
-          _customBranchCheckTimer = null;
-        }
-        hideChangelogDisplay();
-        const toggleBtn = document.getElementById("toggleChangelogBtn");
-        if (toggleBtn) toggleBtn.textContent = "Show Changelog";
-
-        if (selectedChannel === "custom") {
-          if (repairBeforeUpdate) repairBeforeUpdate.disabled = false;
-          if (repairHint) repairHint.textContent = "Repair requires a compatible target branch.";
-          if (customBranchSection) customBranchSection.style.display = "block";
-          if (detailsSection) detailsSection.style.display = "block";
-          const comparisonEl = document.getElementById("updateComparisonText");
-          if (comparisonEl) comparisonEl.textContent = "Enter a branch name, then click Install branch.";
-          if (customBranchInput) setTimeout(() => customBranchInput.focus(), 50);
-        } else {
-          if (repairBeforeUpdate) repairBeforeUpdate.disabled = false;
-          if (repairHint) repairHint.textContent = "Downloads and restores the MerVLAN update/runtime components before starting the update. Settings, keys, backups and user data are not changed.";
-        }
+        const channel = document.getElementById("versionChannelSelect").value;
+        const custom = channel === "custom";
+        _updateTargetSequence += 1;
+        cancelCustomBranchCheck();
+        clearCustomBranchTarget(document.getElementById("runUpdateBtn"));
+        updateChannelCapabilityHint(channel);
+        document.getElementById("checkUpdateBtn").disabled = updateFlowLocksControls();
+        document.getElementById("releaseSelectSection").style.display = "none";
+        document.getElementById("customBranchSection").style.display = custom ? "block" : "none";
+        document.getElementById("customBranchInput").value = "";
+        if (custom) showUpdateTargetResult("Enter a branch name, then click Check branch.");
+        setUpdateStatus("");
+        onRepairModeChange();
       }
 
       function updateChannelCapabilityHint(channel) {
         const hint = document.getElementById("channelCapabilityHint");
         if (!hint) return;
-        switch (channel) {
-          case "main":
-            hint.innerHTML = "Select from recent releases. Supports upgrade and downgrade.<br>Uses GitHub API \u2014 subject to rate limits.";
-            break;
-          case "main_direct":
-            hint.innerHTML = "Updates to the latest stable branch head, including an older target with a downgrade warning.<br>No API \u2014 never rate limited.";
-            break;
-          case "dev":
-            hint.innerHTML = "Installs the dev branch head, including an older target with a downgrade warning. May be unstable.<br>No API \u2014 never rate limited.";
-            break;
-          case "custom":
-            hint.innerHTML = "Installs an explicitly named GitHub branch and compares its published version when available.<br>Development use only.";
-            break;
-          default:
-            hint.textContent = "";
-        }
+        const descriptions = {
+          main: "Choose from recent stable versions of MerVLAN. Supports upgrades and downgrades. Uses the GitHub API, which has rate limits.",
+          main_direct: "Installs the latest stable version of MerVLAN. No GitHub API required for version checks.",
+          dev: "Installs the latest development version of MerVLAN. Includes newer features and fixes, but may be unstable.",
+          custom: "Installs MerVLAN from a specific GitHub branch. Intended for development and testing."
+        };
+        hint.textContent = descriptions[channel] || "";
+        document.getElementById("checkUpdateBtn").textContent = channel === "custom" ? "Check branch" : "Check for updates";
       }
 
-      function toggleChangelogDisplay() {
+      async function toggleChangelogDisplay() {
         const section = document.getElementById("changelogSection");
         const content = document.getElementById("changelogContent");
         const btn = document.getElementById("toggleChangelogBtn");
-        if (!section || !content || !btn) return;
-
         if (section.style.display !== "none") {
-          section.style.display = "none";
-          btn.textContent = "Show Changelog";
+          hideChangelogDisplay();
           return;
         }
+        const target = selectedUpdateTarget();
+        if (!target || updateFlowLocksControls()) return;
 
-        const channelSelect = document.getElementById("versionChannelSelect");
-        const channelVal = channelSelect ? channelSelect.value : "main";
-
-        if (channelVal === "main") {
-          const releaseSelect = document.getElementById("releaseSelect");
-          if (!releaseSelect) return;
-          const selectedTag = releaseSelect.value;
-          const release = _releasesData.find(r => r.tag === selectedTag);
-          const text = (release && release.changelog) ? release.changelog : "(No changelog available for this release.)";
-          content.textContent = text;
-          section.style.display = "block";
-          btn.textContent = "Hide Changelog";
-        } else {
-          // dev or main_direct: fetch changelog.txt from the respective branch
-          const branchForChangelog = channelVal === "main_direct" ? "main" : "dev";
-          btn.textContent = "Loading...";
-          btn.disabled = true;
-          fetchBranchChangelog(branchForChangelog).then(text => {
+        const sequence = ++_changelogSequence;
+        section.style.display = "block";
+        btn.textContent = "Hide Changelog";
+        content.textContent = "Loading…";
+        try {
+          const text = target.channel === "main"
+            ? _releasesData.find(release => release.tag === target.ref.slice("refs/tags/".length))?.changelog
+            : await fetchBranchChangelog(target.ref.slice("refs/heads/".length));
+          if (sequence === _changelogSequence && selectedUpdateTarget() === target) {
             content.textContent = text || "(No changelog available.)";
-            section.style.display = "block";
-            btn.textContent = "Hide Changelog";
-          }).catch(err => {
-            content.textContent = "Failed to load changelog: " + err.message;
-            section.style.display = "block";
-            btn.textContent = "Hide Changelog";
-          }).finally(() => {
-            btn.disabled = false;
-          });
+          }
+        } catch (error) {
+          if (sequence === _changelogSequence && selectedUpdateTarget() === target) {
+            content.textContent = "Failed to load changelog: " + error.message;
+          }
         }
       }
 
       function hideChangelogDisplay() {
-        const section = document.getElementById("changelogSection");
-        if (section) section.style.display = "none";
+        _changelogSequence += 1;
+        document.getElementById("changelogSection").style.display = "none";
+        document.getElementById("changelogContent").textContent = "";
+        document.getElementById("toggleChangelogBtn").textContent = "Show Changelog";
       }
 
       function dismissUpdateExitWarning() {
@@ -15053,129 +14974,130 @@
       }
 
       function forceCloseVersionModal() {
-        dismissUpdateExitWarning();
-        if (updateFlowState === "checking" || updateFlowState === "running") {
-          stopUpdateSpinner();
-          stopUpdateLogPolling();
-          setUpdateFlowState("detached");
-        } else {
-          isUpdateInProgress = false;
-        }
-        closeVersionModal();
+        closeVersionModal(true);
       }
 
       function submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, token) {
-        logPolicy = logPolicy === "clear" ? "clear" : "keep";
-        const payload = { vlanmgr_update_ref: ref, vlanmgr_update_log_policy: logPolicy };
-        if (!parentWin || parentWin.MVM_SEQUENTIAL_UPDATE !== 1) {
-          if (repairMode !== "off") return false;
-          updateRequestToken = "";
-          token = "";
-        }
-        const opts = { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0, repairMode, updateToken: token };
+        const canonical = parentSupportsSequentialUpdate(parentWin);
+        if (!parentWin || (!canonical && repairMode !== "off")) return false;
+        const opts = { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0 };
+        if (canonical) Object.assign(opts, { repairMode, updateToken: token });
 
-        // New parents encode the ref into the service-event action itself, avoiding
-        // custom_settings.txt timing/persistence entirely.
-        if (parentWin && typeof parentWin.MVM_updateRef === "function") {
-          return parentWin.MVM_updateRef(ref, logPolicy, opts);
+        // Older parents can still perform ordinary Update with their existing transport.
+        if (typeof parentWin.MVM_updateRef === "function") return parentWin.MVM_updateRef(ref, logPolicy, opts);
+        if (typeof parentWin.MVM_exec === "function") {
+          return parentWin.MVM_exec("updatedev_vlanmgr", { vlanmgr_update_ref: ref, vlanmgr_update_log_policy: logPolicy }, opts);
         }
-        // The legacy event has no Repair or correlated completion contract.
-        if (repairMode !== "off") return false;
-        updateRequestToken = "";
-        if (parentWin && typeof parentWin.MVM_exec === "function") {
-          return parentWin.MVM_exec("updatedev_vlanmgr", payload, opts);
-        }
-        if (parentWin && typeof parentWin.MVM_updateRelease === "function") {
+        if (typeof parentWin.MVM_updateRelease === "function" && logPolicy === "keep") {
           return parentWin.MVM_updateRelease(ref, opts);
         }
         return false;
       }
 
-      async function runUpdateFromModal(buttonEl) {
-        if (!buttonEl) return;
-
-        const selectedChannelEl = document.getElementById("versionChannelSelect");
-        const selectedChannel = selectedChannelEl ? selectedChannelEl.value : "";
-        let channel = buttonEl.dataset.channel;
-        let ref = buttonEl.dataset.ref || "";
-        let latest = buttonEl.dataset.latest || "";
-        const clearLogsEl = document.getElementById("clearLogsBeforeUpdate");
-        const repairBeforeUpdateEl = document.getElementById("repairBeforeUpdate");
-        const logPolicy = clearLogsEl && clearLogsEl.checked ? "clear" : "keep";
-
-        // Custom targets are derived from the live controls at click time. Never
-        // trust release metadata that may remain on the shared button.
-        if (selectedChannel === "custom") {
-          const branchInput = document.getElementById("customBranchInput");
-          const branch = branchInput ? branchInput.value.trim() : "";
-          if (!isValidCustomBranchName(branch)) {
-            const statusEl = document.getElementById("updateStatusText");
-            if (statusEl) { statusEl.textContent = "Enter a valid custom branch name."; statusEl.style.color = "#ff8a8a"; }
-            clearCustomBranchTarget(buttonEl);
-            return;
-          }
-          rememberUpdateAction(buttonEl);
-          setUpdateFlowState("checking");
-          const statusEl = document.getElementById("updateStatusText");
-          if (statusEl) { statusEl.textContent = "Checking custom branch version..."; statusEl.style.color = ""; }
-          const validation = await fetchCustomBranchVersion(branch);
-          if (!validation.ok) {
-            setUpdateFlowState("failed");
-            clearCustomBranchTarget(buttonEl);
-            if (statusEl) { statusEl.textContent = customBranchValidationMessage(validation); statusEl.style.color = "#ff8a8a"; }
-            return;
-          }
-          channel = "custom";
-          latest = branch;
-          ref = "refs/heads/" + branch;
-        }
-
-        // Normalize every channel to an explicit ref so the target and log policy
-        // travel in one encoded service action and cannot be reordered.
-        if (channel === "dev" || channel === "main_direct") {
-          ref = channel === "dev" ? "refs/heads/dev" : "refs/heads/main";
-        }
-
-        if (selectedChannel !== "custom") rememberUpdateAction(buttonEl);
-
-        const repairMode = repairBeforeUpdateEl && repairBeforeUpdateEl.checked ? "adaptive" : "off";
-        updateRequestToken = Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
-
-        const descBase = (channel === "custom" && latest)
-          ? `MerVLAN install from branch: ${latest}`
-          : `MerVLAN update to ${ref || "selected release"}`;
-        const desc = descBase + (logPolicy === "clear" ? " (clear existing logs first)" : " (keep existing logs)");
-
-        if (updateFlowState !== "detached") {
-          setUpdateFlowState("running");
-          startUpdateSpinner();
-          await startUpdateLogPolling();
-          if (updateFlowState === "detached") stopUpdateLogPolling();
-        }
-        appendCliText(`\n[${new Date().toLocaleString()}] Queued action: ${desc}\n`, { scroll: 'force' });
-
-        const parentWin = window.parent;
-        if (parentWin && (typeof parentWin.MVM_updateRef === "function" || typeof parentWin.MVM_exec === "function" || typeof parentWin.MVM_updateRelease === "function")) {
-          const submitted = submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, updateRequestToken);
-          // Older MVM_exec implementations returned undefined after a successful
-          // submit. Only an explicit false is a rejection.
-          if (submitted === false) {
-            appendCliText(`[${new Date().toLocaleString()}] Parent rejected or deduplicated ${desc}.\n`, { scroll: 'force' });
-            stopUpdateSpinner("Error");
-            setUpdateFlowState("failed");
-            stopUpdateLogPolling();
-            return;
-          }
-        } else {
-          appendCliText(`[${new Date().toLocaleString()}] Parent handler not available for update.\n`, { scroll: 'force' });
-          stopUpdateSpinner("Error");
-          setUpdateFlowState("failed");
-          stopUpdateLogPolling();
-          return;
-        }
-        startPolling();
+      function showUpdateRequestSummary(request) {
+        const summary = document.getElementById("updateRequestSummary");
+        summary.style.display = request ? "block" : "none";
+        summary.textContent = request ? `${request.ref} · Repair ${request.mode === "off" ? "OFF" : request.mode} · ${request.logPolicy === "clear" ? "Clear existing logs" : "Keep existing logs"}` : "";
       }
 
+      async function runUpdateFromModal(buttonEl) {
+        if (!buttonEl || updateFlowLocksControls() || maintenanceBusy || !mvmIsModalVisible("versionModal")) return;
+        const repairMode = document.getElementById("updateRepairMode").value;
+        const logPolicy = document.getElementById("clearLogsBeforeUpdate").checked ? "clear" : "keep";
+        const parentWin = window.parent;
+        const canonical = parentSupportsSequentialUpdate(parentWin);
+        if (!["off", "adaptive", "full"].includes(repairMode)) return;
+        if (repairMode !== "off" && !canonical) {
+          setUpdateStatus("This router page only supports Repair OFF. Adaptive and Full require a sequential Update-capable parent.", "#ff8a8a");
+          return;
+        }
+        if (typeof parentWin.MVM_updateRef !== "function" && typeof parentWin.MVM_exec !== "function") {
+          if (typeof parentWin.MVM_updateRelease !== "function" || logPolicy === "clear") {
+            setUpdateStatus(logPolicy === "clear" ? "This router page cannot submit Update with Clear existing logs."
+              : "The loaded router page does not provide an Update handler.", "#ff8a8a");
+            return;
+          }
+        }
+
+        const target = selectedUpdateTarget();
+        const channel = document.getElementById("versionChannelSelect").value;
+        const branch = channel === "custom" ? document.getElementById("customBranchInput").value.trim() : "";
+        if (channel === "custom" && !isValidCustomBranchName(branch)) {
+          clearCustomBranchTarget(buttonEl);
+          setUpdateStatus("Enter a valid custom branch name (up to 40 characters).", "#ff8a8a");
+          return;
+        }
+        if (!target || (repairMode === "off" && !target.offAllowed)) return;
+
+        const { ref } = target;
+        const preparation = {};
+        updatePreparation = preparation;
+        updateOutcome = null;
+        rememberUpdateAction(buttonEl);
+        setUpdateFlowState("checking");
+        hideChangelogDisplay();
+        showUpdateLogSection(false);
+        showUpdateRequestSummary(null);
+        setUpdateStatus(channel === "custom" ? "Checking custom branch version…" : "Preparing Update…");
+        if (channel === "custom") {
+          const validation = await fetchCustomBranchVersion(branch);
+          if (updatePreparation !== preparation) return;
+          if (!validation.ok) {
+            updatePreparation = null;
+            setUpdateFlowState("idle");
+            clearCustomBranchTarget(buttonEl);
+            setUpdateStatus(customBranchValidationMessage(validation), "#ff8a8a");
+            return;
+          }
+          // If the branch moved, show the revised comparison before accepting a new click.
+          if (validation.version !== target.version) {
+            updatePreparation = null;
+            setUpdateFlowState("idle");
+            onCustomBranchInput();
+            return;
+          }
+        }
+
+        const baselines = await captureUpdateLogBaseline(repairMode);
+        if (updatePreparation !== preparation) return;
+        updatePreparation = null;
+        if (selectedUpdateTarget() !== target) {
+          setUpdateFlowState("idle");
+          onRepairModeChange();
+          return;
+        }
+        if (canonical !== parentSupportsSequentialUpdate(parentWin)) {
+          setUpdateFlowState("idle");
+          onRepairModeChange();
+          setUpdateStatus("The router page's Update capabilities changed. Review the selected Repair mode before trying again.", "#ff8a8a");
+          return;
+        }
+
+        const random = new Uint8Array(6);
+        window.crypto.getRandomValues(random);
+        const token = Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("");
+        const request = { token, ref, channel, mode: repairMode, logPolicy, startedAt: Date.now(), canonical, baselines };
+        if (!saveUpdateRequest(request)) {
+          setUpdateFlowState("idle");
+          setUpdateStatus("Session storage is unavailable. Enable browser session storage to submit a reconnectable Update.", "#ff8a8a");
+          return;
+        }
+        updateRequest = request;
+        showUpdateRequestSummary(request);
+        try {
+          const submitted = submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, token);
+          // Some legacy parents return undefined after submitting.
+          if (submitted === false) {
+            finishUpdateRequest(request, "failed", "Update request rejected", "The router page rejected the Update request. Check the target and router page capabilities before trying again.");
+            return;
+          }
+        } catch (_) {
+          pauseUpdateMonitoring("Submission status is uncertain. Resume monitoring to check this request before attempting another operation.");
+          return;
+        }
+        startUpdateLogPolling();
+        startPolling();
+      }
 
       function fetchSSHKey() {
         return loadSshKeyIntoModal({ force: true });

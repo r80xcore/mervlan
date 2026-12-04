@@ -6,8 +6,9 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 ui=$root/www/index.html
 asp=$root/mervlan.asp
 handler=$root/functions/service-event-handler.sh
-extract_js_function runUpdateFromModal "$ui" | grep -Fq 'submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, updateRequestToken)'
-! grep -Fq 'repairUpdateComponentsBeforeUpdate' "$ui"
+extract_js_function runUpdateFromModal "$ui" | grep -Fq 'submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, token)'
+grep -Fq 'id="updateRepairMode"' "$ui"
+! grep -Fq 'id="repairBeforeUpdate"' "$ui"
 grep -Fq 'progress.token === token && progress.action === "updateref_vlanmgr"' "$ui"
 grep -Fq 'prefix = mode + prefix + "_" + opts.updateToken' "$asp"
 grep -Fq '"--repair=$_encoded_update_mode"' "$handler"
@@ -22,3 +23,4 @@ HELPERS
 ! decode_update_ref_action updateref_vlanmgr_ak_123456abcdef_h_6465760a
 ! decode_update_ref_action updateref_vlanmgr_xc_123456abcdef_h_646576
 printf '%s\n' 'PASS: Update WebUI sends one validated source, Repair mode and progress token'
+node "$root/dev-tools/tests/local/update_modal_behavior_test.mjs"
