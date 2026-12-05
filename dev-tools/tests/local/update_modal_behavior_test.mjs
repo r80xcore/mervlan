@@ -18,6 +18,7 @@ const source = [
   section(ui, '// === Version/update modal live status', '/* === BEGIN: temporarily disable toggleHelp'),
   section(ui, 'function queueServiceAction(', 'function triggerAction('),
   section(ui, 'function setMaintenanceBusy(', 'function formatBackupSize('),
+  section(ui, 'function makeMaintenanceRequestToken(', 'function validateMaintenanceConfirmationInput('),
   section(ui, 'function startMaintenanceOperation(', 'function refreshBackupInventory('),
   section(ui, 'function openVersionModal(', '// Advanced Port Mapping Override – Modal Logic'),
   section(ui, 'let _releasesData', 'function fetchSSHKey(')
@@ -25,6 +26,8 @@ const source = [
 const parentSource = section(asp, 'function MVM_updateRef(', 'function MVM_hexAscii(');
 const key = 'mervlan.update.request.v1';
 const historical = '2026-12-03 12:00:00 [INFO] MerVLAN update completed successfully. Undo Update is available until the router reboots.\n';
+const updateStart = '2026-12-04 12:06:00 [INFO] Update log policy: preserving existing history (subject to configured log limits).\n';
+const repairSuccess = '[mervlan-lean] SUCCESS elapsed=9s files=41 replaced=0 verified no-op\n';
 const version = text => response('MerVLAN v' + text + '\n');
 const response = (body, status = 200) => ({ ok: status === 200, status, text: async () => body, json: async () => body });
 function deferred() {
@@ -38,10 +41,10 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent = {}, output = [] } = {}) {
   const els = new Map();
   const timers = new Map();
-  const info = { requests: [], restores: 0 };
+  const info = { requests: [], restores: 0, parentReloads: 0, status: [] };
   let timerId = 0;
   let progress = null;
-  let cli = '';
+  let repair = null;
   let vlan = historical;
   let route = () => undefined;
   const element = id => {
@@ -76,9 +79,10 @@ function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent =
     Object.assign(parent, { MVM_SEQUENTIAL_UPDATE: 1, MVM_updateRef: transport.MVM_updateRef });
   }
 
+  const parentWindow = Object.create(parent, { location: { value: { reload() { info.parentReloads++; } } } });
   const context = vm.createContext({
     window: {
-      parent,
+      parent: parentWindow,
       getComputedStyle: el => ({ display: el.style.display || (el.id === 'versionModal' ? 'none' : 'block') }),
       sessionStorage: {
         getItem: name => storage.get(name) ?? null,
@@ -88,7 +92,7 @@ function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent =
       crypto: { getRandomValues: bytes => bytes.fill(++seed) }
     },
     document: { getElementById: element, createElement: () => ({ setAttribute() {}, appendChild() {}, querySelector() { return null; } }) },
-    PATHS: { CLI_LOG: 'tmp/logs/cli_output.json', UPDATE_LOG: 'tmp/logs/vlan_manager.json' },
+    PATHS: { CLI_LOG: 'tmp/logs/cli_output.json', UPDATE_LOG: 'tmp/logs/vlan_manager.json', MAINTENANCE_RESULT: 'tmp/results/maintenance_result.json' },
     Date: class extends Date { static now() { return clock.now; } },
     AbortController,
     async fetch(url) {
@@ -96,8 +100,8 @@ function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent =
       info.requests.push(path);
       const override = route(path);
       if (override !== undefined) return override;
+      if (path.endsWith('-repair.json')) return repair ? response(repair) : response(null, 404);
       if (path.startsWith('tmp/progress/')) return progress ? response(progress) : response(null, 404);
-      if (path.endsWith('cli_output.json')) return response(cli);
       if (path.endsWith('vlan_manager.json')) return response(vlan);
       if (path.includes('/releases')) return response([
         { tag_name: 'v3.0', body: '<b>latest release notes</b>' },
@@ -117,9 +121,11 @@ function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent =
     getIndexHtmlVersion: () => '2.0',
     formatBackupSize: bytes => bytes + ' B',
     ensureConfigViewForModal() {}, settleMaintenanceConfirmation() {}, anchorModalToForm() {},
-    syncInfoLatchVisibility() {}, setMaintenanceStatus() {}, updateBackupActionState() {},
+    syncInfoLatchVisibility() {}, setMaintenanceStatus(message, state) { info.status.push([message, state]); }, updateBackupActionState() {},
     validateManualBackupTag() {}, releaseAnchoredModal() {}, stopPolling() {}, startPolling() {},
     appendCliText() {}, releaseActionLock() {}, stopMaintenancePolling() {},
+    submitMaintenanceThroughParent(method, token) { return parent[method](token); },
+    fetchBackupInventoryFile() { info.restores++; },
     withActionLock: (action, handler) => handler(),
     refreshBackupInventory() { info.restores++; }
   });
@@ -129,7 +135,10 @@ function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent =
     run: code => vm.runInContext(code, context),
     request: () => JSON.parse(storage.get(key) || 'null'),
     setVlan: text => { vlan = text; },
-    setCli: text => { cli = text; },
+    setRepair(phase, message, overrides = {}) {
+      repair = { token: this.request().token + '-repair', action: 'updateref_repair',
+        state: 'running', started_at: 100, phase, message, ...overrides };
+    },
     setProgress: value => { progress = value; },
     setRoute: fn => { route = fn; },
     open() { this.run('openVersionModal()'); },
@@ -154,7 +163,7 @@ function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent =
       await settle();
     },
     async poll(state, which = {}) {
-      if (state) progress = { token: this.request().token, action: 'updateref_vlanmgr', state, ...which };
+      if (state) progress = { token: this.request().token, action: 'updateref_vlanmgr', state, started_at: 100, ...which };
       await this.run('pollUpdateLogOnce()');
     }
   };
@@ -365,17 +374,35 @@ console.log('PASS: same-version Repair, downgrade warning, changelog binding, an
   assert.equal(await b.run('queueServiceAction("unrelated_vlanmgr")'), false);
   assert.equal(b.request().token, token);
 
-  b.setCli('[mervlan-lean] SELECT elapsed=3s files=73 replacements=4 bytes=100\n' +
-    '[mervlan-lean] PUBLISH elapsed=6s replaced=2 verified=2/73\n');
+  b.setRepair('PUBLISH', 'Replaced and verified 2 of 4 selected files.');
   await b.poll('running');
-  assert.match(b.el('updateLogLine').textContent, /2 of 4 replaced.*2 replacements verified.*73 manifest/);
-  b.setCli('[mervlan-lean] STAGING elapsed=3s complete files=17 bytes=512\n');
+  assert.match(b.el('updateLogLine').textContent, /2 of 4 selected files/);
+  b.setRepair('STAGING', 'Staged 17 files. Checking maintenance admission…');
+  const before = b.info.requests.length;
   await b.poll('running');
-  assert.match(b.el('updateLogLine').textContent, /staged 17 components \(512 B\)/);
-  b.setCli('[mervlan-lean] SUCCESS elapsed=9s files=41 replaced=0 verified no-op\n');
+  assert.deepEqual(b.info.requests.slice(before), [
+    'tmp/progress/' + token + '.json', 'tmp/progress/' + token + '-repair.json'
+  ]);
+  assert.match(b.el('updateLogLine').textContent, /Staged 17 files/);
+  const reconnect = browser(b.sameTab);
+  reconnect.open();
+  await settle();
+  reconnect.setRepair('WAIT', 'Waiting for maintenance admission (3s elapsed)…');
+  await reconnect.poll('running');
+  assert.match(reconnect.el('updateLogLine').textContent, /maintenance admission/);
+  assert.equal(b.output.length, 1);
+  for (const overrides of [
+    { token: 'unrelated-repair' }, { action: 'sync_vlanmgr' },
+    { state: 'complete' }, { started_at: 99 }
+  ]) {
+    b.setRepair('SUCCESS', 'Stale or unrelated Repair milestone', overrides);
+    await b.poll('running');
+    assert.doesNotMatch(b.el('updateLogLine').textContent, /Stale or unrelated/);
+  }
+  b.setRepair('SUCCESS', 'Repair verified 41 files. No replacements were needed. Waiting for Update…');
   b.setVlan(historical + '2026-12-04 12:00:10 [INFO] MerVLAN update completed successfully.\n');
   await b.poll('running');
-  assert.match(b.el('updateLogLine').textContent, /verified 41 components.*No replacements/);
+  assert.match(b.el('updateLogLine').textContent, /verified 41 files.*No replacements/);
   assert.equal(b.request().token, token);
   await b.poll('complete', { action: 'sync_vlanmgr' });
   assert.equal(b.request().token, token);
@@ -397,7 +424,7 @@ console.log('PASS: same-version Repair, downgrade warning, changelog binding, an
   b.setRoute(() => undefined);
   b.run('startUpdateLogPolling(true)');
   await settle();
-  b.setVlan(historical + '2026-12-04 12:05:10 [INFO] Update step start: Sync Nodes\n');
+  b.setVlan(historical + repairSuccess + updateStart + '2026-12-04 12:06:10 [INFO] Update step start: Sync Nodes\n');
   await b.poll('running');
   assert.match(b.el('updateLogLine').textContent, /Update step start/);
   await b.poll('complete');
@@ -406,6 +433,8 @@ console.log('PASS: same-version Repair, downgrade warning, changelog binding, an
   assert.equal(b.el('updateOperationSummary').style.display, 'none');
   assert.match(b.el('updateCompleteMessage').textContent, /Check Backups.*confirm whether/);
   assert.equal(b.el('refreshNowBtn').style.display, 'inline-block');
+  b.run('refreshMaintenancePage()');
+  assert.equal(b.info.parentReloads, 1);
   b.run('selectVersionModalTab("restore")');
   assert.equal(b.info.restores, 1);
   assert.equal(b.output.length, 1);
@@ -486,6 +515,7 @@ console.log('PASS: legacy OFF fallback, capable-parent requirement and historica
     '2026-12-04 12:06:01 [INFO] Validating staged files\n');
   await b.poll('running');
   assert.match(b.el('updateLogLine').textContent, /Validating staged files/);
+  assert.ok(!b.info.requests.some(path => path.endsWith('-repair.json')));
 }
 
 for (const mode of ['adaptive', 'full']) {
@@ -497,7 +527,6 @@ for (const mode of ['adaptive', 'full']) {
   b.open();
   b.mode(mode);
   b.el('clearLogsBeforeUpdate').checked = true;
-  b.setCli('old CLI history\n');
   b.setVlan(oldKeep + oldStage + historical + '2026-12-03 12:00:01 [INFO] Later log line\n');
   await b.run('checkForUpdates()');
   await b.submit();
@@ -508,7 +537,7 @@ for (const mode of ['adaptive', 'full']) {
         '[mervlan-lean] SUCCESS elapsed=15s files=44 replaced=0 verified no-op\n'
       : '[mervlan-lean] PUBLISH elapsed=55s replaced=44 verified=44/44\n' +
         '[mervlan-lean] SUCCESS elapsed=60s files=44 backup=repair-1 replaced=44 no Update/Apply invoked\n');
-  b.setCli(repair);
+  b.setRepair('SUCCESS', mode === 'adaptive' ? 'No replacements were needed.' : 'Repair replaced 44 files.');
   b.setVlan('');
   await b.poll('running');
   assert.match(b.el('updateLogLine').textContent, mode === 'adaptive' ? /No replacements/ : /replaced 44/);
@@ -516,19 +545,18 @@ for (const mode of ['adaptive', 'full']) {
   b.setVlan(oldKeep + oldStage);
   await b.poll('running');
   assert.doesNotMatch(b.el('updateLogLine').textContent, /Validating staged files/);
-  b.setCli(repair + oldKeep);
+  b.setVlan(repair + oldKeep + oldStage);
   await b.poll('running');
-  assert.match(b.el('updateLogLine').textContent, /Waiting for current-run log output/);
+  assert.doesNotMatch(b.el('updateLogLine').textContent, /Validating staged files/);
 
-  b.setCli(repair + keep);
-  const replacement = '2026-12-04 12:05:58 [INFO] Update node preflight passed on attempt 1\n' + keep;
+  const replacement = repair + '2026-12-04 12:05:58 [INFO] Update node preflight passed on attempt 1\n' + keep;
   b.setVlan(replacement + keep + stage);
   await b.poll('running');
-  assert.match(b.el('updateLogLine').textContent, /Waiting for current-run log output/);
+  assert.doesNotMatch(b.el('updateLogLine').textContent, /Validating staged files/);
   b.setVlan(replacement + stage);
   b.setRoute(path => path.endsWith('vlan_manager.json') ? response('', 503) : undefined);
   await b.poll('running');
-  assert.match(b.el('updateLogLine').textContent, /Waiting for current-run log output/);
+  assert.doesNotMatch(b.el('updateLogLine').textContent, /Validating staged files/);
   b.setRoute(() => undefined);
   await b.poll('running');
   assert.match(b.el('updateLogLine').textContent, /Validating staged files/);
@@ -565,3 +593,40 @@ console.log('PASS: sequential Clear logs handoff for Adaptive no-op and Full');
   assert.equal(cancelled.request(), null);
 }
 console.log('PASS: clear-log boundaries, failed initial baseline recovery and pre-submission cancellation');
+
+
+{
+  const b = browser();
+  const tokens = [];
+  b.sameTab.parent.MVM_listBackups = token => { tokens.push(token); return true; };
+  const submit = 'startMaintenanceOperation({ parentMethod: "MVM_listBackups", operation: "inventory" })';
+  const refused = deferred();
+  b.setRoute(path => path.endsWith('maintenance_result.json') ? response(null, 404) :
+    path.endsWith('/' + tokens[0] + '.json') ? refused.promise : undefined);
+  assert.equal(b.run(submit), true);
+  await settle();
+  b.run('refreshMaintenancePage()');
+  assert.equal(b.info.parentReloads, 0);
+  assert.equal(b.run('maintenanceBusy'), true, 'missing result is not proof of refusal');
+  refused.resolve(response({
+    request_token: tokens[0], action: 'backupinventory_vlanmgr', status: 'busy',
+    message: 'Another action is already running; try again after it finishes.'
+  }));
+  await settle();
+  assert.equal(b.run('maintenanceBusy'), false);
+  assert.deepEqual(b.info.status.at(-1), ['Another action is already running; try again after it finishes.', 'warning']);
+  b.setRoute(path => path.endsWith('maintenance_result.json') ?
+    response({ request_token: tokens.at(-1), state: 'success' }) : undefined);
+  assert.equal(b.run(submit), true);
+  await settle();
+  assert.equal(tokens.length, 2);
+  assert.notEqual(tokens[0], tokens[1]);
+  assert.equal(b.info.restores, 1);
+  b.run('refreshMaintenancePage()');
+  assert.equal(b.info.parentReloads, 1);
+  for (const id of ['refreshNowBtn', 'maintenanceRefreshBtn']) {
+    assert.match(ui, new RegExp('id="' + id + '" onclick="refreshMaintenancePage\\(\\)"'));
+  }
+  assert.match(asp, /index\.html\?mvm_load=.*MVM_WEB_LOAD_NONCE/);
+}
+console.log('PASS: correlated inventory refusal, manual retry and guarded parent refresh');

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: service-event-handler.sh || version="0.66"                  #
+#          - File: service-event-handler.sh || version="0.68"                  #
 # ============================================================================ #
 # - Purpose:    Event handler for http and service events                      #
 # ============================================================================ #
@@ -919,6 +919,13 @@ dispatch_if_executable() {
   case "$_se_key:${_encoded_update_token:-}" in
     updateref_vlanmgr_*:?*) _se_ack_action=updateref_vlanmgr ;;
   esac
+  # Inventory has a worker result only after admission. Correlate refusals
+  # using the standard dispatcher acknowledgement for its decoded token.
+  case "$_se_key:${1:-}" in
+    backupinventory_vlanmgr_*:inventory)
+      MERV_PROGRESS_TOKEN="${2:-}"
+      _se_ack_action=backupinventory_vlanmgr ;;
+  esac
   _se_progress_action=$_se_key
   if [ "$_se_ack_action" = updateref_vlanmgr ]; then
     _se_progress_action=$_se_ack_action
@@ -998,6 +1005,13 @@ dispatch_if_executable() {
     [ "${_se_cleanup_done:-0}" -eq 0 ] || return "${_se_release_rc:-0}"
     _se_cleanup_done=1
     _se_release_rc=0
+    # Retire only the settled sequential worker's advisory record while
+    # dispatcher ownership still excludes another request.
+    case "$_se_ack_action:${_encoded_update_mode:-}:${_se_worker_pid:-}" in
+      updateref_vlanmgr:adaptive:|updateref_vlanmgr:full:)
+        TMPDIR=/tmp/mervlan_tmp MERV_PROGRESS_ROOT=/tmp/mervlan_tmp/progress \
+          merv_progress_remove "$_encoded_update_token-repair" >/dev/null 2>&1 || : ;;
+    esac
     if ! merv_action_lock_leave "$_se_event_lock" "$_se_event_nonce" "$_se_event_start" "$_se_event_mode" >/dev/null 2>&1; then
       _se_release_rc=1
       logger -t "VLANMgr" "handler: event lock cleanup failed; ownership was not proven"
@@ -1134,7 +1148,7 @@ dispatch_if_executable() {
     _se_release_owner_locks
     _se_release_rc=$?
     if [ "$_se_ack_action" = updateref_vlanmgr ]; then
-      merv_action_progress_fail "Update was interrupted. Review the CLI log and Recovery status."
+      merv_action_progress_fail "Update was interrupted. Review the VLAN Manager log and Recovery status."
     fi
     [ "${_se_repair_deferred:-0}" -eq 1 ] && _se_repair_terminal_progress failed || :
     if [ "${_se_ack_stage:-0}" -eq 1 ] && [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_discard_staged >/dev/null 2>&1; then
@@ -1284,7 +1298,7 @@ dispatch_if_executable() {
     if [ "$_se_script_rc" -eq 0 ] && [ "$_se_release_rc" -eq 0 ]; then
       merv_action_progress_complete "Update completed."
     else
-      merv_action_progress_fail "Update did not complete. Review the CLI log and Recovery status."
+      merv_action_progress_fail "Update did not complete. Review the VLAN Manager log and Recovery status."
     fi
   fi
   # A successful WebUI Save may have published a durable node-settings

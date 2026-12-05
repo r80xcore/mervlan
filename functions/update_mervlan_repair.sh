@@ -32,14 +32,60 @@ RUN_START=$(date +%s 2>/dev/null || printf '0')
 START_ID= REF= SOURCE_KIND= SOURCE_ID= SOURCE_NAME= LOCAL_ARCHIVE= ROOT= COHORT= MANIFEST= STAGE= BACKUP= LEDGER= ARCHIVE=
 BACKUP_ROOT= TXN_DIR= READY_FILE= INDEX_FILE= RECOVERY_HELPER= SOURCE_ROOT=
 BACKUP_HASH_STYLE=
+REPAIR_LOG_PREFIX= REPAIR_LOG_CAPTURE_FAILED=0 UPDATE_LOG_READY=0
+REPAIR_CLI_LOG=/tmp/mervlan_tmp/logs/cli_output.log
+REPAIR_VLAN_LOG=/tmp/mervlan_tmp/logs/vlan_manager.log
+REPAIR_WEB_TOKEN=
+repair_web_progress() {
+  [ -n "$REPAIR_WEB_TOKEN" ] || return 0
+  (
+    TMPDIR=/tmp/mervlan_tmp MERV_PROGRESS_ROOT=/tmp/mervlan_tmp/progress
+    unset LIB_PROGRESS_LOADED
+    . "$MERV_REPAIR_UPDATE_WORK/settings/lib_progress.sh" &&
+      merv_progress_phase "$REPAIR_WEB_TOKEN" updateref_repair 'MerVLAN Repair' "$1" "$2"
+  ) >/dev/null 2>&1 || :
+}
 status() {
+  local now line bytes
   now=$(date +%s 2>/dev/null || printf '%s' "$RUN_START")
-  printf '[mervlan-lean] %s elapsed=%ss %s\n' "$1" "$((now-RUN_START))" "${2:-}" >&2
-  if [ "${UPDATE_LOG_READY:-0}" = 1 ]; then
-    printf '[mervlan-lean] %s elapsed=%ss %s\n' "$1" "$((now-RUN_START))" "${2:-}" >&8
+  line="[mervlan-lean] $1 elapsed=$((now-RUN_START))s ${2:-}"
+  printf '%s\n' "$line" >&2
+  [ -z "${4:-}" ] || repair_web_progress "$1" "$4"
+  if [ "${3:-}" = handoff-failure ]; then
+    safe_chain "${REPAIR_VLAN_LOG%/*}" &&
+      repair_log_append "$REPAIR_VLAN_LOG" "$line" ||
+      logger -t mervlan "$line" || :
+  elif [ "$UPDATE_LOG_READY" -eq 1 ]; then
+    local sink_failed=0
+    repair_log_append "$REPAIR_VLAN_LOG" "$line" || sink_failed=1
+    case "$1" in
+      PREFLIGHT) ;;
+      BACKUP) repair_log_append "$REPAIR_CLI_LOG" "${line%% originalBytes=*}" || sink_failed=1 ;;
+      *) repair_log_append "$REPAIR_CLI_LOG" "$line" || sink_failed=1 ;;
+    esac
+    if [ "$sink_failed" -eq 1 ]; then
+      printf '%s\n' '[mervlan-lean] Repair log sink failed; status recorded on stderr' >&2
+      logger -t mervlan "Repair log sink failed: $line" || :
+    fi
+  elif [ -n "$REPAIR_LOG_PREFIX" ]; then
+    # The file spans bootstrap exec, so check the existing byte count.
+    bytes=$(wc -c <"$REPAIR_LOG_PREFIX" 2>/dev/null) || bytes=65537
+    if [ "$((bytes + ${#line} + 1))" -gt 65536 ] ||
+       ! repair_log_append "$REPAIR_LOG_PREFIX" "$line"; then
+      REPAIR_LOG_CAPTURE_FAILED=1
+      printf '%s\n' '[mervlan-lean] Repair log capture failed: private transcript unavailable or exceeds 64 KiB' >&2
+      logger -t mervlan "$line" || :
+    fi
   fi
+  return 0
+}
+
+repair_log_append() {
+  [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; } &&
+    { printf '%s\n' "$2" >>"$1"; } 2>/dev/null
 }
 stop() { status ERROR "$*"; exit 1; }
+stop_log_handoff() { status ERROR "$*" handoff-failure; exit 1; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 path_present() { exists "$1"; }
 regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
@@ -754,7 +800,8 @@ acquire_with_wait() {
     release && [ "$rc" -eq 2 ] || return 1
     admission_time_left || return 1
     if [ "$blocker" != "$last_blocker" ] || [ "$((admission_now-last_log))" -ge 15 ]; then
-      status WAIT "admission_elapsed=$((admission_now-admission_start))s $blocker"
+      status WAIT "admission_elapsed=$((admission_now-admission_start))s $blocker" '' \
+        "Waiting for maintenance admission ($((admission_now-admission_start))s elapsed)…"
       last_blocker=$blocker last_log=$admission_now
     fi
     sleep 1 || return 1
@@ -1015,7 +1062,8 @@ preflight() {
   tmpfree=$(capacity_kib "$MERV_REPAIR_TMP_ROOT")
   flashfree=$(capacity_kib "$MERV_BASE")
   case "$tmpfree:$flashfree" in *[!0-9:]*|:*|*:) return 1 ;; esac
-  status PREFLIGHT "MemAvailable=${available}KiB tmpFree=${tmpfree}KiB destFree=${flashfree}KiB"
+  status PREFLIGHT "MemAvailable=${available}KiB tmpFree=${tmpfree}KiB destFree=${flashfree}KiB" '' \
+    'Checking memory and free space…'
   [ "$available" -ge "$REPAIR_MIN_AVAILABLE_KIB" ] &&
     [ "$tmpfree" -ge "$REPAIR_MIN_TMP_FREE_KIB" ] &&
     [ "$flashfree" -ge "$REPAIR_MIN_DEST_FREE_KIB" ]
@@ -1096,7 +1144,7 @@ copy_local_archive() {
   status DOWNLOAD "local archive sha256=$SOURCE_ID compressedBytes=$_cla_bytes"
 }
 fetch_archive() {
-  status DOWNLOAD "HTTPS source=$REF; connect<=5s attempt<=18s"
+  status DOWNLOAD "HTTPS source=$REF; connect<=5s attempt<=18s" '' 'Downloading the selected archive…'
   # One attempt: retries to stdout could concatenate distinct responses.
   ( "$MERV_REPAIR_CURL" -fsSL --proto '=https' --proto-redir '=https' \
       --connect-timeout 5 --max-time 18 --max-filesize 8388608 \
@@ -1112,6 +1160,7 @@ fetch_archive() {
   status DOWNLOAD "complete compressedBytes=$bytes"
 }
 validate_archive() {
+  repair_web_progress ARCHIVE 'Validating the selected archive…'
   # Stream cap protects /tmp against a gzip bomb; tar still verifies CRC.
   expanded=$(gzip -dc "$ARCHIVE" 2>/dev/null | head -c 16777217 | wc -c) || return 1
   [ "$expanded" -le 16777216 ] || return 1
@@ -1150,6 +1199,7 @@ validate_archive() {
 }
 stage_files() {
   local size count mode relative from to this
+  repair_web_progress STAGING 'Staging Repair files…'
   size=0; count=0
   while IFS=' ' read -r mode relative; do
     from="$SOURCE_ROOT/$relative"; to="$STAGE/$relative"
@@ -1163,8 +1213,8 @@ stage_files() {
     count=$((count+1))
   done <"$COHORT"
   [ "$count" -eq 58 ] || return 1
-  STAGED_BYTES=$size
-  status STAGING "complete files=$count bytes=$size"
+  STAGED_BYTES=$size STAGED_FILES=$count
+  status STAGING "complete files=$count bytes=$size" '' "Staged $count files. Checking maintenance admission…"
 }
 mode_ok() {
   listing=$(LC_ALL=C ls -ld "$2" 2>/dev/null) || return 1
@@ -1436,6 +1486,7 @@ journal_append() {
   return 0
 }
 backup_files() {
+  repair_web_progress BACKUP 'Preparing a persistent Repair backup…'
   new_transaction || return 1
   printf 'format=1\nstate=prepared\n' >"$LEDGER" || return 1
   chmod 600 "$LEDGER" || return 1
@@ -1508,7 +1559,8 @@ backup_files() {
   sync || return 1
   [ "$(cat "$READY_FILE" 2>/dev/null)" = "$(printf 'format=1\ntxn_id=%s\ncontract_sha256=%s\nindex_sha256=%s\nrecovery_sha256=%s\nfile_count=58' \
     "$TXN_ID" "$_bf_contract_hash" "$_bf_index_hash" "$_bf_helper_hash")" ] || return 1
-  status BACKUP "persistent manifest backup ready originalBytes=$_bf_total id=$TXN_ID"
+  status BACKUP "persistent manifest backup ready originalBytes=$_bf_total id=$TXN_ID" '' \
+    "Repair backup prepared. Preparing to replace $REPLACEMENTS files…"
 }
 backup_verify() {
   [ -d "$TXN_DIR" ] && [ ! -L "$TXN_DIR" ] && [ "$(mode_value "$TXN_DIR")" = drwx------ ] || return 1
@@ -1735,7 +1787,8 @@ select_publication() {
   # Shell read can discard binary bytes. Require the complete backend output
   # to match the validated records byte for byte before accepting selection.
   [ "$_sp_count" -eq 58 ] && cmp -s "$WORK/stage.hashes.expected" "$WORK/stage.hashes" || return 1
-  status SELECT "files=58 replacements=$REPLACEMENTS bytes=$SELECTED_BYTES"
+  status SELECT "files=$_sp_count replacements=$REPLACEMENTS bytes=$SELECTED_BYTES" '' \
+    "Checked $_sp_count files and selected $REPLACEMENTS replacements."
 }
 selective_originals_match() {
   while IFS='|' read -r _som_kind _som_mode _som_size _som_oldhash _som_newhash _som_rel; do
@@ -1881,7 +1934,7 @@ restore_transaction() {
   esac
   destination_states_known || return 1
   owner_ok && admission_runtime_owners "${1:-}" && [ -z "$blocker" ] && scan_processes || return 1
-  status ROLLBACK "restoring transaction=$TXN_ID"
+  status ROLLBACK "restoring transaction=$TXN_ID" '' 'Restoring the original files after a Repair failure…'
   exec 3<"$INDEX_FILE" || return 1
   while IFS=' ' read -r _rt_newmode _rt_rel; do
     IFS='|' read -r _rt_kind _rt_oldmode _rt_size _rt_oldhash _rt_newhash _rt_path <&3 || { exec 3<&-; return 1; }
@@ -1895,7 +1948,8 @@ restore_transaction() {
   [ "$JOURNAL_STATE" = rolled-back ] || journal_append state=rolled-back || return 1
   sync || return 1
   ROLLBACK_OK=1 TX=0
-  status ROLLBACK 'all manifest targets match original bytes, modes and absent states'
+  status ROLLBACK 'all manifest targets match original bytes, modes and absent states' '' \
+    'Repair restored and verified the original files. Waiting for the Update result…'
   return 0
 }
 publish_batch() {
@@ -1931,7 +1985,8 @@ publish_batch() {
     PUBLISHED=$((PUBLISHED + 1))
     VERIFIED=$((VERIFIED + 1))
     if [ $((PUBLISHED % 10)) -eq 0 ] || [ "$PUBLISHED" -eq "$REPLACEMENTS" ]; then
-      status PUBLISH "replaced=$PUBLISHED verified=$VERIFIED/58"
+      status PUBLISH "replaced=$PUBLISHED verified=$VERIFIED/$STAGED_FILES" '' \
+        "Replaced and verified $VERIFIED of $REPLACEMENTS selected files."
     fi
   done
 }
@@ -1978,6 +2033,7 @@ publication_batch_size() {
   fi
 }
 final_verify() {
+  repair_web_progress VERIFY "Verifying all $STAGED_FILES staged files against the installation…"
   owner_ok && scan_processes || return 1
   while IFS=' ' read -r _fv_mode _fv_rel; do
     _fv_target="$MERV_BASE/$_fv_rel" _fv_source="$STAGE/$_fv_rel"
@@ -2049,6 +2105,7 @@ recover_main() {
   return 0
 }
 repair_handoff_write() {
+  [ "$REPAIR_LOG_CAPTURE_FAILED" -eq 0 ] || stop 'Repair log capture failed before bootstrap handoff'
   _rhw_engine="$SOURCE_ROOT/functions/update_mervlan_repair.sh"
   regular "$_rhw_engine" || return 1
   cmp -s "$0" "$_rhw_engine" || {
@@ -2141,7 +2198,7 @@ sequential_state_clear() {
   done
 }
 sequential_prepare() {
-  local rel log=/tmp/mervlan_tmp/logs/cli_output.log
+  local rel log
   sequential_work_valid "$MERV_REPAIR_UPDATE_WORK" &&
     [ "$ACTION_PARENT" -eq 1 ] && sequential_state_clear && prior_transactions_clear || return 1
   grep -Fqx '# MerVLAN sequential Update contract: 1' "$STAGE/functions/update_mervlan.sh" &&
@@ -2160,22 +2217,38 @@ sequential_prepare() {
     safe_chain "$MERV_BASE/${rel%/*}" && regular "$MERV_BASE/$rel" &&
       cmp -s "$MERV_BASE/$rel" "$STAGE/$rel" || { status REFUSED "runtime contract differs: $rel"; return 1; }
   done
-  ensure_dir "${log%/*}" && { ! exists "$log" || regular "$log"; } || return 1
+  [ "$REPAIR_LOG_CAPTURE_FAILED" -eq 0 ] && regular "$REPAIR_LOG_PREFIX" &&
+    [ -r "$REPAIR_LOG_PREFIX" ] || stop 'Repair log capture failed: incomplete private transcript'
+  ensure_dir "${REPAIR_CLI_LOG%/*}" || stop 'Repair log sink failed: unsafe or unavailable log directory'
+  for log in "$REPAIR_CLI_LOG" "$REPAIR_VLAN_LOG"; do
+    { ! exists "$log" || regular "$log"; } && (umask 022; : >>"$log") ||
+      stop 'Repair log sink failed: CLI or VLAN Manager log is unavailable'
+  done
   case "${MERV_REPAIR_UPDATE_LOG_POLICY:-keep}" in
     keep) ;;
     clear)
-      # Use the same log policy implementation as ordinary Update, while
-      # Repair holds the canonical maintenance owner. Keep its shell isolated.
+      for log in "${REPAIR_CLI_LOG%/*}"/*.log; do
+        [ ! -L "$log" ] || stop 'Repair log sink failed: unsafe managed log symlink'
+      done
+      # Use only the staged logger, in a shell isolated from Repair's owners.
       (
         MERV_BASE=$STAGE
         . "$STAGE/settings/log_settings.sh" &&
         log_clear_all
-      ) || return 1 ;;
-    *) return 1 ;;
+      ) || stop 'Repair log clearing failed: log history may be partially cleared' ;;
+    *) stop 'Repair log clearing failed: invalid policy' ;;
   esac
-  exec 8>>"$log" || return 1
+  # Claim the prefix before appending, so Manager can relay an unclaimed
+  # refusal but cannot duplicate a prefix after a partial sink write.
+  mv "$REPAIR_LOG_PREFIX" "$MERV_REPAIR_UPDATE_WORK/repair-publishing.log" ||
+    stop_log_handoff 'Repair log capture failed: could not claim private transcript'
+  REPAIR_LOG_PREFIX=
+  cat "$MERV_REPAIR_UPDATE_WORK/repair-publishing.log" >>"$REPAIR_VLAN_LOG" ||
+    stop_log_handoff 'Repair log sink failed while replaying early diagnostics'
+  rm -f "$MERV_REPAIR_UPDATE_WORK/repair-publishing.log" ||
+    stop_log_handoff 'Repair log capture failed: could not remove published transcript'
   UPDATE_LOG_READY=1
-  status ADMISSION "standalone Repair admitted for ${SOURCE_ID}"
+  status ADMISSION "standalone Repair admitted for ${SOURCE_ID}" '' 'Repair admitted. Checking installed files…'
 }
 sequential_inventory() {
   local mode rel target digest
@@ -2198,11 +2271,11 @@ sequential_proof() {
 repair_run() {
   action_parent_check || {
     status ADMISSION 'admission=action_parent_invalid'
-    stop 'action lock parent is malformed or unauthenticated'
+    stop 'Repair admission refused: action lock parent is malformed or unauthenticated'
   }
-  acquire_with_wait || stop 'action, maintenance or Manager ownership is unavailable'
+  acquire_with_wait || stop 'Repair admission refused: action, maintenance or Manager ownership is unavailable'
   if [ -n "${MERV_REPAIR_UPDATE_WORK:-}" ]; then
-    sequential_prepare || stop 'incompatible previous runtime or unresolved maintenance'
+    sequential_prepare || stop 'Repair runtime compatibility refused: incompatible previous runtime or unresolved maintenance'
   fi
   protected_files || stop 'protected-state snapshot failed'
   SELECTED_BYTES=$STAGED_BYTES
@@ -2213,7 +2286,8 @@ repair_run() {
       preflight && final_verify && owner_ok || stop 'selective no-op verification failed'
       sequential_proof || stop 'could not record the verified Update inputs'
       release || stop 'ownership release failed'
-      status SUCCESS 'files=58 replaced=0 verified no-op'
+      status SUCCESS "files=$STAGED_FILES replaced=0 verified no-op" '' \
+        "Repair verified $STAGED_FILES files. No replacements were needed. Waiting for Update…"
       return 0
     fi
   fi
@@ -2233,7 +2307,7 @@ repair_run() {
   retain_repair_backups || status RETENTION 'cleanup incomplete; committed Repair backup retained'
   owner_ok || stop 'ownership changed before release'
   release || stop 'ownership release failed'
-  status SUCCESS "files=58 backup=$TXN_ID replaced=$PUBLISHED no Update/Apply invoked"
+  status SUCCESS "files=$STAGED_FILES backup=$TXN_ID replaced=$PUBLISHED no Update/Apply invoked" '' "Repair verified $STAGED_FILES files and replaced $PUBLISHED. Waiting for Update…"
 }
 cleanup() {
   _cleanup_rc=$?
@@ -2259,6 +2333,32 @@ cleanup() {
   exit "$_cleanup_rc"
 }
 main() {
+  local web_token
+  case "${1:-}" in
+    recover|--check-repair-state|--check-update-input) ;;
+    *)
+      if [ -n "${MERV_REPAIR_UPDATE_WORK:-}" ]; then
+        REPAIR_LOG_PREFIX="$MERV_REPAIR_UPDATE_WORK/diagnostics"
+      fi ;;
+  esac
+  if [ -n "$REPAIR_LOG_PREFIX" ]; then
+    sequential_work_valid "$MERV_REPAIR_UPDATE_WORK" && regular "$REPAIR_LOG_PREFIX" || {
+      REPAIR_LOG_PREFIX=
+      stop 'Repair log capture failed: invalid private transcript'
+    }
+    web_token=${MERV_REPAIR_WEB_TOKEN:-}
+    web_token=${web_token%-repair}
+    case "$web_token" in
+      ''|*[!0-9a-f]*) ;;
+      *)
+        if [ "${#web_token}" -eq 12 ] && [ "${MERV_REPAIR_WEB_TOKEN:-}" = "$web_token-repair" ] &&
+           safe_chain "$MERV_REPAIR_UPDATE_WORK/settings" &&
+           regular "$MERV_REPAIR_UPDATE_WORK/settings/lib_progress.sh" &&
+           safe_chain /tmp/mervlan_tmp/progress; then
+          REPAIR_WEB_TOKEN=$MERV_REPAIR_WEB_TOKEN
+        fi ;;
+    esac
+  fi
   if [ "${1:-}" != recover ]; then
     case "${FULL-0}" in 0|1) : ;; *) stop 'FULL must be 0 or 1' ;; esac
   fi
@@ -2267,8 +2367,11 @@ main() {
       [ "$#" -eq 1 ] && test_roots_valid && create_recovery_work && prior_transactions_clear
       ;;
     --resolve-update-ref)
-      [ "$#" -eq 2 ] && parse_source "$2" && [ "$SOURCE_KIND" = commit ] &&
-        test_roots_valid && create_work && resolve_source || return 1
+      [ "$#" -eq 2 ] && parse_source "$2" && [ "$SOURCE_KIND" = commit ] ||
+        stop 'Repair resolver refused: invalid source selector'
+      test_roots_valid && create_work || stop 'Repair resolver refused: private workspace unavailable'
+      repair_web_progress RESOLVE 'Resolving the selected Update source…'
+      resolve_source || stop 'Repair resolver failed: source lookup did not return a valid commit'
       printf '%s\n' "$SOURCE_ID"
       ;;
     --check-update-input)

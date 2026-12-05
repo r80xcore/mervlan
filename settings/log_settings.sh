@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: log_settings.sh || version="0.72.0"                   #
+#             - File: log_settings.sh || version="0.72.1"                   #
 # ============================================================================ #
 # - Purpose:    Define logging settings and environment variables used         #
 #               throughout the MerVLAN addon. Enables colored output,          #
@@ -44,11 +44,9 @@ fi
 : "${COLOR:=auto}"                  # auto | always | never
 
 # ========================================================== Log trim settings #
-# Maximum lines to keep per log file (set to 0 to disable trimming)
-: "${LOG_MAX_LINES:=2000}"
-# Maximum bytes to keep per log file (set to 0 to disable byte trimming).
+# LOG_MAX_LINES and LOG_MAX_BYTES override the defaults for every log.
+# Set either to 0 to disable its limit.
 # Both limits apply; the newest complete lines within the tighter limit win.
-: "${LOG_MAX_BYTES:=1048576}"
 # Periodic maintenance interval.  The existing health cron calls the cheap due
 # gate every tick, but trimming runs at most once per interval.
 : "${LOG_MAINT_INTERVAL:=86400}"
@@ -156,8 +154,13 @@ _log_trim_file() {
     [ -z "$_ltf_file" ] && return 0
     [ -f "$_ltf_file" ] || return 0
 
-    _ltf_lines="${LOG_MAX_LINES:-0}"
-    _ltf_bytes="${LOG_MAX_BYTES:-0}"
+    if [ "$_ltf_file" = "$LOG_chan_vlan" ]; then
+        _ltf_lines="${LOG_MAX_LINES:-10000}"
+        _ltf_bytes="${LOG_MAX_BYTES:-2097152}"
+    else
+        _ltf_lines="${LOG_MAX_LINES:-2000}"
+        _ltf_bytes="${LOG_MAX_BYTES:-1048576}"
+    fi
     case "$_ltf_lines" in ''|*[!0-9]*) _ltf_lines=0 ;; esac
     case "$_ltf_bytes" in ''|*[!0-9]*) _ltf_bytes=0 ;; esac
     [ "$_ltf_lines" -gt 0 ] 2>/dev/null || [ "$_ltf_bytes" -gt 0 ] 2>/dev/null || return 0

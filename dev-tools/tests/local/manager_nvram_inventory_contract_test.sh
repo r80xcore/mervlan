@@ -159,6 +159,7 @@ extract_fn "$SNAPSHOT" merv_iface_vid_cache_invalidate "$EXTRACTED/iface-cache-i
 extract_fn "$SNAPSHOT" merv_iface_vid_cache_disable "$EXTRACTED/iface-cache-disable.sh" || fail 'derived cache disable extraction'
 extract_fn "$SNAPSHOT" merv_iface_vid_list "$EXTRACTED/iface-list.sh" || fail 'derived cache list extraction'
 extract_fn "$MANAGER" main "$EXTRACTED/main.sh" || fail 'manager main extraction'
+extract_fn "$MANAGER" apply_log_milestone "$EXTRACTED/apply-log-milestone.sh" || fail 'manager milestone extraction'
 extract_fn "$MANAGER" cleanup_on_exit "$EXTRACTED/cleanup.sh" || fail 'manager cleanup extraction'
 for _manager_fn in \
   normalize_basic normalize_iface normalize_ssid to_lower \
@@ -609,6 +610,7 @@ release_script_lock() { printf 'manager-lock-release\n' >> "$TRACE"; return 0; }
 merv_action_progress_complete() { printf 'progress-complete\n' >> "$TRACE"; }
 merv_action_progress_fail() { printf 'progress-fail:%s\n' "$*" >> "$TRACE"; }
 
+. "$EXTRACTED/apply-log-milestone.sh" || fail 'manager milestone load'
 . "$EXTRACTED/main.sh" || fail 'manager main load'
 . "$EXTRACTED/cleanup.sh" || fail 'manager cleanup load'
 
@@ -635,6 +637,7 @@ else
 fi
 [ "$_attempt_rc" -eq 1 ] || fail "manager failure/cleanup status changed (rc=$_attempt_rc)"
 grep -Fq 'main-rc:1' "$TRACE" || fail 'manager main did not propagate inventory failure rc=1'
+grep -Fxq 'INFO:-c cli,vlan Preparing VLAN apply...' "$TRACE" || fail 'manager did not log its Apply milestone'
 grep -Fq 'NVRAM inventory preflight failed; aborting before topology mutation' "$TRACE" || fail 'manager did not log preflight inventory failure'
 [ ! -e "$TEST_ROOT/topology-mutation" ] || fail 'topology mutation started after inventory failure'
 [ ! -e "$TEST_ROOT/l2-arm" ] || fail 'L2 arming started after inventory failure'

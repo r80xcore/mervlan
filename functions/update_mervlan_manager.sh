@@ -1,5 +1,5 @@
 #!/bin/sh
-# MerVLAN sequential Update manager, version 0.3.
+# MerVLAN sequential Update manager, version 0.5.
 # The action lock spans the request. Each worker owns maintenance in turn.
 
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -10,18 +10,55 @@ updater="$MERV_BASE/functions/update_mervlan.sh"
 repair="$MERV_BASE/functions/update_mervlan_repair.sh"
 maintenance_nonce=
 work=
+work_dir=
 child=
 child_start=
 action_mode=none
 
-refuse() { printf '[MerVLAN Update] %s\n' "$*" >&2; exit 1; }
+vlan_log=/tmp/mervlan_tmp/logs/vlan_manager.log
+wait_message=
+publish_diagnostics() {
+    [ -n "$work_dir" ] && [ -n "$work" ] || return 0
+    [ -e "$work/diagnostics" ] || [ -L "$work/diagnostics" ] || return 0
+    # Refusal and EXIT cleanup share one publication attempt.
+    work_dir=
+    if [ -L "$work/diagnostics" ] || [ ! -f "$work/diagnostics" ] ||
+       ! mv "$work/diagnostics" "$work/manager-publishing.log"; then
+        manager_log 'Update log capture failed: could not claim private diagnostics.'
+    elif ! manager_log_sink || ! cat "$work/manager-publishing.log" >>"$vlan_log"; then
+        manager_log 'Update log sink failed while replaying diagnostics.'
+    elif ! rm -f "$work/manager-publishing.log"; then
+        manager_log 'Update log capture failed: could not remove published diagnostics.'
+    fi
+}
+manager_log_sink() {
+    type merv_owner_lock_path_chain_safe >/dev/null 2>&1 &&
+        merv_owner_lock_path_chain_safe "${vlan_log%/*}" &&
+        mkdir -p "${vlan_log%/*}" && [ ! -L "$vlan_log" ] &&
+        { [ ! -e "$vlan_log" ] || [ -f "$vlan_log" ]; } &&
+        (umask 022; : >>"$vlan_log") 2>/dev/null
+}
+manager_log() {
+    local line="[MerVLAN Update] $*"
+    printf '%s\n' "$line" >&2
+    if ! manager_log_sink || ! printf '%s\n' "$line" >>"$vlan_log"; then
+        logger -t mervlan "$line" || :
+    fi
+}
+refuse() {
+    publish_diagnostics
+    [ -z "$wait_message" ] || manager_log "$wait_message"
+    manager_log "$*"
+    exit 1
+}
 
 if [ "${1:-}" = --start-repaired-update ]; then
-    work=$2
+    launch_work=$2
     shift 2
-    [ "$0" = "$work/launch.sh" ] && [ ! -L "$work" ] &&
-        [ "$(LC_ALL=C ls -ld "$work" | cut -c1-10)" = drwx------ ] ||
+    [ "$0" = "$launch_work/launch.sh" ] && [ ! -L "$launch_work" ] &&
+        [ "$(LC_ALL=C ls -ld "$launch_work" | cut -c1-10)" = drwx------ ] ||
         refuse 'Invalid private Update launch.'
+    work=$launch_work
     # The previously admitted owner and identity code is used only to obtain
     # the lock. The fresh updater loads all of its own repaired libraries.
     . "$work/settings/lib_identity.sh" &&
@@ -31,7 +68,7 @@ if [ "${1:-}" = --start-repaired-update ]; then
     trap '
         if [ -n "$maintenance_nonce" ]; then
             merv_owner_lock_release "$maintenance_lock" "$maintenance_nonce" ||
-                printf "%s\n" "Update launcher could not reconcile its owner." >&2
+                manager_log "Update launcher could not reconcile its owner."
         fi
     ' EXIT
     trap 'exit 129' HUP
@@ -115,7 +152,8 @@ enter_update_action() {
         [ "${#now}" -le 9 ] || return 1
         if [ -z "$started" ]; then
             started=$now
-            printf '[MerVLAN Update] Waiting for a verified action owner to release admission.\n' >&2
+            wait_message='Waiting for a verified action owner to release admission.'
+            printf '[MerVLAN Update] %s\n' "$wait_message" >&2
         fi
         [ "$now" -ge "$started" ] || return 1
         [ "$((now - started))" -lt 120 ] || refuse 'Timed out waiting for the action owner after 120 seconds.'
@@ -135,9 +173,17 @@ action_mode=$MERV_ACTION_LOCK_MODE action_nonce=$MERV_ACTION_LOCK_NONCE action_s
 cleanup() {
     cleanup_status=$?
     trap - EXIT
-    if [ -n "$work" ]; then rm -rf "$work" || cleanup_status=1; fi
+    publish_diagnostics
+    if [ -n "$work" ]; then
+        if [ -e "$work/diagnostics" ] || [ -L "$work/diagnostics" ] ||
+           [ -f "$work/repair-publishing.log" ] || [ -f "$work/manager-publishing.log" ]; then
+            manager_log "Update diagnostic evidence retained in $work."
+        else
+            rm -rf "$work" || cleanup_status=1
+        fi
+    fi
     merv_action_lock_leave "$action_lock" "$action_nonce" "$action_start" "$action_mode" ||
-        { printf '%s\n' 'Update action-owner cleanup failed.' >&2; cleanup_status=1; }
+        { manager_log 'Update action-owner cleanup failed.'; cleanup_status=1; }
     exit "$cleanup_status"
 }
 interrupt() {
@@ -148,6 +194,8 @@ interrupt() {
         fi
         wait "$child" 2>/dev/null || :
     fi
+    publish_diagnostics
+    manager_log "Sequential Update interrupted (status $1)."
     exit "$1"
 }
 trap cleanup EXIT
@@ -161,6 +209,13 @@ case "$work_epoch" in ''|*[!0-9]*) refuse 'Invalid workspace clock.' ;; esac
 work_dir=/tmp/mervlan-sequential-update.$$.$work_epoch
 (umask 077; mkdir "$work_dir") || refuse 'Cannot allocate private Update inputs.'
 work=$work_dir
+(umask 077; set -C
+    {
+        if [ -n "$wait_message" ]; then printf '[MerVLAN Update] %s\n' "$wait_message"; fi
+        printf '[MerVLAN Update] Starting %s Repair and Update (logs=%s).\n' "$mode" "$log_policy"
+    } >"$work/diagnostics"
+) || refuse 'Update log capture failed: could not initialize private diagnostics.'
+wait_message=
 merv_owner_lock_path_chain_safe "$MERV_BASE/functions" &&
     [ ! -L "$repair" ] && [ -f "$repair" ] &&
     mkdir "$work/settings" && cp "$0" "$work/launch.sh" && cp "$repair" "$work/repair.sh" ||
@@ -170,6 +225,20 @@ for library in lib_identity.sh lib_owner_lock.sh lib_action_lock.sh; do
     cp "$MERV_BASE/settings/$library" "$work/settings/$library" || refuse 'Could not prepare the owner reader.'
 done
 
+# Snapshot the optional writer alongside the bootstrap. Repair receives a
+# separate progress token and can publish only milestones under that token.
+repair_token=
+case "${MERV_PROGRESS_TOKEN:-}" in
+    ''|*[!0-9a-f]*) ;;
+    *)
+        if [ "$action_mode" = parent ] && [ "${#MERV_PROGRESS_TOKEN}" -eq 12 ] &&
+           merv_owner_lock_path_chain_safe "$MERV_BASE/settings" &&
+           [ -f "$MERV_BASE/settings/lib_progress.sh" ] && [ ! -L "$MERV_BASE/settings/lib_progress.sh" ] &&
+           cp "$MERV_BASE/settings/lib_progress.sh" "$work/settings/lib_progress.sh"; then
+            repair_token="$MERV_PROGRESS_TOKEN-repair"
+        fi ;;
+esac
+
 if [ -n "$archive" ]; then
     archive_parent=${archive%/*}
     merv_owner_lock_path_chain_safe "${archive_parent:-/}" && [ ! -L "$archive" ] &&
@@ -177,7 +246,8 @@ if [ -n "$archive" ]; then
         refuse 'Could not freeze the local archive.'
     set -- local "$work/source.tar.gz"
 else
-    commit=$(env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin MERV_BASE="$MERV_BASE" \
+    commit=$(env -i MERV_REPAIR_UPDATE_WORK="$work" MERV_REPAIR_WEB_TOKEN="$repair_token" \
+        PATH=/sbin:/bin:/usr/sbin:/usr/bin MERV_BASE="$MERV_BASE" \
         /bin/sh "$work/repair.sh" --resolve-update-ref "$ref") || refuse 'Could not resolve the selected commit.'
     [ "${#commit}" -eq 40 ] || refuse 'Invalid source commit.'
     case "$commit" in *[!0-9a-f]*) refuse 'Invalid source commit.' ;; esac
@@ -191,8 +261,7 @@ run_worker() {
     env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin MERV_BASE="$MERV_BASE" \
         MERV_ACTION_LOCK_PARENT_HELD=1 MERV_ACTION_LOCK_PARENT_PID="$MERV_ACTION_LOCK_PARENT_PID" \
         MERV_ACTION_LOCK_PARENT_START="$MERV_ACTION_LOCK_PARENT_START" \
-        MERV_ACTION_LOCK_PARENT_NONCE="$MERV_ACTION_LOCK_PARENT_NONCE" \
-        MERV_PROGRESS_TOKEN="${MERV_PROGRESS_TOKEN:-}" "$@" &
+        MERV_ACTION_LOCK_PARENT_NONCE="$MERV_ACTION_LOCK_PARENT_NONCE" "$@" &
     child=$!
     child_start=$(merv_identity_proc_start "$child" 2>/dev/null) || child_start=
     worker_status=0
@@ -202,6 +271,7 @@ run_worker() {
 }
 
 run_worker FULL="$full" MERV_REPAIR_UPDATE_WORK="$work" MERV_REPAIR_UPDATE_LOG_POLICY="$log_policy" \
+    MERV_REPAIR_WEB_TOKEN="$repair_token" \
     /bin/sh "$work/repair.sh" "$@" || refuse 'Repair did not complete successfully. Update did not start.'
 if [ "$1" != local ]; then set -- update "$1"; fi
 run_worker MERV_UPDATE_PAYLOAD_REF="$ref" \

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.117"                  #
+#                - File: update_mervlan.sh || version="0.119"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -242,6 +242,57 @@ update_record_phase() {
 	return 0
 }
 
+update_log_prefix_dir=
+update_log_prefix_bytes=0
+
+update_early_log() {
+	local _uel_level="$1"
+	shift
+	if [ -z "${update_log_prefix_dir:-}" ]; then
+		"$_uel_level" -c cli,vlan "$@"
+		return
+	fi
+	local _uel_bytes LC_ALL=C
+	# The shared logger writes a 19-byte timestamp and a marked record.
+	_uel_bytes=$((${#1} + ${#_uel_level} + 24))
+	# Only the logger sees the channel override. Keep one copy for both sinks.
+	if [ "$((update_log_prefix_bytes + _uel_bytes))" -gt 65536 ]; then
+		fail_update log-capture "Update log capture failed: early diagnostics exceeded 64 KiB ($(printf '%.256s' "$1"))"
+	fi
+	# A signal trap in the parent must still see the public destinations.
+	(LOG_chan_vlan="$update_log_prefix_dir/log"; "$_uel_level" -c vlan "$@")
+	update_log_prefix_bytes=$((update_log_prefix_bytes + _uel_bytes))
+}
+
+update_log_sink_ready() {
+	merv_owner_lock_path_chain_safe "${1%/*}" &&
+		mkdir -p "${1%/*}" &&
+		[ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; } &&
+		(umask 022; : >>"$1") 2>/dev/null
+}
+
+update_publish_log_prefix() {
+	local _upl_dir="$update_log_prefix_dir" _upl_sink _upl_failed=0 _upl_marker=
+	update_log_prefix_dir=
+	if [ "${1:-}" = cleared ]; then
+		_upl_marker="$(date '+%Y-%m-%d %H:%M:%S') [INFO] Existing MerVLAN log history cleared by update policy; complete update log begins here"
+	fi
+	for _upl_sink in "$LOG_chan_cli" "$LOG_chan_vlan"; do
+		if ! update_log_sink_ready "$_upl_sink" ||
+		   ! { { [ -z "$_upl_marker" ] || printf '%s\n' "$_upl_marker"; } &&
+			cat "$_upl_dir/log"; } >>"$_upl_sink"; then
+			_upl_failed=1
+		fi
+	done
+	if [ "$_upl_failed" -eq 0 ]; then
+		rm -f "$_upl_dir/log" && rmdir "$_upl_dir"
+	else
+		printf '%s\n' "Update log sink failed: diagnostics retained at $_upl_dir/log" >&2
+		logger -t mervlan "Update log sink failed: diagnostics retained at $_upl_dir/log"
+		return 1
+	fi
+}
+
 update_wait_for_runtime_idle() {
 	_update_idle_max="${1:-${MERV_UPDATE_QUIESCE_WAIT_SEC:-180}}"
 	_update_idle_elapsed=0
@@ -250,19 +301,19 @@ update_wait_for_runtime_idle() {
 	# classifiers are unavailable, the updater cannot prove that runtime work
 	# and DHCP/observation handoffs are idle, so it must stop before teardown.
 	type merv_owner_lock_state >/dev/null 2>&1 || {
-		error -c cli,vlan "Update cannot quiesce safely: runtime lock classifier is unavailable"
+		update_early_log error "Update cannot quiesce safely: runtime lock classifier is unavailable"
 		return 1
 	}
 	type merv_observation_wait_idle >/dev/null 2>&1 || {
-		error -c cli,vlan "Update cannot quiesce safely: observation idle classifier is unavailable"
+		update_early_log error "Update cannot quiesce safely: observation idle classifier is unavailable"
 		return 1
 	}
 	type merv_dhcp_hold_status >/dev/null 2>&1 || {
-		error -c cli,vlan "Update cannot quiesce safely: DHCP handoff classifier is unavailable"
+		update_early_log error "Update cannot quiesce safely: DHCP handoff classifier is unavailable"
 		return 1
 	}
 	type merv_update_maintenance_lock_state >/dev/null 2>&1 || {
-		error -c cli,vlan "Update cannot quiesce safely: maintenance lock classifier is unavailable"
+		update_early_log error "Update cannot quiesce safely: maintenance lock classifier is unavailable"
 		return 1
 	}
 	_update_maintenance_owned=0
@@ -283,11 +334,11 @@ update_wait_for_runtime_idle() {
 			_update_maintenance_state=$(merv_update_maintenance_lock_state 2>/dev/null)
 			_update_maintenance_state_rc=$?
 			[ "$_update_maintenance_state_rc" -eq 0 ] || {
-				error -c cli,vlan "Update cannot classify the maintenance owner state"
+				update_early_log error "Update cannot classify the maintenance owner state"
 				return 1
 			}
 			[ -n "$_update_maintenance_state" ] || {
-				error -c cli,vlan "Update received an empty maintenance owner state"
+				update_early_log error "Update received an empty maintenance owner state"
 				return 1
 			}
 			case "$_update_maintenance_state" in
@@ -309,13 +360,13 @@ update_wait_for_runtime_idle() {
 			_update_lock_state=$(merv_owner_lock_state "$_update_lock" 2>/dev/null)
 			_update_lock_state_rc=$?
 			[ "$_update_lock_state_rc" -eq 0 ] || {
-				error -c cli,vlan "Update cannot classify runtime lock $_update_lock"
+				update_early_log error "Update cannot classify runtime lock $_update_lock"
 				return 1
 			}
 			case "$_update_lock_state" in
 				live) _update_busy="1" ;;
 				dead|reused) : ;;
-				*) error -c cli,vlan "Update cannot classify runtime lock $_update_lock"; return 1 ;;
+				*) update_early_log error "Update cannot classify runtime lock $_update_lock"; return 1 ;;
 				esac
 		done
 		# The service-event global action lock uses the canonical owner record, but
@@ -353,11 +404,11 @@ update_wait_for_runtime_idle() {
 		fi
 		[ "$_update_busy" = "0" ] && return 0
 		[ "$_update_idle_elapsed" -lt "$_update_idle_max" ] || {
-			error -c cli,vlan "Update quiesce timed out after ${_update_idle_max}s while runtime protection was active"
+			update_early_log error "Update quiesce timed out after ${_update_idle_max}s while runtime protection was active"
 			return 1
 		}
 		[ $((_update_idle_elapsed % 10)) -eq 0 ] &&
-			info -c cli,vlan "Update waiting for active manager/guard work to finish (${_update_idle_elapsed}s/${_update_idle_max}s)"
+			update_early_log info "Update waiting for active manager/guard work to finish (${_update_idle_elapsed}s/${_update_idle_max}s)"
 		sleep 2
 		_update_idle_elapsed=$((_update_idle_elapsed + 2))
 	done
@@ -373,7 +424,7 @@ update_preflight_nodes_with_retry() {
 	_update_node_attempt=1
 	while :; do
 		if "${1:-merv_ssh_preflight_configured_nodes}"; then
-			info -c cli,vlan "Update node preflight passed on attempt $_update_node_attempt"
+			update_early_log info "Update node preflight passed on attempt $_update_node_attempt"
 			return 0
 		fi
 		_update_node_reason="${MERV_SSH_LAST_REASON:-${MERV_SSH_TRUST_LAST_REASON:-preflight-failed}}"
@@ -381,18 +432,18 @@ update_preflight_nodes_with_retry() {
 		case "$_update_node_reason" in
 			unreachable|timeout|refused|no-route)
 				if [ "$_update_node_elapsed" -ge "$_update_node_max" ] 2>/dev/null; then
-					error -c cli,vlan "Update node preflight exhausted its ${_update_node_max}s retry window: $_update_node_detail"
+					update_early_log error "Update node preflight exhausted its ${_update_node_max}s retry window: $_update_node_detail"
 					return 1
 				fi
 				_update_node_sleep=$((_update_node_max - _update_node_elapsed))
 				[ "$_update_node_interval" -lt "$_update_node_sleep" ] && _update_node_sleep="$_update_node_interval"
-				info -c cli,vlan "Update node preflight transient failure ($_update_node_reason); retrying in ${_update_node_sleep}s (elapsed ${_update_node_elapsed}s/${_update_node_max}s)"
+				update_early_log info "Update node preflight transient failure ($_update_node_reason); retrying in ${_update_node_sleep}s (elapsed ${_update_node_elapsed}s/${_update_node_max}s)"
 				sleep "$_update_node_sleep"
 				_update_node_elapsed=$((_update_node_elapsed + _update_node_sleep))
 				_update_node_attempt=$((_update_node_attempt + 1))
 				;;
 			*)
-				error -c cli,vlan "Update node preflight stopped without retry: $_update_node_detail (reason=$_update_node_reason)"
+				update_early_log error "Update node preflight stopped without retry: $_update_node_detail (reason=$_update_node_reason)"
 				return 1
 				;;
 		esac
@@ -451,9 +502,18 @@ update_mark_recovery_required() {
 }
 
 fail_update() {
+	if [ -n "${update_log_prefix_dir:-}" ]; then
+		update_publish_log_prefix || :
+	fi
 	block="$1"
 	shift
 	detail="$*"
+	if [ "$block" = log-sink ]; then
+		printf '%s\n' "$detail" >&2
+		local LOG_chan_cli="$LOG_chan_cli" LOG_chan_vlan="$LOG_chan_vlan"
+		update_log_sink_ready "$LOG_chan_cli" || LOG_chan_cli=/dev/null
+		update_log_sink_ready "$LOG_chan_vlan" || LOG_chan_vlan=/dev/null
+	fi
 
 	# Rejected pre-admission invocations are not allowed to write an Update
 	# journal, quiesce state, rollback marker, or recovery result belonging to a
@@ -940,8 +1000,8 @@ update_check_jffs_health() {
 		_update_jffs_fs=$(awk '$2 == "/jffs" { print $3; exit }' /proc/mounts 2>/dev/null)
 		case "$_update_jffs_fs" in
 			jffs2|ubifs|overlay) ;;
-			'') warn -c cli,vlan "JFFS mount entry was not visible; continuing with path and write checks" ;;
-			*) warn -c cli,vlan "JFFS mount reports filesystem=$_update_jffs_fs; continuing with path and write checks" ;;
+			'') update_early_log warn "JFFS mount entry was not visible; continuing with path and write checks" ;;
+			*) update_early_log warn "JFFS mount reports filesystem=$_update_jffs_fs; continuing with path and write checks" ;;
 		esac
 	fi
 	mkdir -p "$MERV_STATE_ROOT" 2>/dev/null || return 1
@@ -951,7 +1011,7 @@ update_check_jffs_health() {
 	rm -f "$_update_jffs_probe" 2>/dev/null || return 1
 	if type dmesg >/dev/null 2>&1; then
 	_update_jffs_warning=$(dmesg 2>/dev/null | grep -i 'jffs2' | grep -i 'crc\|error\|bad' | tail -n 3 | tr '\n' ';')
-		[ -z "$_update_jffs_warning" ] || warn -c cli,vlan "Historical/current JFFS kernel warnings detected; inspect before Update: $_update_jffs_warning"
+		[ -z "$_update_jffs_warning" ] || update_early_log warn "Historical/current JFFS kernel warnings detected; inspect before Update: $_update_jffs_warning"
 	fi
 	return 0
 }
@@ -1255,7 +1315,7 @@ merge_settings_json() {
 	cnt="${MERV_SETTINGS_MERGE_EXTRACTED:-0}"
 	[ -n "$cnt" ] || cnt=0
 	if [ "$cnt" -gt 0 ] 2>/dev/null; then
-		info -c cli,vlan "settings.json merge: extracted $cnt scalar values"
+		info -c vlan "settings.json merge: extracted $cnt scalar values"
 	else
 		warn -c cli,vlan "settings.json merge: extracted 0 values (old file format mismatch?)"
 	fi
@@ -1477,6 +1537,9 @@ cleanup_tmp() {
 update_cleanup_on_exit() {
 	_update_exit_prior_rc=$?
 	trap - EXIT
+	if [ -n "${update_log_prefix_dir:-}" ]; then
+		update_publish_log_prefix || :
+	fi
 	cleanup_tmp "$_update_exit_prior_rc" || :
 	# cleanup_tmp sets this flag independently of the original action status.
 	# Preserve an existing failure/signal code; turn prior success into failure
@@ -1493,6 +1556,9 @@ handle_update_signal() {
 	[ "$UPDATE_SIGNAL_HANDLING" = "0" ] || exit "$_update_signal_status"
 	UPDATE_SIGNAL_HANDLING="1"
 	trap - INT TERM
+	if [ -n "${update_log_prefix_dir:-}" ]; then
+		update_publish_log_prefix || :
+	fi
 	warn -c cli,vlan "Update interrupted; stopping safely"
 	_update_signal_pool_ready="1"
 	if ! update_abort_node_pool; then
@@ -1724,6 +1790,19 @@ if [ -n "$_update_start_nonce" ]; then
 	}
 fi
 
+if [ "$UPDATE_LOG_POLICY" = clear ]; then
+	type log_clear_all >/dev/null 2>&1 ||
+		fail_update logs "Update log clearing failed: shared helper unavailable"
+	_update_prefix_dir="$TMP_DIR/$UPDATE_RUN_ID.logs"
+	if ! merv_owner_lock_path_chain_safe "$TMP_DIR" ||
+	   ! mkdir -p "$TMP_DIR" || ! (umask 077; mkdir "$_update_prefix_dir"); then
+		fail_update log-capture "Update log capture failed: private directory unavailable"
+	fi
+	update_log_prefix_dir=$_update_prefix_dir
+	(umask 077; : >"$update_log_prefix_dir/log") ||
+		fail_update log-capture "Update log capture failed: private file unavailable"
+fi
+
 # Read the external GUI ref only after the maintenance lock is owned.  The
 # helper records a private ledger entry instead of deleting/re-writing the
 # Merlin-owned custom_settings.txt transport file.
@@ -1731,7 +1810,7 @@ if [ "$MODE" = "update" ] && [ "$UPDATE_LEGACY_FALLBACK" = "1" ]; then
 	consume_gui_update_ref
 	_gui_ref_status=$?
 	case "$_gui_ref_status" in
-		0) CHANNEL="$GUI_UPDATE_REF"; info -c cli,vlan "Using one-shot GUI update ref: $CHANNEL" ;;
+		0) CHANNEL="$GUI_UPDATE_REF"; update_early_log info "Using one-shot GUI update ref: $CHANNEL" ;;
 		1) ;;
 		2) fail_update cli "Could not safely consume the pending GUI update ref" ;;
 		*) fail_update cli "Rejected invalid pending GUI update ref" ;;
@@ -1745,22 +1824,7 @@ if [ "$MODE" = "update" ] &&
 	fail_update ssh_trust "Update blocked before mutation: complete node preflight failed (${MERV_SSH_LAST_REASON:-${MERV_SSH_TRUST_LAST_REASON:-unknown}})"
 fi
 
-# Apply the selected policy only after the shared maintenance lock is owned, so
-# log clearing and update execution are one ordered transaction.  Truncate in
-# place to preserve the public symlink targets.
-if [ "$UPDATE_LOG_POLICY" = "clear" ]; then
-	if type log_clear_all >/dev/null 2>&1; then
-		log_clear_all || fail_update logs "Could not clear existing MerVLAN logs"
-	else
-		mkdir -p "${LOGROOT:-/tmp/mervlan_tmp/logs}" 2>/dev/null || \
-			fail_update logs "Could not prepare the MerVLAN log directory"
-		for _update_log in "${LOGROOT:-/tmp/mervlan_tmp/logs}"/*.log; do
-			[ -f "$_update_log" ] || continue
-			: > "$_update_log" 2>/dev/null || fail_update logs "Could not clear ${_update_log##*/}"
-		done
-	fi
-	info -c cli,vlan "Existing MerVLAN log history cleared by update policy; complete update log begins here"
-else
+if [ "$UPDATE_LOG_POLICY" = keep ]; then
 	info -c cli,vlan "Update log policy: preserving existing history (subject to configured log limits)"
 fi
 
@@ -2111,11 +2175,11 @@ if [ "$UPDATE_SOURCE" = "remote" ]; then
 			esac ;;
 	esac
 	GITHUB_URL="https://codeload.github.com/r80xcore/mervlan/tar.gz/$GITHUB_REF"
-	info -c cli,vlan "Using Git ref: $GITHUB_REF"
+	update_early_log info "Using Git ref: $GITHUB_REF"
 else
 	GITHUB_REF="local"
 	GITHUB_URL=""
-	info -c cli,vlan "Using local update archive source"
+	update_early_log info "Using local update archive source"
 fi
 
 # ========================================================================== #
@@ -2162,9 +2226,34 @@ fi
 UPDATE_QUIESCE_ACTIVE="1"
 update_record_phase quiescing || fail_update journal "Could not persist the quiescing Update journal"
 if ! update_wait_for_runtime_idle; then
-	fail_update quiescing "Active MerVLAN runtime work did not reach a safe idle state"
+	fail_update quiescing "Update admission refused: active MerVLAN runtime work did not reach a safe idle state"
 fi
 update_record_phase quiesced || fail_update journal "Could not persist the quiesced Update journal"
+
+if [ "$UPDATE_LOG_POLICY" = clear ]; then
+	[ -f "$update_log_prefix_dir/log" ] && [ ! -L "$update_log_prefix_dir/log" ] &&
+		_update_prefix_size=$(wc -c <"$update_log_prefix_dir/log") &&
+		[ "$_update_prefix_size" -eq "$update_log_prefix_bytes" ] 2>/dev/null ||
+		fail_update log-capture "Update log capture failed: incomplete early diagnostics"
+	for _update_sink in "$LOG_chan_cli" "$LOG_chan_vlan"; do
+		case "${_update_sink%/*}:${_update_sink##*/}" in
+			"$LOGROOT":*.log) ;;
+			*) fail_update log-sink "Update log sink failed: destination outside managed logs" ;;
+		esac
+	done
+	for _update_sink in "$LOGROOT"/*.log; do
+		[ ! -L "$_update_sink" ] || fail_update log-sink "Update log sink failed: unsafe managed log symlink"
+	done
+	update_log_sink_ready "$LOG_chan_cli" && update_log_sink_ready "$LOG_chan_vlan" ||
+		fail_update log-sink "Update log sink failed: CLI or VLAN Manager log is unavailable"
+	merv_update_owner_context_valid ||
+		fail_update lock "Update admission refused: Maintenance owner changed before clearing"
+	# A redirection error in the shared shell helper must not bypass cleanup.
+	(log_clear_all) || fail_update logs "Update log clearing failed: log history may be partially cleared"
+	update_publish_log_prefix cleared ||
+		fail_update log-sink "Update log sink failed while replaying early diagnostics"
+fi
+
 
 
 # ========================================================================== #
@@ -2329,7 +2418,7 @@ info -c cli,vlan "#################################################"
 
 	update_filter_source_tree "$topdir" || \
 		fail_update extracting "Could not filter developer-only files from the update payload"
-	info -c cli,vlan "Update payload filtered: dev-tools=${UPDATE_PAYLOAD_DEV_TOOLS:-0}"
+	info -c vlan "Update payload filtered: dev-tools=${UPDATE_PAYLOAD_DEV_TOOLS:-0}"
 	UPDATE_EXTRACTED_KB=$(update_path_size_kb "$topdir")
 update_require_space_kb "$TMP_DIR" "$UPDATE_EXTRACTED_KB" "temporary update staging"
 cp -a "$topdir"/. "$STAGE_DIR"/ 2>/dev/null || \
@@ -2377,7 +2466,7 @@ if ! update_cleanup_tree "$UPDATE_BACKUP_SOURCE_DIR" ||
 	fail_update backing_up "Could not prepare the filtered pre-update rollback source"
 fi
 UPDATE_BACKUP_SOURCE_KB=$(update_path_size_kb "$UPDATE_BACKUP_SOURCE_DIR")
-info -c cli,vlan "Pre-update rollback payload filtered to ${UPDATE_BACKUP_SOURCE_KB} KB"
+info -c vlan "Pre-update rollback payload filtered to ${UPDATE_BACKUP_SOURCE_KB} KB"
 update_require_space_kb "$MERVLAN_BACKUP_DIR" "$UPDATE_BACKUP_SOURCE_KB" "persistent backup" "$UPDATE_JFFS_RESERVE_KB"
 UPDATE_BACKUP_ARCHIVE_OK=0
 if ! create_durable_preupdate_backup "$UPDATE_BACKUP_SOURCE_DIR"; then

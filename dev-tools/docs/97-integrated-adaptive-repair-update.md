@@ -151,6 +151,62 @@ cohort. After verifying the installed identities and clear Recovery state,
 use that same source for standalone and sequential overlap qualification
 against the existing five-minute health cron.
 
+### Update log policy
+
+Repair Off checks configured-node trust before acquiring the right to clear
+logs. It prepares its normal Update workspace and waits for runtime work to
+drain, then revalidates its Maintenance owner before applying Clear. Early
+Update records are captured using a private logging channel and replayed to both
+public logs. Refusal or interruption before Clear appends the captured diagnostics
+to the existing history.
+
+Sequential Repair applies the requested policy after ownership admission and
+staged compatibility verification, including Adaptive no-op. It publishes the
+Manager and Repair prefix to the VLAN Manager log, then appends live Repair
+status records by path. The ordinary Update that follows runs with
+`--logs=keep`. Manager publishes early refusals if Repair did not claim the
+prefix. Standalone Repair continues to report through stderr with no dependency
+on installed logging libraries.
+
+Temporary prefixes are limited to 64 KiB. Overflow blocks Clear and reports
+the capture failure. A partially failed clear is reported without retry.
+The first CLI line after sequential Clear is the existing Repair admission
+marker. The ordinary Clear marker remains the first line after its truncation.
+Default maintenance limits are 10,000 lines and 2 MiB for the VLAN Manager
+log and 2,000 lines and 1 MiB for other logs. `LOG_MAX_LINES` and
+`LOG_MAX_BYTES` still override the corresponding limit across channels.
+
+Sequential WebUI Repair uses the existing transient progress directory. The
+manager gives Repair a derived `<update-token>-repair` token and a private copy
+of the progress writer. The running-only record contains selected milestones
+and counts, including steps before admission. The browser checks the
+dispatcher record first and reads the Repair record while Repair runs. After
+success it follows the VLAN Manager log at the Repair-to-Update boundary.
+Reloading the parent page resumes monitoring from the stored request. The
+dispatcher remains responsible for terminal completion. Once the sequential
+worker exits or is reaped after a handled interruption, the dispatcher
+best-effort removes the derived record before releasing ownership. Uncatchable
+termination can leave an orphan under the existing crash semantics.
+
+For L4 native migration, settle any active Recovery state, then install the
+exact candidate with ordinary Update in Repair OFF mode. Verify the installed
+Repair and Manager bootstraps and guarded runtime against the candidate archive
+before choosing Adaptive or Full against that same source. Reload the ASUSWRT
+parent page to load the updated iframe. A refused backup inventory request
+uses the token-scoped dispatcher acknowledgement. Check Backups starts a fresh
+request once the owner has released admission.
+
+Repair keeps resource measurements and backup identifiers in the VLAN Manager
+log. The CLI shows Repair milestones and retains the admission and success
+markers. Update logs Sync readiness and result verification even when it runs
+Sync without a web progress token. The existing Sync relay reads the worker's
+VLAN log so file details reach the primary diagnostic log. Ordinary Update
+reinstalls and verifies the runtime. VLAN Apply logs its own milestones when
+invoked separately.
+
+L4 owns the Update modal's stage filters and Repair text formatting. The
+current filters recognize specific markers and timestamp formats.
+
 ## Historical native M3 reference
 
 The following sections document the qualified native M3 reference and its

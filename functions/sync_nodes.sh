@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.9"                     #
+#             - File: sync_nodes.sh || version="0.72.11"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -70,6 +70,11 @@ if [ -f "$MERV_BASE/settings/lib_action_progress.sh" ]; then
         warn -c cli,vlan "Action progress publication is unavailable for node synchronization"
     fi
 fi
+# Selected milestones also go to the logs when Update calls Sync without a token.
+sync_log_milestone() {
+    info -c cli,vlan "$5"
+    merv_action_progress_update "$@"
+}
 _sync_lock_ack_action=sync_vlanmgr
 for _sync_lock_arg in "$@"; do
     [ "$_sync_lock_arg" = settings-only ] || [ "$_sync_lock_arg" = --settings-only ] && {
@@ -1056,7 +1061,7 @@ copy_file_to_node() {
     dbg_var node_ip file remote_path
 
     if [ "$DRY_RUN" = "yes" ]; then
-        info -c cli,vlan "[DRY-RUN] Would copy $file to NODE${node_id} ($node_ip):$remote_path"
+        info -c vlan "[DRY-RUN] Would copy $file to NODE${node_id} ($node_ip):$remote_path"
         return 0
     fi
 
@@ -1104,7 +1109,7 @@ copy_file_to_node() {
             printf '%s\n%s\n%s\n' "$_cfn_exp_algo" "$_cfn_exp_size" "$_cfn_exp_digest" \
                 > "$(sync_expected_path "$node_id")" 2>/dev/null || return 1
             chmod 600 "$(sync_expected_path "$node_id")" 2>/dev/null || return 1
-            info -c cli,vlan "✓ Copied $file (prepared) to NODE${node_id} ($node_ip):$remote_path"
+            info -c vlan "✓ Copied $file (prepared) to NODE${node_id} ($node_ip):$remote_path"
             rm -f "$_cfn_tmp" 2>/dev/null
             return 0
         else
@@ -1120,7 +1125,7 @@ copy_file_to_node() {
 
     # Use cat piped with timeout wrapper for atomic file transfer
     if merv_ssh_stream_file "$node_id" "$node_ip" "$MERV_BASE/$file" "$remote_path"; then
-        info -c cli,vlan "✓ Copied $file to NODE${node_id} ($node_ip):$remote_path"
+        info -c vlan "✓ Copied $file to NODE${node_id} ($node_ip):$remote_path"
         return 0
     else
         error -c cli,vlan "✗ Failed to copy $file to NODE${node_id} ($node_ip):$remote_path"
@@ -1348,12 +1353,12 @@ verify_file_on_node() {
                         error -c cli,vlan "✗ MD5 mismatch for $file on NODE${node_id} ($node_ip) (local: $local_md5, remote: $remote_md5)"
                         return 1
                     fi
-                    info -c cli,vlan "✓ Verified $file on NODE${node_id} ($node_ip) (size: $remote_size bytes, md5 ok)"
+                    info -c vlan "✓ Verified $file on NODE${node_id} ($node_ip) (size: $remote_size bytes, md5 ok)"
                     return 0
                 fi
             fi
 
-            info -c cli,vlan "✓ Verified $file on NODE${node_id} ($node_ip) (size: $remote_size bytes)"
+            info -c vlan "✓ Verified $file on NODE${node_id} ($node_ip) (size: $remote_size bytes)"
             return 0
         else
             error -c cli,vlan "⚠️  Size mismatch for $file on NODE${node_id} ($node_ip) (local: $local_size, remote: $remote_size)"
@@ -1624,13 +1629,13 @@ set_remote_permissions() {
     dbg_var node_ip remote_file
 
     if [ "$DRY_RUN" = "yes" ]; then
-        info -c cli,vlan "[DRY-RUN] Would set executable permissions for $file on NODE${node_id} ($node_ip)"
+        info -c vlan "[DRY-RUN] Would set executable permissions for $file on NODE${node_id} ($node_ip)"
         return 0
     fi
 
     result=$(merv_ssh_exec "$node_id" "$node_ip" "chmod 755 '$remote_file' 2>/dev/null; echo 'permissions_set'" 2>/dev/null)
     if echo "$result" | grep -q "permissions_set"; then
-        info -c cli,vlan "✓ Set executable permissions for $file on NODE${node_id} ($node_ip)"
+        info -c vlan "✓ Set executable permissions for $file on NODE${node_id} ($node_ip)"
         return 0
     else
         error -c cli,vlan "⚠️  Could not set permissions for $file on $node_ip"
@@ -1649,13 +1654,13 @@ set_remote_permissions_644() {
     dbg_var node_ip remote_file
 
     if [ "$DRY_RUN" = "yes" ]; then
-        info -c cli,vlan "[DRY-RUN] Would set 644 permissions for $file on NODE${node_id} ($node_ip)"
+        info -c vlan "[DRY-RUN] Would set 644 permissions for $file on NODE${node_id} ($node_ip)"
         return 0
     fi
 
     result=$(merv_ssh_exec "$node_id" "$node_ip" "chmod 644 '$remote_file' 2>/dev/null; echo 'permissions_644_set'" 2>/dev/null)
     if echo "$result" | grep -q "permissions_644_set"; then
-        info -c cli,vlan "✓ Set 644 permissions for $file on NODE${node_id} ($node_ip)"
+        info -c vlan "✓ Set 644 permissions for $file on NODE${node_id} ($node_ip)"
         return 0
     else
         warn -c cli,vlan "⚠️  Could not set 644 permissions for $file on NODE${node_id} ($node_ip)"
@@ -1730,7 +1735,7 @@ set_node_flag_remote() {
     node_id_value=$(echo "$node_flags" | tail -n 1 | tr -d '\r\n')
 
     if [ "$node_flag_value" = "1" ] && [ "$node_id_value" = "$node_id" ]; then
-        info -c cli,vlan "✓ Set staged permissions, IS_NODE=1, and NODE_ID=$node_id on NODE${node_id} ($node_ip)"
+        info -c vlan "✓ Set staged permissions, IS_NODE=1, and NODE_ID=$node_id on NODE${node_id} ($node_ip)"
         return 0
     fi
 
@@ -1747,7 +1752,7 @@ debug_remote_files() {
     node_ip="$1"
     stage="$2"  # optional: before | after
     node_id="${3:-?}"
-    info -c cli "Debugging files on NODE${node_id} ($node_ip)${stage:+ ($stage)}..."
+    info -c vlan "Debugging files on NODE${node_id} ($node_ip)${stage:+ ($stage)}..."
     listing=$(merv_ssh_exec "$node_id" "$node_ip" "if [ -d \"$REMOTE_MERV_BASE\" ]; then ls -laR \"$REMOTE_MERV_BASE\" 2>/dev/null || echo 'No files yet (ls failed)'; else echo 'Directory not found: $REMOTE_MERV_BASE'; fi" 2>/dev/null)
     if [ -n "$listing" ]; then
         echo "$listing" | while IFS= read -r line; do
@@ -1756,7 +1761,7 @@ debug_remote_files() {
     else
         info -c vlan "(no output from remote ls)"
     fi
-    info -c cli "Debugging completed on NODE${node_id} ($node_ip)${stage:+ ($stage)}"
+    info -c vlan "Debugging completed on NODE${node_id} ($node_ip)${stage:+ ($stage)}"
 }
 
 # ========================================================================== #
@@ -2600,7 +2605,7 @@ sync_prune_private_worker_jobs() {
     [ "$_sppw_archive_failed" -eq 0 ]
 }
 
-# Relay newly appended worker CLI lines to the detailed VLAN log.  The CLI
+# Relay newly appended worker VLAN lines to the detailed VLAN log.  The CLI
 # remains concise, while this preserves live sync visibility without allowing
 # worker processes to write either shared log directly.
 sync_relay_worker_progress() {
@@ -2609,7 +2614,7 @@ sync_relay_worker_progress() {
     [ "$_srwp_phase" = sync ] || return 0
     while IFS=' ' read -r _srwp_node _srwp_ip _srwp_extra || [ -n "$_srwp_node" ]; do
         [ -z "$_srwp_extra" ] || continue
-        _srwp_log="$_srwp_root/node_$_srwp_node/cli.log"
+        _srwp_log="$_srwp_root/node_$_srwp_node/vlan.log"
         _srwp_cursor="$_srwp_root/.vlan_cursor.node_$_srwp_node"
         [ -f "$_srwp_log" ] || continue
         _srwp_seen=$(cat "$_srwp_cursor" 2>/dev/null || printf 0)
@@ -2632,7 +2637,6 @@ sync_pool_progress() {
     sync_progress_pool_update "$1"
 }
 
-info -c cli,vlan "Starting file synchronization..."
 overall_success=true
 SYNC_RUN_ID="$(date +%s 2>/dev/null || printf 0)-$$"
 _sync_nodes_file="$TMPDIR/sync_nodes.$SYNC_RUN_ID"
@@ -2646,10 +2650,10 @@ SYNC_PROGRESS_TOTAL=$(wc -l < "$_sync_nodes_file" 2>/dev/null | tr -d ' ')
 case "$SYNC_PROGRESS_TOTAL" in ''|*[!0-9]*) SYNC_PROGRESS_TOTAL=0 ;; esac
 if [ "$SYNC_PROGRESS_TOTAL" -gt 0 ] 2>/dev/null; then
     if [ "$DRY_RUN" = "yes" ]; then
-        merv_action_progress_update sync 0 "$SYNC_PROGRESS_TOTAL" 15 \
+        sync_log_milestone sync 0 "$SYNC_PROGRESS_TOTAL" 15 \
             "Dry-run: ready to simulate synchronization of $SYNC_PROGRESS_TOTAL node(s)"
     else
-        merv_action_progress_update sync 0 "$SYNC_PROGRESS_TOTAL" 15 \
+        sync_log_milestone sync 0 "$SYNC_PROGRESS_TOTAL" 15 \
             "Ready to synchronize $SYNC_PROGRESS_TOTAL configured node(s)"
     fi
 fi
@@ -2726,7 +2730,7 @@ merv_action_progress_update sync 0 "$SYNC_PROGRESS_TOTAL" 15 \
     "Synchronizing configured nodes..."
 while IFS=' ' read -r node_id node_ip _sync_extra || [ -n "$node_id" ]; do
     [ -z "$_sync_extra" ] || continue
-    info -c cli "Sync NODE${node_id} ($node_ip): queued; detailed progress is in the VLAN log"
+    info -c cli,vlan "Sync NODE${node_id} ($node_ip): queued; detailed progress is in the VLAN log"
 done < "$_sync_nodes_file"
 MNJ_POOL_PROGRESS_HOOK=sync_pool_progress
 if ! mnj_pool_run "$_sync_jobs_root" sync "${MERV_NODE_PARALLELISM:-}" "${MERV_NODE_SYNC_MAX_SEC:-720}" "$_sync_nodes_file" sync_node_worker; then
@@ -2737,7 +2741,7 @@ sync_pool_progress "$_sync_jobs_root" sync || {
     overall_success=false
     warn -c vlan "Sync: progress publication failed"
 }
-merv_action_progress_update verify 0 "$SYNC_PROGRESS_TOTAL" 80 \
+sync_log_milestone verify 0 "$SYNC_PROGRESS_TOTAL" 80 \
     "Verifying synchronized node results..."
 SYNC_PROGRESS_VERIFIED=0
 while IFS=' ' read -r node_id node_ip _sync_extra || [ -n "$node_id" ]; do
@@ -2811,8 +2815,8 @@ if [ "$overall_success" = "true" ]; then
         info -c cli,vlan "[DRY-RUN] SUCCESS: Synchronization simulation completed (no changes applied)"
     else
         info -c cli,vlan "✓ SUCCESS: All files synchronized to all nodes"
-        info -c cli,vlan "Files copied: $FILES_TO_COPY"
-        info -c cli,vlan "Files made executable: $FILES_TO_COPY_CHMOD"
+        info -c vlan "Files copied: $FILES_TO_COPY"
+        info -c vlan "Files made executable: $FILES_TO_COPY_CHMOD"
     fi
     if [ "$DRY_RUN" = "yes" ]; then
         merv_action_progress_complete "Dry-run synchronization simulation complete"
@@ -2826,7 +2830,7 @@ else
         warn -c cli,vlan "[DRY-RUN] Simulation encountered issues; review output before running without dry-run"
     else
         warn -c cli,vlan "⚠️  PARTIAL SUCCESS: Some files may not have been synchronized"
-        info -c cli,vlan "Check the log at $CLI_LOG for details"
+        info -c cli,vlan "Check the VLAN Manager log for details"
     fi
     merv_action_progress_fail "Synchronization failed; see the VLAN log for details"
     exit 1

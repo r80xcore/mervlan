@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.9"                #
+#             - File: mervlan_manager.sh || version="0.72.10"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -46,6 +46,11 @@ merv_action_progress_fail() { :; }
 if [ -f "$MERV_BASE/settings/lib_action_progress.sh" ]; then
   . "$MERV_BASE/settings/lib_action_progress.sh" 2>/dev/null || :
 fi
+# Selected milestones also go to the logs when no UI token is present.
+apply_log_milestone() {
+  info -c cli,vlan "$5"
+  merv_action_progress_update "$@"
+}
 # Runtime marker used by the HTML to block redundant client refreshes during
 # applies that started from boot or a service event and have no UI token.
 if [ -f "$MERV_BASE/settings/lib_action_runtime.sh" ]; then
@@ -1883,12 +1888,12 @@ _RAA_EOF_
 # Configuration Summary
 # --------------------------
 show_configuration_summary() {
-  info -c cli,vlan "=== CONFIGURATION SUMMARY ==="
+  info -c vlan "=== CONFIGURATION SUMMARY ==="
   
   # Display current bridge topology from brctl
-  info -c cli,vlan "Current bridge status:"
+  info -c vlan "Current bridge status:"
   brctl show 2>/dev/null | while IFS= read -r line; do
-    info -c cli,vlan "  $line"
+    info -c vlan "  $line"
   done
 
   if [ "$TRUNK_APPLIED" -eq 1 ]; then
@@ -2776,7 +2781,7 @@ main() {
   # Durable evidence only; a failed snapshot must never block a safe Apply.
   merv_main_apply_memory_snapshot preflight
   acquire_script_lock
-  merv_action_progress_update prepare 0 1 5 "Preparing VLAN apply..."
+  apply_log_milestone prepare 0 1 5 "Preparing VLAN apply..."
   if [ "$DRY_RUN" != "yes" ] && ! merv_observation_wait_idle "${MERV_OBSERVATION_WAIT_SEC:-120}"; then
     error -c cli,vlan "Observation worker did not become idle; aborting before configuration mutation"
     return 1
@@ -2992,7 +2997,7 @@ main() {
       idx=$((idx+1))
     done
   fi
-  merv_action_progress_update configure 1 2 40 "Configuring Ethernet bridges and ports..."
+  apply_log_milestone configure 1 2 40 "Configuring Ethernet bridges and ports..."
 
   # Configuration phase 2: Bind all configured SSIDs dynamically (1..MAX_SSIDS)
   # This includes restoring unconfigured SSIDs to br0
@@ -3041,7 +3046,7 @@ _APISO_EOF_
     fi
     i=$((i+1))
   done
-  merv_action_progress_update configure 2 2 55 "Applying SSID and isolation settings..."
+  apply_log_milestone configure 2 2 55 "Applying SSID and isolation settings..."
 
   # Service restart phase: only if not in dry-run mode
   [ "$DRY_RUN" = "yes" ] || {
@@ -3166,10 +3171,10 @@ _APISO_EOF_
   merv_native_auth_audit
 
   if [ "$DRY_RUN" != "yes" ]; then
-    merv_action_progress_update verify 1 2 90 "Running final VLAN security verification..."
+    apply_log_milestone verify 1 2 90 "Running final VLAN security verification..."
     if [ "${MANAGER_SETTLE_VERIFIED:-0}" -eq 1 ] && \
        merv_manager_final_security_check && run_wan_native verify; then
-      merv_action_progress_update verify 2 2 95 "Final VLAN security verification passed..."
+      apply_log_milestone verify 2 2 95 "Final VLAN security verification passed..."
       _manager_verification="${MANAGER_RUN_ID}-final-$(date +%s 2>/dev/null || echo 0)"
       if ! merv_dhcp_hold_mark_verified "$MANAGER_DHCP_TOKEN" "$_manager_verification"; then
         error -c cli,vlan "SECURITY FAIL: could not publish verified manager phase"

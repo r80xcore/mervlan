@@ -1657,7 +1657,7 @@
           </div>
 
           <div id="maintenanceStatus" class="maintenance-status" aria-live="polite"></div>
-          <button type="button" class="button_gen" id="maintenanceRefreshBtn" onclick="window.location.reload()"
+          <button type="button" class="button_gen" id="maintenanceRefreshBtn" onclick="refreshMaintenancePage()"
             style="display:none;">Refresh UI</button>
         </div>
       </div>
@@ -1670,7 +1670,7 @@
         </button>
         <button type="button" class="button_gen" id="resumeUpdateMonitoringBtn" onclick="startUpdateLogPolling(true)"
           style="display:none;">Resume monitoring</button>
-        <button type="button" class="button_gen" id="refreshNowBtn" onclick="window.location.reload()"
+        <button type="button" class="button_gen" id="refreshNowBtn" onclick="refreshMaintenancePage()"
           style="display:none;">
           Refresh Now
         </button>
@@ -7423,6 +7423,7 @@
       function readUpdateRequest() {
         try {
           const request = JSON.parse(window.sessionStorage.getItem(UPDATE_REQUEST_KEY));
+          const baseline = request?.baselines?.vlan;
           if (request && typeof request.token === "string" && /^[0-9a-f]{12}$/.test(request.token) &&
               validUpdateRef(request.ref) &&
               ["main", "main_direct", "dev", "custom"].includes(request.channel) &&
@@ -7430,12 +7431,9 @@
               ["keep", "clear"].includes(request.logPolicy) &&
               Number.isSafeInteger(request.startedAt) && request.startedAt > 0 &&
               typeof request.canonical === "boolean" && (request.canonical || request.mode === "off") &&
-              request.baselines && ["cli", "vlan"].every(channel => {
-                const baseline = request.baselines[channel];
-                return baseline === null || (baseline && typeof baseline.empty === "boolean" &&
+              (baseline === null || (baseline && typeof baseline.empty === "boolean" &&
                   typeof baseline.first === "string" && baseline.first.length <= 512 &&
-                  typeof baseline.tail === "string" && baseline.tail.length <= 2048);
-              })) return request;
+                  typeof baseline.tail === "string" && baseline.tail.length <= 2048))) return request;
         } catch (_) { }
         return null;
       }
@@ -7472,74 +7470,42 @@
         return { empty: !text.trim(), first: lines[0].slice(0, 512), tail: tail.join("\n") };
       }
 
-      async function captureUpdateLogBaseline(repairMode) {
-        const [cli, vlan] = await Promise.all([
-          repairMode === "off" ? null : readUpdateFile(PATHS.CLI_LOG, false, ""),
-          readUpdateFile(PATHS.UPDATE_LOG, false, "")
-        ]);
-        return { cli: summarizeUpdateLog(cli), vlan: summarizeUpdateLog(vlan) };
+      async function captureUpdateLogBaseline() {
+        return { vlan: summarizeUpdateLog(await readUpdateFile(PATHS.UPDATE_LOG, false, "")) };
       }
 
-      function updateLogTextAfterBaseline(text, baseline, clearPolicy, repairLog, sequentialKeep) {
+      function sequentialUpdateBoundary(text) {
+        const repair = /^\[mervlan-lean\] SUCCESS elapsed=\d+s /m.exec(text);
+        const update = repair && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[INFO\] Update log policy:.*$/m.exec(text.slice(repair.index));
+        return update && { line: update[0], index: repair.index + update.index };
+      }
+
+      function updateLogTextAfterBaseline(text, baseline, clearPolicy, sequential) {
         if (!text || !baseline) return "";
         text = text.replace(/\r\n/g, "\n");
-        if (baseline.empty) return text;
         const end = "\n" + text;
         const anchor = "\n" + baseline.tail + "\n";
         // A retained complete-line boundary still works after head trimming.
         const index = baseline.tail ? end.indexOf(anchor) : -1;
-        if (index >= 0) {
-          return end.indexOf(anchor, index + 1) < 0 ? end.slice(index + anchor.length) : "";
+        if (index >= 0 || baseline.empty) {
+          if (index >= 0 && end.indexOf(anchor, index + 1) >= 0) return "";
+          const run = index >= 0 ? end.slice(index + anchor.length) : text;
+          const start = sequential && sequentialUpdateBoundary(run);
+          return sequential ? (start ? run.slice(start.index) : "") : run;
         }
         if (!clearPolicy) return "";
 
         // A replaced log needs a recognizable, newer boundary.
         const first = text.split("\n", 1)[0];
         if (first.slice(0, 512) === baseline.first || baseline.tail.split("\n").includes(first)) return "";
-        if (repairLog) {
-          return /^\[mervlan-lean\] ADMISSION elapsed=\d+s standalone Repair admitted for /.test(first) ? text : "";
-        }
-        const start = sequentialKeep || first;
-        const stamp = start.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[INFO\] (.*)$/);
-        if (!stamp || (!sequentialKeep && !stamp[2].startsWith("Existing MerVLAN log history cleared by update policy;"))) return "";
+        const start = sequential ? sequentialUpdateBoundary(text)?.line : first;
+        const stamp = start && start.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[INFO\] (.*)$/);
+        if (!stamp || (!sequential && !stamp[2].startsWith("Existing MerVLAN log history cleared by update policy;"))) return "";
         const previous = Array.from(baseline.tail.matchAll(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[/gm));
         if (!previous.length || stamp[1] <= previous[previous.length - 1][1]) return "";
         const marker = "\n" + start + "\n";
         const boundary = end.indexOf(marker);
         return boundary >= 0 && end.indexOf(marker, boundary + 1) < 0 ? end.slice(boundary + 1) : "";
-      }
-
-      function describeRepairStage(text) {
-        let message = "";
-        let selected = "";
-        for (const line of text.split("\n")) {
-          const stage = /^\[mervlan-lean\] ([A-Z]+) elapsed=\d+s (.*)$/.exec(line);
-          if (!stage) continue;
-          const [, name, detail] = stage;
-          let counts;
-          if (name === "ADMISSION" && detail.startsWith("standalone Repair admitted for ")) {
-            message = "Repair: checking the staged components.";
-            selected = "";
-          } else if (name === "STAGING" && (counts = /files=(\d+) bytes=(\d+)/.exec(detail))) {
-            message = `Repair: staged ${counts[1]} components (${formatBackupSize(counts[2])}).`;
-          } else if (name === "SELECT" && (counts = /files=(\d+) replacements=(\d+) bytes=(\d+)/.exec(detail))) {
-            selected = counts[2];
-            message = `Repair: checked ${counts[1]} manifest components and selected ${selected} replacements.`;
-          } else if (name === "BACKUP") {
-            message = selected ? "Repair: persistent backup prepared for " + selected + " replacements."
-              : "Repair: persistent backup prepared.";
-          } else if (name === "PUBLISH" && (counts = /replaced=(\d+) verified=(\d+)\/(\d+)/.exec(detail))) {
-            const replaced = selected ? `${counts[1]} of ${selected}` : counts[1];
-            message = `Repair: ${replaced} replaced, ${counts[2]} replacements verified (${counts[3]} manifest components).`;
-          } else if (name === "SUCCESS" && (counts = /files=(\d+) .*?replaced=(\d+)/.exec(detail))) {
-            message = counts[2] === "0"
-              ? `Repair verified ${counts[1]} components. No replacements were needed. Waiting for Update output…`
-              : `Repair verified ${counts[1]} components and replaced ${counts[2]}. Waiting for Update output…`;
-          } else if (name === "ROLLBACK") {
-            message = "Repair: rollback reported. Waiting for the Update result…";
-          }
-        }
-        return message;
       }
 
       function renderUpdateResult(outcome) {
@@ -7588,30 +7554,33 @@
           }
 
           const running = matches && ["starting", "running"].includes(progress.state);
-          const [cli, vlan] = await Promise.all([
-            mode === "off" ? null : readUpdateFile(PATHS.CLI_LOG),
-            readUpdateFile(PATHS.UPDATE_LOG)
-          ]);
+          const line = document.getElementById("updateLogLine");
+          if (canonical && !running) {
+            line.textContent = "Waiting for Update status from the router. Monitoring will retry…";
+            return;
+          }
+          if (mode !== "off" && !observer.repairCompletion) {
+            const repairToken = token + "-repair";
+            const repair = await readUpdateFile("tmp/progress/" + repairToken + ".json", true);
+            if (!current()) return;
+            if (repair && repair.token === repairToken && repair.action === "updateref_repair" &&
+                repair.state === "running" && Number.isSafeInteger(progress.started_at) &&
+                Number.isSafeInteger(repair.started_at) && repair.started_at >= progress.started_at &&
+                typeof repair.message === "string" && repair.message) {
+              line.textContent = repair.message;
+              if (repair.phase !== "SUCCESS") return;
+              observer.repairCompletion = repair.message;
+            }
+          }
+          const vlan = await readUpdateFile(PATHS.UPDATE_LOG);
           if (!current()) return;
           // If the initial read failed, observe a boundary for later polls
           // without replaying the contents of the first successful read.
-          let captured = false;
-          for (const [channel, text] of [["cli", cli], ["vlan", vlan]]) {
-            if (baselines[channel] === null && text !== null) {
-              baselines[channel] = summarizeUpdateLog(text);
-              captured = true;
-            }
+          if (baselines.vlan === null && vlan !== null) {
+            baselines.vlan = summarizeUpdateLog(vlan);
+            saveUpdateRequest(request);
           }
-          if (captured) saveUpdateRequest(request);
-          const clear = logPolicy === "clear";
-          const cliRun = mode === "off" ? "" : updateLogTextAfterBaseline(cli, baselines.cli, clear, true);
-          // Repair clears both logs. The following Update writes the same keep-policy
-          // line to both channels, after Repair's success in the current CLI output.
-          const repairSuccess = clear && /^\[mervlan-lean\] SUCCESS elapsed=\d+s files=\d+ /m.exec(cliRun);
-          const sequentialKeep = repairSuccess && cliRun.slice(repairSuccess.index).match(
-            /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[INFO\] Update log policy: preserving existing history \(subject to configured log limits\)$/m
-          )?.[0];
-          const vlanRun = updateLogTextAfterBaseline(vlan, baselines.vlan, clear, false, sequentialKeep);
+          const vlanRun = updateLogTextAfterBaseline(vlan, baselines.vlan, logPolicy === "clear", mode !== "off");
           const updateLines = vlanRun.split("\n").filter(line =>
             /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(?:INFO|WARN|ERROR)\] /.test(line));
           if (!canonical) {
@@ -7623,12 +7592,10 @@
               return;
             }
           }
-          const updateStage = updateLines.slice().reverse().find(line =>
-            /\] (?:Update log policy:|Existing MerVLAN log history cleared by update policy;|Update step (?:start|complete):|Update waiting for|Update node preflight|Backing up user configuration|(?:Downloading|Acquiring) .*MerVLAN|Extracting archive|Updating from |Validating staged files|Creating durable pre-update backup|Swapping active installation|Reprovisioning public\/runtime|Public install refreshed|Synchronizing nodes)/.test(line));
-          const repairStage = !sequentialKeep && describeRepairStage(cliRun);
-          document.getElementById("updateLogLine").textContent = (running || !canonical ? updateStage || repairStage : "") ||
-            (running ? "The router is working. Waiting for current-run log output…"
-              : "Waiting for Update status from the router. Monitoring will retry…");
+          const updateStage = updateLines.reverse().find(line =>
+            /\] (?:Update (?:step |log policy:|waiting for|node preflight)|Existing MerVLAN log history cleared|Download |Extracting archive|Updating from |Validating staged files|Creating durable pre-update backup|Public install refreshed|Synchronizing nodes)/.test(line));
+          line.textContent = updateStage || observer.repairCompletion ||
+            "The router is working. Waiting for current-run log output…";
         } finally {
           observer.inFlight = false;
         }
@@ -13419,9 +13386,24 @@
           maintenancePollInFlight = true;
           try {
             const response = await fetch(PATHS.MAINTENANCE_RESULT + "?_=" + Date.now(), { cache: "no-store" });
-            if (!response.ok) throw new Error("HTTP " + response.status);
-            const result = await response.json();
-            if (result.request_token !== maintenanceRequestToken) return;
+            const result = response.ok ? await response.json() : null;
+            if (maintenanceRequestToken !== token || !maintenanceBusy) return;
+            if (result?.request_token !== token) {
+              if (options.operation === "inventory" && !maintenanceRequestSeen) {
+                const ack = await readUpdateFile("tmp/results/actions/" + encodeURIComponent(token) + ".json", true);
+                if (maintenanceRequestToken !== token || !maintenanceBusy) return;
+                if (ack?.request_token === token && ack.action === "backupinventory_vlanmgr" &&
+                    ["busy", "error"].includes(ack.status)) {
+                  stopMaintenancePolling();
+                  setMaintenanceBusy(false);
+                  setMaintenanceStatus(ack.message || "The router refused the backup check. Check Backups to retry.",
+                    ack.status === "busy" ? "warning" : "error");
+                  return;
+                }
+              }
+              if (!response.ok) throw new Error("HTTP " + response.status);
+              return;
+            }
             if (!maintenanceRequestSeen) {
               maintenanceRequestSeen = true;
               if (maintenanceStartTimeoutTimer) {
@@ -13490,6 +13472,10 @@
           setMaintenanceStatus("Operation timed out in the UI. Check the CLI log before trying again.", "warning");
         }, (options.operation === "restore" || options.operation === "undo-restore" || options.operation === "undo-update") ? 900000 : 300000);
         return true;
+      }
+
+      function refreshMaintenancePage() {
+        if (!maintenanceBusy && !updateRequest && !updatePreparation) window.parent.location.reload();
       }
 
       function refreshBackupInventory() {
@@ -15058,7 +15044,7 @@
           }
         }
 
-        const baselines = await captureUpdateLogBaseline(repairMode);
+        const baselines = await captureUpdateLogBaseline();
         if (updatePreparation !== preparation) return;
         updatePreparation = null;
         if (selectedUpdateTarget() !== target) {

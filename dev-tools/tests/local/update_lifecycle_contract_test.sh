@@ -147,7 +147,7 @@ fi
 # are stubbed so a dangling maintenance obstruction is the sole busy signal.
 UPDATE_SCRIPT="$BASE_DIR/functions/update_mervlan.sh"
 IDLE_HELPER="$TEST_ROOT/update-idle-contract-helper.sh"
-sed -n '/^update_wait_for_runtime_idle() {/,/^}/p' "$UPDATE_SCRIPT" > "$IDLE_HELPER" ||
+sed -n '/^update_early_log() {/,/^}/p; /^update_wait_for_runtime_idle() {/,/^}/p' "$UPDATE_SCRIPT" > "$IDLE_HELPER" ||
   fail update-idle-helper-extract
 [ -s "$IDLE_HELPER" ] || fail update-idle-helper-empty
 (

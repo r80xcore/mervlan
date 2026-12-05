@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: hw_probe.sh || version="0.62"                      #
+#                   - File: hw_probe.sh || version="0.63"                      #
 # ============================================================================ #
 # - Purpose:  Probe system hardware and record hardware keys in the central    #
 #             settings store (settings.json). Writes non-destructively via     #
@@ -200,7 +200,7 @@ fi
 
 # The CLI is an operator-facing action summary.  Keep the detailed probe
 # record in the VLAN log, where it remains available for troubleshooting.
-info -c cli "Refreshing hardware profile for $_OVR_TARGET..."
+info -c cli,vlan "Refreshing hardware profile for $_OVR_TARGET..."
 info -c vlan "Hardware probe target: $_OVR_TARGET"
 
 # Only a verified APMO request is part of the serialized MAIN Save/probe
@@ -604,7 +604,7 @@ info -c vlan "Hardware Ethernet: ports: $ETH_PORTS; labels: $LAN_PORT_LABELS; WA
 info -c vlan "Hardware label overrides: ${LAN_PORT_LABEL_OVERRIDES:-none}"
 info -c vlan "Detected Ethernet interfaces: ${_hp_detected_eth:-none}"
 info -c vlan "Hardware profile stored in settings.json (Hardware section)"
-info -c cli "Hardware profile refreshed: $MODEL ($MAX_ETH_PORTS LAN ports; WAN $WAN_IF)"
+info -c cli,vlan "Hardware profile refreshed: $MODEL ($MAX_ETH_PORTS LAN ports; WAN $WAN_IF)"
 
 # ============================================================================ #
 #                 PUBLIC HARDWARE PROFILE CATALOG GENERATOR                   #
