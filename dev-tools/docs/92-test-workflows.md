@@ -22,10 +22,9 @@ sh dev-tools/tests/local/run_all.sh
 ```
 
 The maintained runner discovers `*_test.sh` files and runs their registered
-shell cases, then invokes `*_test.mjs` with `node`. The namespace-dependent
-repeatability case counts exit 77 as inconclusive. Other nonzero test exits
-and missing Node.js count as failures. The runner reports shell, Node,
-failure, and skip counts.
+shell cases, then invokes `*_test.mjs` with `node`. Nonzero test exits and
+missing Node.js count as failures. The runner reports shell, Node, failure,
+and skip counts.
 
 Run both after changing action tokens, polling, terminal state, button locks,
 or loading text. If a harness needs production paths, set an explicit
@@ -41,12 +40,10 @@ and `busybox ash dev-tools/tests/local/update_sequential_contract_test.sh busybo
 The fixture runs the real updater and Repair on disposable roots and models
 the device-facing MAIN and NODE commands. Run
 `sh dev-tools/tests/local/repair_update_modal_contract_test.sh` for the
-single-request UI transport. The maintained gate keeps the independent M3
-Recovery retirement checks. The archived M3 forward fixtures reproduce
-their original contracts in the native reference checkout at `32241db8`.
+single-request UI transport. The maintained gate keeps the independent
+format-2 Recovery checks in `update_m3_terminal_reconciliation_test.sh`.
 The maintained coordinated Repair fixture runs its synthetic candidate
-success and rollback cases. The native M3 parent cases remain available
-through the historical Python harness in the reference checkout.
+success and rollback cases.
 
 For standalone Repair scanner changes, run
 `sh dev-tools/tests/local/repair_sequential_scan_contract_test.sh [engine-path]`.

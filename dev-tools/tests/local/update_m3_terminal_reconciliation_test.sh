@@ -1,8 +1,9 @@
 #!/bin/sh
-# Host-only fault matrix for production journal commit and retirement.
+# Host-only contracts for retained format-2 Recovery.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
-root=$(mktemp -d /tmp/mervlan-terminal.XXXXXX)
+mkdir -p /tmp/mervlan_tmp
+root=$(mktemp -d /tmp/mervlan_tmp/selftest.mervlan-terminal.XXXXXX)
 trap 'rm -rf "$root" "${R3D_RETIRE_ROOT:-}"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$root/bin"
@@ -146,7 +147,6 @@ sed 's|</proc/sys/kernel/random/boot_id|<"$MERVLAN_RECOVERY_STATE_ROOT/test-boot
   "$repo/functions/mervlan_recover.sh" >"$root/mervlan_recover.private.sh"
 [ "$(grep -Fc 'test-boot-id' "$root/mervlan_recover.private.sh")" = 2 ] || exit 1
 . "$root/mervlan_recover.private.sh"
-recovery_combined_exclusions() { return 0; }
 
 setup_case() {
   rm -rf "$root/case"; : >"$SYNC_COUNT"; : >"$ORDER_FILE"
@@ -201,6 +201,148 @@ setup_case() {
   journal_digest=$(recovery_update_digest "$JOURNAL"); quiesce_digest=$(recovery_mac_identity "$QUIESCE")
   context=independent runtime=finalize terminal=0 runtime_verified=1 resuming=0
 }
+# Exercise real Recovery authority before the terminal fault matrix replaces
+# the exclusion check. The journal names an expired controller generation.
+original_mac_and_exclusion() (
+  setup_case 1
+  FAULT=none
+  RECOVERY_LOCK=$MERVLAN_MAINTENANCE_LOCK_OVERRIDE
+  original_pid=$$ original_start=$owner_start
+  [ "$(recovery_proc_start "$original_pid")" != "$original_start" ] || exit 1
+  recovery_acquire_lock
+
+  # Simulate the same transaction across a boot boundary. An outstanding
+  # recorded fence is refused on the originating boot.
+  mkdir "$runtime_fence"
+  IFS= read -r boot <"$MERVLAN_RECOVERY_STATE_ROOT/test-boot-id"
+  printf '%s|%s\n' "$boot" "$original_binding" >"$runtime_fence/boot"
+  if recovery_combined_fence_admit >"$root/boot-refusal" 2>&1; then exit 1; fi
+  grep -Fq 'Reboot manually' "$root/boot-refusal"
+  printf '%s\n' 22222222-2222-4222-8222-222222222222 >"$MERVLAN_RECOVERY_STATE_ROOT/test-boot-id"
+  recovery_combined_fence_admit
+  printf '%s\n' 'PASS Recovery refuses an activated transaction on the originating boot and admits its recorded fence after reboot'
+
+  RECOVERY_WORK=$MERVLAN_RECOVERY_TMP_ROOT/work
+  mkdir -p "$RECOVERY_WORK/original-mac" "${active_mac%/*}"
+  payload=$RECOVERY_WORK/original-mac/active.db
+  printf '%s\n' original-active >"$payload"
+  printf '%s\n' target-active >"$active_mac"
+  expected=$(recovery_mac_identity "$payload")
+  recovery_combined_runtime_authority
+
+  # Simulate the surviving firmware worker's exact Heal lock owner.
+  sleep 60 &
+  worker=$!
+  trap 'kill "$worker" 2>/dev/null || :; wait "$worker" 2>/dev/null || :' EXIT
+  worker_start=$(merv_identity_proc_start "$worker")
+  heal=${RECOVERY_LOCK%/*}/vlan_event.lock
+  mkdir "$heal"
+  epoch=$(command date +%s)
+  merv_owner_v2_write_atomic "$heal" "$worker" "$worker_start" fixture.worker "$epoch" "$epoch"
+  [ "$(merv_owner_lock_state "$heal" /proc)" = live ] || exit 1
+  if recovery_combined_active_mac "$active_mac" "$expected"; then exit 1; fi
+  grep -qx target-active "$active_mac"
+  kill "$worker"
+  wait "$worker" 2>/dev/null || :
+  trap - EXIT
+  [ "$(merv_owner_lock_state "$heal" /proc || :)" = dead ] || exit 1
+  printf '%s\n' 'PASS Recovery refuses a surviving firmware worker and admits its expired lock'
+
+  # Start at the replacement boundary with an already extracted original.
+  # The checkpoint belongs to that tree and is distinct from the active DB.
+  RECOVERY_TREE=$RECOVERY_WORK/original
+  mkdir -p "$RECOVERY_TREE/tmp" "$MERVLAN_RECOVERY_ACTIVE_ROOT/tmp"
+  printf '%s\n' original-checkpoint >"$RECOVERY_TREE/tmp/mac_shield.db"
+  printf '%s\n' target-checkpoint >"$MERVLAN_RECOVERY_ACTIVE_ROOT/tmp/mac_shield.db"
+  (cd "$RECOVERY_TREE" && find . -print) | LC_ALL=C sort >"$RECOVERY_WORK/tree.expected"
+  rm -rf "$STAGE" "$OLD"
+  rm -f "$MARKER"
+  recovery_combined_replace
+  cmp -s "$RECOVERY_TREE/tmp/mac_shield.db" "$MERVLAN_RECOVERY_ACTIVE_ROOT/tmp/mac_shield.db"
+  grep -qx target-checkpoint "$OLD/tmp/mac_shield.db"
+  [ -f "$JOURNAL" ] && [ -f "$QUIESCE" ] && [ -f "$MARKER" ] || exit 1
+  printf '%s\n' 'PASS Recovery replaces the activated tree and restores its original MAC checkpoint'
+
+  recovery_combined_active_mac "$active_mac" "$expected"
+  cmp -s "$payload" "$active_mac"
+  : >"$payload"
+  recovery_combined_active_mac "$active_mac" "$(recovery_mac_identity "$payload")"
+  [ -f "$active_mac" ] && [ ! -s "$active_mac" ] || exit 1
+  rm "$payload"
+  recovery_combined_active_mac "$active_mac" absent
+  recovery_path_absent_authoritative "$active_mac"
+  recovery_release_lock
+  printf '%s\n' 'PASS Recovery restores populated, empty and absent original active MAC state'
+)
+
+original_runtime_inventory() (
+  # Only ebtables is simulated. Both Recovery predicates and the Hold
+  # library consume the same two firmware listing forms.
+  sed -n '/^_rr_hold_clear() {$/,/^}$/p; /^_merv_combined_inventory() {$/,/^}$/p' \
+    "$repo/functions/mervlan_recover.sh" >"$root/runtime-predicates.sh"
+  . "$root/runtime-predicates.sh"
+  MERV_BASE=$repo
+  . "$repo/settings/lib_mervqt.sh"
+  inventory_dir=$root/inventory
+  LOCKDIR=$inventory_dir/locks
+  mkdir -p "$LOCKDIR"
+  MERV_DHCP_HOLD_CHAIN=MERV_DHCP_HOLD
+  MERV_DHCP_HOLD_STATE_ROOT=$LOCKDIR/dhcp_hold
+  MERV_DHCP_HOLD_LEGACY_MARKER=$LOCKDIR/merv_dhcp_hold.active
+  MERV_DHCP_HOLD_EBTABLES=
+  RUNTIME_FENCE_BOOT=
+  ebtables() {
+    case "$*" in
+      '-t filter -L') cat "$inventory_dir/standard" ;;
+      '-t filter -L --Lx') cat "$inventory_dir/executable"; [ ! -e "$inventory_dir/listing-failed" ] ;;
+      '-t filter -L INPUT'|'-t filter -L FORWARD'|'-t filter -L INPUT --Lx'|'-t filter -L FORWARD --Lx') return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  cat >"$inventory_dir/standard" <<'STD'
+Bridge table: filter
+
+Bridge chain: INPUT, entries: 0, policy: ACCEPT
+
+Bridge chain: FORWARD, entries: 0, policy: ACCEPT
+
+Bridge chain: OUTPUT, entries: 0, policy: ACCEPT
+STD
+  : >"$inventory_dir/executable"
+  _rr_hold_clear
+  : >"$MERV_DHCP_HOLD_LEGACY_MARKER"
+  if _rr_hold_clear >"$root/hold-refusal" 2>&1; then exit 1; fi
+  [ -f "$MERV_DHCP_HOLD_LEGACY_MARKER" ] || exit 1
+  rm "$MERV_DHCP_HOLD_LEGACY_MARKER"
+  printf '%s\n' 'ebtables -t filter -A FORWARD -j MERV_DHCP_HOLD' >"$inventory_dir/executable"
+  : >"$inventory_dir/listing-failed"
+  if _rr_hold_clear >"$root/hold-refusal" 2>&1; then exit 1; fi
+  grep -Fq 'DHCP Hold verification rejected' "$root/hold-refusal"
+  rm "$inventory_dir/listing-failed"
+  printf '%s\n' 'PASS Recovery verifies clear DHCP Hold and rejects a retained marker or partial firewall evidence'
+
+  cat >>"$inventory_dir/standard" <<'STD'
+
+Bridge chain: MERV_MAC, entries: 1, policy: RETURN
+-s 8:a:0:0:0:1 --logical-in br0 -j DROP
+
+Bridge chain: MERV_QT, entries: 1, policy: RETURN
+-i wl0.1 --logical-in br0 -j DROP
+STD
+  cat >"$inventory_dir/executable" <<'LX'
+ebtables -t filter -N MERV_MAC
+ebtables -t filter -N MERV_QT
+ebtables -t filter -A MERV_MAC -s 08:0A:00:00:00:01 --logical-in br0 -j DROP
+ebtables -t filter -A MERV_QT -i wl0.1 --logical-in br0 -j DROP
+LX
+  _merv_combined_inventory >"$root/parsed"
+  cmp -s "$inventory_dir/standard" "$root/parsed"
+  sed -i 's/wl0.1/wl1.1/' "$inventory_dir/executable"
+  if _merv_combined_inventory >"$root/parsed" 2>"$root/inventory-refusal"; then exit 1; fi
+  grep -Fq 'conflicting rule identity or count' "$root/inventory-refusal"
+  printf '%s\n' 'PASS Recovery accepts XT8 MAC formatting and rejects a conflicting interface rule'
+)
+
 resume_retirement() {
   merv_update_combined_read "$JOURNAL" || return 1
   [ "$MERV_UPDATE_COMBINED_STATE:$MERV_UPDATE_JOURNAL_ACTIVATION" = "reconciled:$activation" ] || return 1
@@ -596,6 +738,12 @@ r3d_independent_retirement_case() {
     [ "$(cat "$active_root/unrelated-addon-state")" = keep ] && [ ! -s "$base/runtime-replay.log" ] || exit 1
   printf 'PASS actual cached retire-target dispatch resumed after %s; new Recovery owner retired records without workspace or runtime replay\n' "$stop"
 }
+
+if [ "${1:-all}" = all ]; then
+  original_mac_and_exclusion
+  original_runtime_inventory
+fi
+recovery_combined_exclusions() { return 0; }
 
 if [ "${1:-all}" = fence ]; then
   activation_fence_retire_case before-fence-retirement before-fence

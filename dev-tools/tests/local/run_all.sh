@@ -34,11 +34,9 @@ run_test() {
 
 for _test_path in "$TEST_DIR"/*_test.sh; do
 	[ -f "$_test_path" ] || continue
-	# Native-reference fixtures remain available for reproducing retired M3
-	# forward runs. Keep testing the independent Recovery reader and retire path.
+	# These two historical controller fixtures remain outside the maintained gate.
 	case "${_test_path##*/}" in
-		update_m3_terminal_reconciliation_test.sh) ;;
-		update_m3_*|update_r1a_controller_test.sh|rc3_manager_publication_barrier_contract_test.sh) continue ;;
+		update_r1a_controller_test.sh|rc3_manager_publication_barrier_contract_test.sh) continue ;;
 	esac
 	SHELL_COUNT=$((SHELL_COUNT + 1))
 	run_test "$_test_path"

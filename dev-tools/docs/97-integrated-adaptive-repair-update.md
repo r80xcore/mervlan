@@ -132,24 +132,13 @@ error hints. Recovery 0.21 can return a fixed validation substage to the
 Update caller. The diagnostic output excludes raw tar errors and archive
 member names. Backup validation and failure cleanup still guard publication.
 
-Install the simplified generation on a settled `32241db8` installation
-using an ordinary Update without a Repair selector. Its ordinary inventory
-refresh can republish the Recovery cache. The first Repair-enabled Update
-checks the cache before writing a new Update journal and refreshes it under
-maintenance ownership if its readers differ. Preserve the exact bound cache,
-journal, sidecars and activation slots for any unresolved M3 run, and settle
-it using its original Recovery commands before migrating. Retain the
-independent combined Recovery reader and commands during this migration.
-Retire that compatibility code when support for settling the native M3
-reference has ended.
-
-For the native R3 admission correction, migrate the settled RC3 installation
-with ordinary Update in Repair Off mode to the exact candidate commit or
-archive. The installed sequential Repair and Manager bootstraps must match
-the selected snapshot, and the guarded runtime must match the installed
-cohort. After verifying the installed identities and clear Recovery state,
-use that same source for standalone and sequential overlap qualification
-against the existing five-minute health cron.
+Ordinary inventory refresh can republish the Recovery cache. The first
+Repair-enabled Update checks the cache before writing a new Update journal
+and refreshes it under maintenance ownership if its readers differ. For
+an unresolved M3 run, preserve the exact bound cache, journal, sidecars
+and activation slots. Settle the run with its bound Recovery commands
+before changing the installation. The independent combined Recovery
+reader and commands support these retained transactions.
 
 ### Update log policy
 
@@ -188,13 +177,9 @@ worker exits or is reaped after a handled interruption, the dispatcher
 best-effort removes the derived record before releasing ownership. Uncatchable
 termination can leave an orphan under the existing crash semantics.
 
-For L4 native migration, settle any active Recovery state, then install the
-exact candidate with ordinary Update in Repair OFF mode. Verify the installed
-Repair and Manager bootstraps and guarded runtime against the candidate archive
-before choosing Adaptive or Full against that same source. Reload the ASUSWRT
-parent page to load the updated iframe. A refused backup inventory request
-uses the token-scoped dispatcher acknowledgement. Check Backups starts a fresh
-request once the owner has released admission.
+The updated iframe loads when the ASUSWRT parent page reloads. A refused
+backup inventory request uses the token-scoped dispatcher acknowledgement.
+Check Backups starts a fresh request once the owner has released admission.
 
 Repair keeps resource measurements and backup identifiers in the VLAN Manager
 log. The CLI shows Repair milestones and retains the admission and success
@@ -252,25 +237,10 @@ versions that implement it. Finish any pre-guard transaction with its bound
 Recovery under operational isolation before switching generations. A
 pre-guard executable left running can bypass the guard.
 
-The B0 qualification below is historical. Luna's maintained gate of 140
-shell and 5 Node scripts, including the additional cold-Recovery evidence,
-applied to the earlier pinned controller. B0 remains a test fixture.
-Independent focused QC passed the owner-mutation candidate. The
-exact-generation migration components passed under Dash and BusyBox ash.
-Ordinary Update 0.112 with `--repair=off` is the selected MAIN migration,
-pending native qualification of activation and configured NODE settlement.
-After migration, verify the bytes and modes of cached `recover.sh`,
-`update_state.sh`, and `recovery_state.sh` against the installed generation.
-Backup inventory can finish successfully after a cache copy failure. Run
-`update_mervlan.sh inventory rc3-migration` after settlement if a refresh is
-needed, and repeat the identity checks.
-
-The maintained [repeatability test](../tests/local/update_m3_repeatable_target_test.sh)
-uses private Linux namespaces and the actual CLI. It remains inconclusive on
-the development host, which refuses namespace creation. The local gate
-reports exit 77 in the skip count. The [fleet contract test](../tests/local/update_m3_target_fleet_contract_test.sh)
-exercises stage binding and dispatch admission without contacting a node.
-Combined Update remains a CLI workflow with native qualification pending.
+The B0 qualification below is historical. Luna's gate of 140 shell and
+5 Node scripts, including additional cold-Recovery evidence, applied to the
+earlier pinned controller. B0 remains a fixture for testing independent
+Recovery of retained transactions.
 
 ## M3-R4B fleet handoff
 
@@ -301,12 +271,9 @@ cannot restore Node state.
 
 ## M3-R4A local CLI
 
-Run the candidate controller from a separate file outside the frozen B0
-installation. Its installed Update script is part of the original identity.
-For a local target archive, the CLI is
-`sh ./update_mervlan.sh local /absolute/path/archive.tar.gz --repair=adaptive`.
-The selector also accepts `full`. Existing remote source selection and log
-options remain available. The default and `--repair=off` use ordinary Update.
+R4A ran the candidate controller from a separate file outside the frozen
+B0 installation because the installed Update script was part of the bound
+original identity.
 
 The R4A private controller authenticates the installed parent libraries before
 import, admits the canonical main installation under the existing Update
@@ -505,11 +472,9 @@ phase. Wire pre-swap failure reconciliation and eventual rollback to the
 genuine original tree and preserve recovery evidence when a postcondition
 cannot be established.
 
-Run `dev-tools/tests/local/update_m3_boot_runner_test.sh` under Dash and
-BusyBox ash. The fixture prepares the exact reviewed boot identity and uses
-a boot variant fenced at entry to each hardware action for execution. The
-firmware command set, hook changes, cron, ebtables, MAC databases, DHCP
-Hold, and recovery behavior require a separately authorized XT8 gate.
+The historical boot-runner qualification fenced entry to hardware actions.
+The firmware command set, hook changes, cron, ebtables, MAC databases,
+DHCP Hold and Recovery behavior require a separately authorized XT8 gate.
 
 ### Authenticated Repair child verification
 
@@ -594,27 +559,23 @@ transitions use the low-level primitive only in the isolated fixture.
 The publication result, true-original rollback, and verified terminal
 retirement remain separate work.
 
-The local `update_m3_publication_state_test.sh` fixture reconstructs and
-hash-checks the exact pre-4B-2 code from the recorded Git baseline and
-the reviewed boot-wrapper fixture patch. Its target is built from the
-current 58-file manifest. It runs the production predicates, cache
-preparation, prepared transition, and cached Recovery in synthetic
-filesystems. No installed publication occurs.
+Historical publication-state qualification ran the production predicates,
+cache preparation, prepared transition and cached Recovery in synthetic
+filesystems.
 
 #### R2 publication reachability
 
-The reachability fixture runs the exact original and target boot wrappers
-with both journal readers. It checks `prepared` and `publication-possible`
-with live and dead owners and retained, absent, and malformed quiesce.
+The retired reachability fixture ran the exact original and target boot
+wrappers with both journal readers. It checked `prepared` and
+`publication-possible` with live and dead owners and retained, absent,
+and malformed quiesce.
 The old wrapper fences installer, Manager, and cron with status 75 and
 suppresses shield with status 0. The target wrapper returns 75 for all
 four before importing the installed reader. No action sentinel runs.
 The R1 empty-reader challenge is still relevant to unrelated corruption.
-The fixture reconstructs the original from the pinned Git tree and
-hash-verifies the original wrapper, reader, Recovery and Repair engine.
-The rest of the original cohort uses the Git baseline and the fixture
-supplies synthetic settings. The target cohort comes from a separate
-frozen local archive.
+The fixture reconstructed the original from the pinned Git tree and
+verified hashes for its wrapper, reader, Recovery and Repair engine.
+It used synthetic settings and a separate frozen archive for the target.
 
 Repair stages and authenticates a same-directory sibling, flushes before
 rename, rechecks authority and both file identities, then verifies the
@@ -632,10 +593,10 @@ and cache as well as the destination entries at those boundaries.
 
 The publisher uses manifest and index order. In the approved standalone
 manifest, the wrapper is entry 15 and the reader is entry 53. The
-reachability fixture separately exercises a proposed combined order.
-It puts the wrapper first, then the reader, standalone Repair executable,
+reachability fixture separately exercised a proposed combined order.
+It put the wrapper first, then the reader, standalone Repair executable,
 and installed Recovery executable, followed by the remaining cohort in
-manifest order. Both the cohort and its index use the same order.
+manifest order. The cohort and its index used the same order.
 Adaptive skips byte- and mode-identical paths and Full still replaces
 all 58. The wrapper-first prefix makes boot independent of installed
 imports early. With either complete reader, the Manager mutation guard
@@ -648,11 +609,12 @@ The service-event handler routes Repair directly to the standalone engine.
 That engine checks live owners and processes at admission. It does not
 check the unresolved Update journal. The target engine has a standalone
 Update fence in `acquire` and `owner_ok`, but those checks are absent
-from the verified original engine. The fixture exercises that original
+from the verified original engine. The fixture exercised that original
 engine with a compatible local input and the existing action
-ownership protocol. After Update owner death it acquires standalone
-ownership while intent and quiesce remain. A sentinel stops it before
-its protected-state snapshot, backup, journal, or installed publication.
+ownership protocol. After the Update owner died, the engine acquired
+standalone ownership while intent and quiesce remained. A sentinel
+stopped it before the protected-state snapshot, backup, journal, or
+installed publication.
 The original installed Recovery executable also classifies the same run
 as ordinary unresolved Update when it loads the new cached reader and
 reaches the ordinary restore pre-lock checkpoint. The independent new
@@ -742,15 +704,6 @@ Repair executable and manifest checks. Its archive digest is bound at
 selection, independently of the original backup and metadata digests.
 The backup-root Recovery executable and reader have separate exact cache
 checks. Script identity is independent of release labels.
-
-`update_m3_baseline_test.sh` builds a complete installed tree from local
-release files, runs standalone Repair's zero-write path, and uses a
-separate target archive with deliberately distinct payload bytes. It uses
-the real private initializer, ordinary journal and locks, original
-capture, durable backup creation, Backup inventory refresh, cache
-validation, boot-runner preparation, and Repair-input preparation. The
-separate boot-runner and verifier fixtures fence device operations and
-exercise their respective dispatch and ownership checks.
 
 #### R4 dormant boundaries
 

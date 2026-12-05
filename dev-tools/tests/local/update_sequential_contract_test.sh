@@ -161,12 +161,46 @@ awk -v rotate="$root/rotate-hook" -v overflow="$root/overflow-hook" -v fault="$r
   { print }
 ' "$stage/functions/update_mervlan_repair.sh" >"$root/repair-with-hooks"
 cat "$root/repair-with-hooks" >"$stage/functions/update_mervlan_repair.sh"
+# Faults enter only at the ordinary Update overlay, after the backup and
+# target payload are staged. Keep both production assembly functions intact.
+cat >"$root/overlay-hook" <<HOOK
+case "\$(cat '$root/fault' 2>/dev/null)" in
+  settings-merge) merv_settings_merge_preserved() { return 1; } ;;
+  unsafe-path) BACKUP_LIST=../escape ;;
+  unsafe-link)
+    rm "\$MERVLAN_UPDATED_TREE_DIR/.ssh/vlan_manager" &&
+      ln -s '$root/preservation-sentinel' "\$MERVLAN_UPDATED_TREE_DIR/.ssh/vlan_manager" &&
+      : >'$root/unsafe-link-injected'
+    ;;
+  user-copy)
+    cp() {
+      case "\${1:-}:\${2:-}:\${3:-}" in
+        -p:"\$BACKUP_DIR/.ssh/vlan_manager":"\$MERVLAN_UPDATED_TREE_DIR/.ssh/vlan_manager")
+          : >'$root/user-copy-injected'
+          return 1 ;;
+      esac
+      command cp "\$@"
+    }
+    ;;
+esac
+HOOK
+sed -i "/^info -c cli,vlan \"Restoring preserved files and merging settings\"$/r $root/overlay-hook" \
+  "$stage/functions/update_mervlan.sh"
 printf '#!/bin/sh\nexit 0\n' >"$root/bin/logger"
 chmod 755 "$root/bin/logger"
 cat >>"$stage/settings/lib_ssh.sh" <<SSH
 merv_node_list() { printf '%s\n' '1 192.0.2.1'; }
 ssh_keys_effectively_installed() { return 0; }
-merv_ssh_preflight_settings_file() { return 0; }
+merv_ssh_preflight_settings_file() {
+  if [ "\$(cat '$root/fault' 2>/dev/null)" = target-trust ]; then
+    case "\$1" in
+      '$root/tmp'/updates.*/updated_tree/settings/settings.json)
+        [ -f "\$1" ] && : >'$root/target-trust-checked'
+        return 1 ;;
+    esac
+  fi
+  return 0
+}
 merv_ssh_preflight_configured_nodes() {
   case "\$(cat '$root/fault' 2>/dev/null)" in
     trust)
@@ -320,6 +354,13 @@ merv_progress_remove() {
 }
 PROGRESS
 fi
+# Deliberately bundle files which must not leak into an installation whose
+# original files were absent.
+mkdir -p "$stage/tmp" "$stage/.ssh"
+for file in tmp/mac_shield.db .ssh/vlan_manager .ssh/vlan_manager.pub; do
+  printf '%s\n' bundled-fixture >"$stage/$file"
+done
+sed -i '/^  "General": {/a\    "FIXTURE_TARGET_DEFAULT": "kept",' "$stage/settings/settings.json"
 tar -czf "$archive" -C "$root/download" mervlan-candidate
 prepare() {
   rm -rf "$base" "$backups" "$state" "$root/tmp/locks"
@@ -329,7 +370,8 @@ prepare() {
     printf 'version\tnode_id\tslot\tmac\thost\tport\talgorithm\tpublic_key_b64\tfingerprint_sha256\tcreated_epoch\tupdated_epoch\n' >>"$state/ssh_trust/known_hosts.v1")
   cp -pR "$stage"/. "$base/"
   rm -rf "$base/dev-tools"
-  rm "$base/www/fixture-generation"
+  rm "$base/www/fixture-generation" "$base/tmp/mac_shield.db" \
+    "$base/.ssh/vlan_manager" "$base/.ssh/vlan_manager.pub"
   : >"$root/trace"; : >"$root/network"; : >"$root/output"
   rm -f "$root/fault" "$root/owner-ready" "$root/node-retry" "$root/cli.old"
   : >"$root/clears"
@@ -684,12 +726,66 @@ grep -qx target-updater "$root/trace" && [ -f "$base/www/fixture-generation" ] |
 ! grep -q 'standalone Repair admitted' "$root/output" || fail 'OFF invoked Repair'
 assert_locks_clear
 pass 'OFF ordinary local Update and configured NODE settlement'
+for file in tmp/mac_shield.db .ssh/vlan_manager .ssh/vlan_manager.pub; do
+  [ -f "$stage/$file" ] && [ ! -e "$base/$file" ] && [ ! -L "$base/$file" ] ||
+    fail "absent original inherited bundled $file"
+done
+pass 'ordinary Update removes bundled MAC and SSH files when originals are absent'
 set -- "$backups"/mervlan.backup.*.tar.gz
 [ "$#" -eq 1 ] || fail 'ordinary backup missing'
 PATH="$root/bin:/usr/bin:/bin" "$root/bin/sh" "$backups/recover.sh" restore "${1##*/}" yes >"$root/output" 2>&1 ||
   fail 'cached ordinary Recovery could not restore the automatic backup'
 [ ! -e "$base/www/fixture-generation" ] || fail 'cached Recovery restored the wrong generation'
 pass 'cached ordinary Recovery restores the actual automatic backup'
+
+prepare_overlay() {
+  prepare
+  sed -i '/FIXTURE_TARGET_DEFAULT/d; s/"NODE_PARALLELISM": "2"/"NODE_PARALLELISM": "3"/' \
+    "$base/settings/settings.json"
+  printf '%s\n' fixture-private >"$base/.ssh/vlan_manager"
+  printf '%s\n' fixture-public >"$base/.ssh/vlan_manager.pub"
+  chmod 640 "$base/.ssh/vlan_manager"
+  chmod 600 "$base/.ssh/vlan_manager.pub"
+}
+
+prepare_overlay
+run_update local "$archive" --repair=off || fail 'ordinary Update with preserved user data'
+(
+  . "$base/settings/lib_json.sh"
+  settings=$base/settings/settings.json
+  [ "$(json_get_section_value General NODE_PARALLELISM "$settings")" = 3 ] &&
+    [ "$(json_get_section_value General FIXTURE_TARGET_DEFAULT "$settings")" = kept ]
+) || fail 'settings merge lost an original value or a new target default'
+grep -qx fixture-private "$base/.ssh/vlan_manager" &&
+  grep -qx fixture-public "$base/.ssh/vlan_manager.pub" &&
+  [ "$(stat -c %a "$base/.ssh/vlan_manager")" = 600 ] &&
+  [ "$(stat -c %a "$base/.ssh/vlan_manager.pub")" = 644 ] ||
+  fail 'SSH key overlay lost contents or required modes'
+pass 'ordinary Update preserves user settings and SSH key contents and normalizes key modes'
+
+for fault in settings-merge target-trust unsafe-path unsafe-link user-copy; do
+  prepare_overlay
+  printf '%s\n' untouched >"$root/preservation-sentinel"
+  printf '%s\n' "$fault" >"$root/fault"
+  cp -pR "$base" "$root/before-overlay"
+  if run_update local "$archive" --repair=off; then fail "unexpected success $fault"; fi
+  case "$fault" in
+    target-trust)
+      [ -f "$root/target-trust-checked" ] || fail 'target settings trust gate was not reached'
+      reason='target settings failed complete SSH trust preflight' ;;
+    *) reason='Could not safely restore preserved files or merge settings' ;;
+  esac
+  case "$fault" in
+    unsafe-link|user-copy) [ -f "$root/$fault-injected" ] || fail "$fault was not injected" ;;
+  esac
+  grep -Fq "$reason" "$root/tmp/logs/cli_output.log" &&
+    ! grep -Fq 'Preparing validated JFFS activation stage' "$root/tmp/logs/cli_output.log" &&
+    [ ! -e "$state/update.journal" ] && diff -qr "$root/before-overlay" "$base" &&
+    grep -qx untouched "$root/preservation-sentinel" || fail "wrong pre-activation refusal for $fault"
+  assert_locks_clear
+  rm -rf "$root/before-overlay"
+  pass "ordinary Update refuses before activation on $fault"
+done
 
 prepare
 printf '\n# older owner code\n' >>"$base/settings/lib_owner_lock.sh"
@@ -937,14 +1033,3 @@ grep -q 'backup restored' "$root/tmp/logs/cli_output.log" || fail 'ordinary roll
 [ ! -e "$base/www/fixture-generation" ] && [ ! -e "$state/update.journal" ] || fail 'wrong rollback generation'
 assert_locks_clear
 pass 'failed ordinary activation restores its own starting tree'
-
-prepare
-git -C "$repo" show 32241db8231dba9ab25eeb4b97225ba21112d7c0:functions/update_mervlan.sh |
-  sed "s|/jffs/addons|$root/addons|g; s|/tmp/mervlan_tmp|$root/tmp|g;
-    s|/bin/sh|$root/bin/sh|g; s|/www/user|$root/www|g" >"$base/functions/update_mervlan.sh"
-rm "$base/functions/update_mervlan_manager.sh"
-run_update local "$archive" || fail 'native RC3 ordinary migration'
-cmp -s "$base/functions/update_mervlan_manager.sh" "$stage/functions/update_mervlan_manager.sh" &&
-  cmp -s "$backups/update_state.sh" "$base/settings/lib_update_state.sh" || fail 'migration missed the manager or cached reader'
-assert_locks_clear
-pass 'native 0.113 ordinary migration installs the manager and refreshes the settled cache'
