@@ -46,9 +46,12 @@ repair_web_progress() {
   ) >/dev/null 2>&1 || :
 }
 status() {
-  local now line bytes
-  now=$(date +%s 2>/dev/null || printf '%s' "$RUN_START")
-  line="[mervlan-lean] $1 elapsed=$((now-RUN_START))s ${2:-}"
+  local clock now stamp line bytes
+  clock=$(date '+%s|%Y-%m-%d %H:%M:%S' 2>/dev/null) || clock="$RUN_START|"
+  now=${clock%%|*}
+  stamp=${clock#*|}
+  case "$now" in ''|*[!0-9]*) now=$RUN_START; stamp= ;; esac
+  line="${stamp:+$stamp }[mervlan-lean] $1 elapsed=$((now-RUN_START))s ${2:-}"
   printf '%s\n' "$line" >&2
   [ -z "${4:-}" ] || repair_web_progress "$1" "$4"
   if [ "${3:-}" = handoff-failure ]; then
@@ -1063,7 +1066,7 @@ preflight() {
   flashfree=$(capacity_kib "$MERV_BASE")
   case "$tmpfree:$flashfree" in *[!0-9:]*|:*|*:) return 1 ;; esac
   status PREFLIGHT "MemAvailable=${available}KiB tmpFree=${tmpfree}KiB destFree=${flashfree}KiB" '' \
-    'Checking memory and free space…'
+    "${1:-Checking memory and free space…}"
   [ "$available" -ge "$REPAIR_MIN_AVAILABLE_KIB" ] &&
     [ "$tmpfree" -ge "$REPAIR_MIN_TMP_FREE_KIB" ] &&
     [ "$flashfree" -ge "$REPAIR_MIN_DEST_FREE_KIB" ]
@@ -2307,7 +2310,7 @@ repair_run() {
   retain_repair_backups || status RETENTION 'cleanup incomplete; committed Repair backup retained'
   owner_ok || stop 'ownership changed before release'
   release || stop 'ownership release failed'
-  status SUCCESS "files=$STAGED_FILES backup=$TXN_ID replaced=$PUBLISHED no Update/Apply invoked" '' "Repair verified $STAGED_FILES files and replaced $PUBLISHED. Waiting for Update…"
+  status SUCCESS "files=$STAGED_FILES backup=$TXN_ID replaced=$PUBLISHED" '' "Repair verified $STAGED_FILES files and replaced $PUBLISHED. Waiting for Update…"
 }
 cleanup() {
   _cleanup_rc=$?
@@ -2394,7 +2397,10 @@ main() {
       parse_source "$@" || stop 'invalid or unsafe source selector'
       test_roots_valid || stop 'unsafe runtime roots'
       safe_chain "$MERV_BASE" && [ -d "$MERV_BASE" ] || stop 'unsafe or missing addon directory'
-      preflight || stop 'resource preflight failed'
+      case "${FULL:-0}" in
+        1) preflight 'Preparing Full Repair. Checking memory and free space…' ;;
+        0) preflight 'Preparing Adaptive Repair. Checking memory and free space…' ;;
+      esac || stop 'resource preflight failed'
       create_work || stop 'private workspace unavailable or earlier work remains unresolved'
       if [ "$SOURCE_KIND" = local ]; then
         copy_local_archive || stop 'local archive copy or digest failed'

@@ -994,6 +994,10 @@
   <div class="container">
     <!-- LEFT: Forms -->
     <div class="form-box form-box--main">
+      <p id="activeUpdatePageWarning" style="display:none; color:#ff8a8a;" role="alert">
+        <strong>MerVLAN is updating!</strong><br>
+        Do not turn off or reboot the router or any configured nodes during the update.
+      </p>
       <!-- <div class="table-align"><div class="main-title"><img src="vlan_logo.png" alt="VLAN Manager" class="main-logo"></div></div> -->
       <form id="settingsForm" action="#" onsubmit="event.preventDefault(); return false;">
         <!-- SSIDs -->
@@ -1587,13 +1591,19 @@
           </div>
 
           <p id="updateStatusText" class="channel-capability-hint" role="status"></p>
+          <p id="activeUpdateWarning" style="display:none; color:#ff8a8a;" role="alert">
+            <strong>MerVLAN is updating!</strong><br>
+            Do not turn off or reboot the router or any configured nodes during the update.
+          </p>
 
           <!-- One-line update log output -->
           <div class="modal__section modal__section--log" id="updateLogSection" style="display:none;">
             <div id="updateRequestSummary" class="channel-capability-hint" style="display:none;"></div>
             <div id="updateLogLine" class="update-log-line" aria-live="polite"></div>
             <div id="updateCompleteMessage" class="update-complete-msg" style="display:none;">
-              Update complete &#x2014; please refresh your browser to load the new version.
+              <strong id="updateUndoStatus"></strong>
+              <div id="updateCompletionWarnings"></div>
+              <div>Refresh the page to load the new version.</div>
             </div>
           </div>
         </div>
@@ -6949,6 +6959,7 @@
     `;
 
       window.addEventListener("DOMContentLoaded", async () => {
+        renderActiveUpdateWarning();
         renderAdditionalNodeRows();
         renderNodeAliasInputs();
         renderLanTargetButtons();
@@ -7298,9 +7309,15 @@
         return !!(updateRequest || updatePreparation) || updateFlowState === "success";
       }
 
+      function renderActiveUpdateWarning() {
+        const modalVisible = mvmIsModalVisible("versionModal");
+        document.getElementById("activeUpdateWarning").style.display = updateRequest && modalVisible ? "block" : "none";
+        document.getElementById("activeUpdatePageWarning").style.display = updateRequest && !modalVisible ? "block" : "none";
+      }
+
       function setUpdateControlsLocked(locked) {
         ["checkUpdateBtn", "versionChannelSelect", "releaseSelect", "customBranchInput",
-          "clearLogsBeforeUpdate", "updateRepairMode"]
+          "clearLogsBeforeUpdate", "updateRepairMode", "toggleChangelogBtn"]
           .forEach(id => {
             const el = document.getElementById(id);
             if (el) el.disabled = !!locked;
@@ -7317,6 +7334,7 @@
         updateFlowState = state;
         setUpdateControlsLocked(updateFlowLocksControls());
         document.getElementById("versionRestoreTab").disabled = !!(updateRequest || updatePreparation);
+        renderActiveUpdateWarning();
         document.getElementById("resumeUpdateMonitoringBtn").style.display = state === "unknown" ? "inline-block" : "none";
 
         const button = document.getElementById("runUpdateBtn");
@@ -7475,7 +7493,7 @@
       }
 
       function sequentialUpdateBoundary(text) {
-        const repair = /^\[mervlan-lean\] SUCCESS elapsed=\d+s /m.exec(text);
+        const repair = /^(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?\[mervlan-lean\] SUCCESS elapsed=\d+s /m.exec(text);
         const update = repair && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[INFO\] Update log policy:.*$/m.exec(text.slice(repair.index));
         return update && { line: update[0], index: repair.index + update.index };
       }
@@ -7511,27 +7529,62 @@
       function renderUpdateResult(outcome) {
         const complete = outcome.state === "success";
         dismissUpdateExitWarning();
-        stopUpdateSpinner(outcome.title, complete ? "#7bd77b" : "#ff8a8a");
+        stopUpdateSpinner(complete ? "" : outcome.title, complete ? "" : "#ff8a8a");
         setUpdateFlowState(outcome.state);
         showUpdateLogSection(true);
         const line = document.getElementById("updateLogLine");
-        line.textContent = outcome.message;
+        line.textContent = complete ? outcome.title : outcome.message;
         line.classList.toggle("update-log-line--success", complete);
         line.classList.toggle("update-log-line--error", !complete);
         const guidance = document.getElementById("updateCompleteMessage");
         guidance.style.display = complete ? "block" : "none";
         if (complete) {
-          guidance.textContent = "Refresh your browser to load the new version. Use Check Backups on the Restore tab to confirm whether Undo Update is available. The temporary shortcut expires on reboot.";
+          const undo = document.getElementById("updateUndoStatus");
+          undo.textContent = outcome.undo === "available"
+            ? "Undo Update is available on the Restore tab until the router reboots." +
+              (outcome.repaired ? " It restores the automatic backup taken after Repair, immediately before Update." : "")
+            : outcome.undo === "unavailable"
+              ? "The temporary Undo Update shortcut is unavailable."
+              : "Undo Update status is unknown. Use Check Backups on the Restore tab to check.";
+          document.getElementById("updateCompletionWarnings").textContent = outcome.warnings
+            ? "The Update reported warnings. See the VLAN Manager log for details." : "";
         }
       }
 
-      function finishUpdateRequest(request, state, title, message) {
+      function finishUpdateRequest(request, state, title, message, details = {}) {
         if (updateRequest !== request) return;
         stopUpdateLogPolling();
         updateRequest = null;
         saveUpdateRequest(null);
-        updateOutcome = { state, title, message };
+        updateOutcome = { state, title, message, repaired: request.mode !== "off", ...details };
+        renderActiveUpdateWarning();
         if (mvmIsModalVisible("versionModal")) renderUpdateResult(updateOutcome);
+      }
+
+      function updateCompletionDetails(lines) {
+        const undo = lines.find(line =>
+          /\] (?:Undo Update is available until the router reboots|Update completed without a temporary Undo Update shortcut)$/.test(line));
+        return {
+          undo: !undo ? "unknown" : undo.includes(" is available ") ? "available" : "unavailable",
+          warnings: lines.some(line => /\[WARN\] MerVLAN update completed successfully with warnings\./.test(line))
+        };
+      }
+
+      const updateMilestonePatterns = [
+        /^(?:Update (?:step (?:start|complete|failed):|log policy:|waiting for|node preflight)|Existing MerVLAN log history cleared|MerVLAN is preparing the Update)/,
+        /^(?:Download |Extracting archive|Updating from |Validating staged files|Creating durable pre-update backup|Public install refreshed|Refreshing hardware profile|Hardware profile refreshed:)/,
+        /^(?:Synchronizing nodes|Ready to synchronize |Sync NODE\d+ \([^)]*\): (?:queued|complete|failed)|Verifying synchronized node results|=== Synchronization Complete ===)/,
+        /^(?:Starting VLAN manager on |Validating VLAN settings|Cleaning up existing VLAN config|=== CONFIGURATION APPLIED ===|Restarting WiFi & bridge services|Waiting for rc\/wlconf to go quiet|Waiting briefly for AP-mode switch rc|Re-arming L2 shields post-restart_wireless)/,
+        /^(?:Preparing VLAN apply|Configuring Ethernet bridges and ports|Applying SSID and isolation settings|Running final VLAN security verification|Final VLAN security verification passed)\.\.\.$/,
+        /^(?:watchdog: (?:starting verification|consecutive stable security observations passed)|VLAN manager run completed|Verified (?:main runtime|NODE\d+)|MERV_MAC: restored db pushed to nodes)/,
+        /^(?:Running '(?:enable|disable)' on NODE\d+|✓ Command '(?:enable|disable)' succeeded on NODE\d+)/
+      ];
+
+      function isUpdateMilestone(line) {
+        const message = line.replace(/^.*? \[(?:INFO|WARN|ERROR)\] /, "");
+        const worker = /^Sync NODE\d+: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(?:INFO|WARN|ERROR)\] (.*)$/.exec(message);
+        if (worker && /^(?:Processing node:|✓ SSH connection successful|✓ Ensured remote directories|Batch-copying files|✓ Batch copy successful|✓ All files verified|✓ Set staged permissions|✓ Staged activation verified|--- Completed node:)/.test(worker[1])) return true;
+        return updateMilestonePatterns.some(pattern => pattern.test(worker ? worker[1] : message));
       }
 
       async function pollUpdateLogOnce() {
@@ -7545,21 +7598,20 @@
           const progress = canonical ? await readUpdateFile("tmp/progress/" + token + ".json", true) : null;
           if (!current()) return;
           const matches = progress && progress.token === token && progress.action === "updateref_vlanmgr";
-          if (matches && (progress.state === "complete" || progress.state === "failed")) {
-            const complete = progress.state === "complete";
-            const title = complete ? "Update completed" : "Update failed";
-            finishUpdateRequest(request, complete ? "success" : "failed", title,
-              typeof progress.message === "string" && progress.message ? progress.message : title);
+          if (matches && progress.state === "failed") {
+            finishUpdateRequest(request, "failed", "Update failed",
+              typeof progress.message === "string" && progress.message ? progress.message : "Update failed");
             return;
           }
 
+          const complete = matches && progress.state === "complete";
           const running = matches && ["starting", "running"].includes(progress.state);
           const line = document.getElementById("updateLogLine");
-          if (canonical && !running) {
+          if (canonical && !running && !complete) {
             line.textContent = "Waiting for Update status from the router. Monitoring will retry…";
             return;
           }
-          if (mode !== "off" && !observer.repairCompletion) {
+          if (running && mode !== "off" && !observer.repairCompletion) {
             const repairToken = token + "-repair";
             const repair = await readUpdateFile("tmp/progress/" + repairToken + ".json", true);
             if (!current()) return;
@@ -7581,19 +7633,25 @@
             saveUpdateRequest(request);
           }
           const vlanRun = updateLogTextAfterBaseline(vlan, baselines.vlan, logPolicy === "clear", mode !== "off");
-          const updateLines = vlanRun.split("\n").filter(line =>
+          const updateLines = vlanRun.split("\n").reverse().filter(line =>
             /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(?:INFO|WARN|ERROR)\] /.test(line));
+          if (complete) {
+            finishUpdateRequest(request, "success", "Update completed", "", updateCompletionDetails(updateLines));
+            return;
+          }
+          // Only previously saved legacy OFF requests can reach this path.
           if (!canonical) {
-            const terminal = updateLines.slice().reverse().find(line =>
-              /\] (?:MerVLAN update completed successfully|Update failed in stage:)/.test(line));
+            const terminal = updateLines.find(line =>
+              /^\[(?:(?:INFO|WARN)\] MerVLAN update completed successfully(?:$|\.| with warnings\.)|ERROR\] Update failed in stage: )/.test(line.slice(20)));
             if (terminal) {
-              const complete = terminal.includes("MerVLAN update completed successfully");
-              finishUpdateRequest(request, complete ? "success" : "failed", complete ? "Update completed" : "Update failed", terminal);
+              const succeeded = !terminal.slice(20).startsWith("[ERROR]");
+              finishUpdateRequest(request, succeeded ? "success" : "failed",
+                succeeded ? "Legacy Update log reports completion" : "Legacy Update log reports failure",
+                succeeded ? "" : terminal, { warnings: succeeded && terminal.includes("successfully with warnings.") });
               return;
             }
           }
-          const updateStage = updateLines.reverse().find(line =>
-            /\] (?:Update (?:step |log policy:|waiting for|node preflight)|Existing MerVLAN log history cleared|Download |Extracting archive|Updating from |Validating staged files|Creating durable pre-update backup|Public install refreshed|Synchronizing nodes)/.test(line));
+          const updateStage = updateLines.find(isUpdateMilestone);
           line.textContent = updateStage || observer.repairCompletion ||
             "The router is working. Waiting for current-run log output…";
         } finally {
@@ -13690,6 +13748,7 @@
           modal.style.display = "none";
           releaseAnchoredModal(modal);
         }
+        renderActiveUpdateWarning();
         if (overlay) {
           const cliPanel = document.getElementById("cliPanel");
           const keepOverlay = cliPanel && cliPanel.classList.contains("expanded");
@@ -14668,10 +14727,7 @@
         const button = document.getElementById("runUpdateBtn");
         const mode = document.getElementById("updateRepairMode").value;
         const parentWin = window.parent;
-        const canSubmit = mode === "off"
-          ? parentWin && (typeof parentWin.MVM_updateRef === "function" || typeof parentWin.MVM_exec === "function" ||
-            (typeof parentWin.MVM_updateRelease === "function" && !document.getElementById("clearLogsBeforeUpdate").checked))
-          : parentSupportsSequentialUpdate(parentWin);
+        const canSubmit = parentSupportsSequentialUpdate(parentWin);
         const labels = { off: "Standard Update", adaptive: "Adaptive Repair + Update", full: "Full Repair + Update" };
         const ready = canSubmit && !updateFlowLocksControls() && !maintenanceBusy && !updateOutcome &&
           button.style.display !== "none" && !button.disabled && selectedUpdateTarget();
@@ -14691,13 +14747,13 @@
           full: "Replaces all update-related files before updating, even if they already match the selected version. Takes longer than Adaptive."
         };
         document.getElementById("updateRepairHint").textContent = descriptions[mode] +
-          (supported ? "" : " The loaded router page supports only OFF. Adaptive and Full require sequential Update support.");
+          (supported ? "" : " Refresh the router page to load the Update handler required to monitor an Update.");
         document.getElementById("updateRepairCompatibility").style.display = mode === "off" ? "none" : "block";
         if (updateFlowLocksControls()) return;
 
         const button = document.getElementById("runUpdateBtn");
         const target = selectedUpdateTarget();
-        const allowed = target && (mode === "off" ? target.offAllowed : supported);
+        const allowed = supported && target && (mode !== "off" || target.offAllowed);
         button.textContent = target && target.offAllowed ? target.label : "Repair and update";
         button.style.display = allowed ? "inline-block" : "none";
         rememberUpdateAction(button);
@@ -14729,8 +14785,8 @@
           showUpdateTargetResult("This release reference cannot be sent by the router page.", "Target unavailable");
         } else {
           let status = "Update available";
-          if (downgrade) status = "";
-          else if (target.channel === "custom" && comparison === 0) status = "Branch verified";
+          if (target.channel === "custom") status = "Branch verified";
+          else if (downgrade) status = "";
           else if (!target.offAllowed) status = "Already up to date";
           showUpdateTargetResult(message, status, downgrade);
         }
@@ -14883,7 +14939,7 @@
           }
           const current = getIndexHtmlVersion() || "0.0";
           const cmp = compareVersions(validation.version, current);
-          const message = `Custom branch ${branch} · Selected version: v${normalizeVersionString(validation.version)}`;
+          const message = `Selected version: v${normalizeVersionString(validation.version)}`;
           presentUpdateTarget({ channel: "custom", ref: "refs/heads/" + branch, version: validation.version, label: "Install branch", offAllowed: true },
             message, cmp);
         }, 400);
@@ -14919,6 +14975,7 @@
       }
 
       async function toggleChangelogDisplay() {
+        if (updateFlowLocksControls()) return;
         const section = document.getElementById("changelogSection");
         const content = document.getElementById("changelogContent");
         const btn = document.getElementById("toggleChangelogBtn");
@@ -14927,7 +14984,7 @@
           return;
         }
         const target = selectedUpdateTarget();
-        if (!target || updateFlowLocksControls()) return;
+        if (!target) return;
 
         const sequence = ++_changelogSequence;
         section.style.display = "block";
@@ -14964,20 +15021,9 @@
       }
 
       function submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, token) {
-        const canonical = parentSupportsSequentialUpdate(parentWin);
-        if (!parentWin || (!canonical && repairMode !== "off")) return false;
-        const opts = { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0 };
-        if (canonical) Object.assign(opts, { repairMode, updateToken: token });
-
-        // Older parents can still perform ordinary Update with their existing transport.
-        if (typeof parentWin.MVM_updateRef === "function") return parentWin.MVM_updateRef(ref, logPolicy, opts);
-        if (typeof parentWin.MVM_exec === "function") {
-          return parentWin.MVM_exec("updatedev_vlanmgr", { vlanmgr_update_ref: ref, vlanmgr_update_log_policy: logPolicy }, opts);
-        }
-        if (typeof parentWin.MVM_updateRelease === "function" && logPolicy === "keep") {
-          return parentWin.MVM_updateRelease(ref, opts);
-        }
-        return false;
+        if (!parentSupportsSequentialUpdate(parentWin)) return false;
+        return parentWin.MVM_updateRef(ref, logPolicy, { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0,
+          repairMode, updateToken: token });
       }
 
       function showUpdateRequestSummary(request) {
@@ -14993,16 +15039,9 @@
         const parentWin = window.parent;
         const canonical = parentSupportsSequentialUpdate(parentWin);
         if (!["off", "adaptive", "full"].includes(repairMode)) return;
-        if (repairMode !== "off" && !canonical) {
-          setUpdateStatus("This router page only supports Repair OFF. Adaptive and Full require a sequential Update-capable parent.", "#ff8a8a");
+        if (!canonical) {
+          setUpdateStatus("Refresh the router page to load the Update handler required to monitor this request.", "#ff8a8a");
           return;
-        }
-        if (typeof parentWin.MVM_updateRef !== "function" && typeof parentWin.MVM_exec !== "function") {
-          if (typeof parentWin.MVM_updateRelease !== "function" || logPolicy === "clear") {
-            setUpdateStatus(logPolicy === "clear" ? "This router page cannot submit Update with Clear existing logs."
-              : "The loaded router page does not provide an Update handler.", "#ff8a8a");
-            return;
-          }
         }
 
         const target = selectedUpdateTarget();

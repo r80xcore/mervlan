@@ -155,7 +155,9 @@ Manager and Repair prefix to the VLAN Manager log, then appends live Repair
 status records by path. The ordinary Update that follows runs with
 `--logs=keep`. Manager publishes early refusals if Repair did not claim the
 prefix. Standalone Repair continues to report through stderr with no dependency
-on installed logging libraries.
+on installed logging libraries. Manager and Repair diagnostics carry
+wall-clock timestamps from emission, preserved when the private prefix is
+published. Repair records also retain elapsed seconds.
 
 Temporary prefixes are limited to 64 KiB. Overflow blocks Clear and reports
 the capture failure. A partially failed clear is reported without retry.

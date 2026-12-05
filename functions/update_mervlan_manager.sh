@@ -1,5 +1,5 @@
 #!/bin/sh
-# MerVLAN sequential Update manager, version 0.5.
+# MerVLAN sequential Update manager, version 0.6.
 # The action lock spans the request. Each worker owns maintenance in turn.
 
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -38,16 +38,25 @@ manager_log_sink() {
         { [ ! -e "$vlan_log" ] || [ -f "$vlan_log" ]; } &&
         (umask 022; : >>"$vlan_log") 2>/dev/null
 }
-manager_log() {
-    local line="[MerVLAN Update] $*"
-    printf '%s\n' "$line" >&2
-    if ! manager_log_sink || ! printf '%s\n' "$line" >>"$vlan_log"; then
-        logger -t mervlan "$line" || :
+manager_line() {
+    local stamp
+    stamp=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || stamp=
+    printf '%s[MerVLAN Update] %s\n' "${stamp:+$stamp }" "$*"
+}
+manager_publish_line() {
+    if ! manager_log_sink || ! printf '%s\n' "$1" >>"$vlan_log"; then
+        logger -t mervlan "$1" || :
     fi
+}
+manager_log() {
+    local line
+    line=$(manager_line "$*")
+    printf '%s\n' "$line" >&2
+    manager_publish_line "$line"
 }
 refuse() {
     publish_diagnostics
-    [ -z "$wait_message" ] || manager_log "$wait_message"
+    [ -z "$wait_message" ] || manager_publish_line "$wait_message"
     manager_log "$*"
     exit 1
 }
@@ -152,8 +161,8 @@ enter_update_action() {
         [ "${#now}" -le 9 ] || return 1
         if [ -z "$started" ]; then
             started=$now
-            wait_message='Waiting for a verified action owner to release admission.'
-            printf '[MerVLAN Update] %s\n' "$wait_message" >&2
+            wait_message=$(manager_line 'Waiting for a verified action owner to release admission.')
+            printf '%s\n' "$wait_message" >&2
         fi
         [ "$now" -ge "$started" ] || return 1
         [ "$((now - started))" -lt 120 ] || refuse 'Timed out waiting for the action owner after 120 seconds.'
@@ -211,8 +220,8 @@ work_dir=/tmp/mervlan-sequential-update.$$.$work_epoch
 work=$work_dir
 (umask 077; set -C
     {
-        if [ -n "$wait_message" ]; then printf '[MerVLAN Update] %s\n' "$wait_message"; fi
-        printf '[MerVLAN Update] Starting %s Repair and Update (logs=%s).\n' "$mode" "$log_policy"
+        if [ -n "$wait_message" ]; then printf '%s\n' "$wait_message"; fi
+        manager_line "Starting $mode Repair and Update (logs=$log_policy)."
     } >"$work/diagnostics"
 ) || refuse 'Update log capture failed: could not initialize private diagnostics.'
 wait_message=

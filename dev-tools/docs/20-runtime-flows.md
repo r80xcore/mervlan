@@ -137,9 +137,12 @@ and token in browser session storage. Reopening or reloading the same tab
 resumes observation without submitting again. After 15 minutes the modal
 offers Resume monitoring and keeps Update and Restore guarded while the
 result is unresolved. The dispatcher progress record supplies the canonical
-terminal result. Current-run CLI Repair and VLAN Update log lines supply
-stage details when a log boundary can be established. Older parents can
-still submit ordinary Update with legacy log-based monitoring.
+terminal result. Current-run Repair progress and selected VLAN Manager
+milestones supply stage details when the request and log boundary can be
+established. After correlated success, current-run VLAN Manager records
+confirm Undo Update availability and report completion warnings. A router
+page that cannot submit a token-bound Update must be refreshed before
+submitting from the modal.
 
 Update/restore activation is staged and validated; Update records a
 durable phase journal, performs a measured RAM/tmp-space check, enters an

@@ -270,6 +270,10 @@ INSTALL
 sed -n '/^INSTALL_LOG_POLICY="reset"$/,+1p' "$repo/install.sh" >>"$stage/install.sh"
 cat >>"$stage/install.sh" <<INSTALL
 create_logs "\$INSTALL_LOG_POLICY" || exit 1
+printf '%s\n' '[hw_probe] -c cli,vlan Fixture hardware milestone' \
+  '[hw_probe] -c vlan Fixture VLAN-only hardware detail' \
+  '[hw_probe] WARNING: -c vlan Fixture hardware warning' \
+  '[hw_probe] ERROR: -c vlan Fixture hardware error'
 if [ -f '$root/fail-install-once' ]; then rm '$root/fail-install-once'; exit 1; fi
 exit 0
 INSTALL
@@ -549,7 +553,12 @@ if [ "${2:-}" = logs ] || [ "${2:-}" = replay ]; then
           ordered "$cli" 'Update node preflight transient failure' 'Update node preflight passed on attempt 2'
         fi
       else
-        ordered "$vlan" "Starting $repair_mode Repair and Update" '] PREFLIGHT ' '] DOWNLOAD ' '] ARCHIVE ' '] STAGING ' 'standalone Repair admitted' '] SUCCESS ' 'Update log policy: preserving existing history' 'MerVLAN update completed successfully'
+        ordered "$vlan" "Starting $repair_mode Repair and Update" '] PREFLIGHT ' '] DOWNLOAD ' '] ARCHIVE ' '] STAGING ' 'standalone Repair admitted' '] SUCCESS ' 'Update log policy: preserving existing history for the Update phase (including Repair diagnostics)' 'MerVLAN is preparing the Update.' 'MerVLAN update completed successfully'
+        grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \[MerVLAN Update\] Starting ' "$vlan" ||
+          fail 'Manager starting record was not timestamped'
+        first_status=$(grep -m1 '] PREFLIGHT ' "$root/output")
+        printf '%s\n' "$first_status" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \[mervlan-lean\] PREFLIGHT elapsed=' &&
+          grep -Fxq "$first_status" "$vlan" || fail 'Repair replay lost its emission timestamp'
         ordered "$cli" 'standalone Repair admitted' '] SUCCESS ' 'Update log policy: preserving existing history'
         if grep -Fq '] PREFLIGHT ' "$cli"; then fail 'Repair resource diagnostics leaked into CLI'; fi
         if [ "$mode" != noop ]; then
@@ -559,14 +568,26 @@ if [ "${2:-}" = logs ] || [ "${2:-}" = replay ]; then
         fi
         [ "$(grep -c '] STAGING ' "$vlan")" -eq 1 ] || fail 'Repair prefix was replayed twice'
         if [ "$policy" = clear ]; then
-          head -n 1 "$cli" | grep -q '^\[mervlan-lean\] ADMISSION .* standalone Repair admitted' || fail 'sequential CLI cutover marker'
+          head -n 1 "$cli" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \[mervlan-lean\] ADMISSION .* standalone Repair admitted' ||
+            fail 'timestamped sequential CLI cutover marker'
         fi
         case "$mode" in
           noop) grep -q 'replaced=0 verified no-op' "$vlan" || fail 'wrong Adaptive no-op result' ;;
-          adaptive) grep -Eq 'SUCCESS .*replaced=1 ' "$vlan" || fail 'wrong Adaptive replacement result' ;;
-          full) grep -Eq 'SUCCESS .*replaced=58 ' "$vlan" || fail 'wrong Full result' ;;
+          adaptive) grep -Eq 'SUCCESS .*replaced=1$' "$vlan" || fail 'wrong Adaptive replacement result' ;;
+          full) grep -Eq 'SUCCESS .*replaced=58$' "$vlan" || fail 'wrong Full result' ;;
         esac
       fi
+      grep -Fq '[hw_probe] Fixture VLAN-only hardware detail' "$vlan" &&
+        ! grep -Fq 'Fixture VLAN-only hardware detail' "$cli" &&
+        ! grep -Fq '[hw_probe] -c' "$vlan" &&
+        ! grep -Fq '[hw_probe] -c' "$cli" ||
+        fail 'installer hardware detail routing'
+      for log in "$cli" "$vlan"; do
+        grep -Fq '[hw_probe] Fixture hardware milestone' "$log" &&
+          grep -Fq '[WARN] Update step [public install]: [hw_probe] Fixture hardware warning' "$log" &&
+          grep -Fq '[ERROR] Update step [public install]: [hw_probe] Fixture hardware error' "$log" ||
+          fail 'installer hardware milestone or severity lost'
+      done
       assert_locks_clear
       pass "log lifecycle $mode $policy through reinstall"
     done
@@ -795,7 +816,7 @@ start_action_holder
 run_update update refs/heads/example --logs=clear --repair=adaptive || fail Adaptive
 wait "$holder"
 grep -q 'Waiting for a verified action owner' "$root/output" || fail 'Adaptive did not exercise Manager entry contention'
-grep -q 'replaced=2 ' "$root/output" || fail 'Adaptive did not repair the updater and owner'
+grep -q '] SUCCESS .*replaced=2$' "$root/output" || fail 'Adaptive did not repair the updater and owner'
 grep -qx old-updater "$root/trace" && grep -qx target-updater "$root/trace" || fail 'fresh target updater did not run'
 grep -qx teardown-previous "$root/trace" && grep -qx sync-node "$root/trace" || fail 'runtime settlement'
 [ "$(wc -l <"$root/network")" -eq 3 ] &&
@@ -853,7 +874,7 @@ start_action_holder
 run_manager local "$archive" --repair=full || fail Full
 wait "$holder"
 grep -q 'Waiting for a verified action owner' "$root/output" || fail 'Full did not exercise Manager entry contention'
-grep -q 'replaced=58 ' "$root/output" && [ ! -s "$root/network" ] &&
+grep -q '] SUCCESS .*replaced=58$' "$root/output" && [ ! -s "$root/network" ] &&
   grep -qx target-updater "$root/trace" || fail 'Full did not repair the broken updater from the offline archive'
 assert_locks_clear
 pass 'Full waits at Manager entry and uses the frozen offline archive'

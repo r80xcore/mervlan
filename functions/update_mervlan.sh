@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: update_mervlan.sh || version="0.119"                  #
+#                - File: update_mervlan.sh || version="0.120"                  #
 # ============================================================================ #
 # - Purpose:    Update the MerVLAN addon in-place while preserving user data.  #
 #                                                                              #
@@ -140,6 +140,7 @@ update_channel_label() {
 # install/rollback scripts often put the actionable reason on stderr.
 UPDATE_STEP_SEQ=0
 run_update_step() {
+	local _update_step_channels _update_step_level _update_step_hw
 	_update_step_name="$1"
 	shift
 	_update_step_dir="${MERV_UPDATE_STEP_DIR:-/tmp}"
@@ -157,7 +158,26 @@ run_update_step() {
 			_update_step_safe=$(printf '%s\n' "$_update_step_line" | sed \
 				-e 's/[Pp]assword=[^ ]*/password=<redacted>/g' \
 				-e 's/[Tt]oken=[^ ]*/token=<redacted>/g')
-			info -c cli,vlan "Update step [$_update_step_name]: $_update_step_safe"
+			_update_step_channels=cli,vlan
+			_update_step_level=info
+			case "$_update_step_name:$_update_step_safe" in
+				"public install:[hw_probe] "*|"rollback public install:[hw_probe] "*)
+					# The installer's probe shim prints logging arguments into its transcript.
+					_update_step_hw=${_update_step_safe#"[hw_probe] "}
+					case "$_update_step_hw" in
+						"WARNING: "*) _update_step_level=warn; _update_step_hw=${_update_step_hw#"WARNING: "} ;;
+						"ERROR: "*) _update_step_level=error; _update_step_hw=${_update_step_hw#"ERROR: "} ;;
+					esac
+					case "$_update_step_hw" in
+						"-c vlan "*) [ "$_update_step_level" != info ] || _update_step_channels=vlan ;;
+					esac
+					case "$_update_step_hw" in
+						"-c "*) _update_step_hw=${_update_step_hw#-c }; _update_step_hw=${_update_step_hw#* } ;;
+					esac
+					_update_step_safe="[hw_probe] $_update_step_hw"
+					;;
+			esac
+			"$_update_step_level" -c "$_update_step_channels" "Update step [$_update_step_name]: $_update_step_safe"
 		done < "$_update_step_capture"
 	fi
 	rm -f "$_update_step_capture" 2>/dev/null || \
@@ -1825,8 +1845,13 @@ if [ "$MODE" = "update" ] &&
 fi
 
 if [ "$UPDATE_LOG_POLICY" = keep ]; then
-	info -c cli,vlan "Update log policy: preserving existing history (subject to configured log limits)"
+	if [ -n "$_update_start_nonce" ]; then
+		info -c cli,vlan "Update log policy: preserving existing history for the Update phase (including Repair diagnostics)"
+	else
+		info -c cli,vlan "Update log policy: preserving existing history (subject to configured log limits)"
+	fi
 fi
+update_early_log info "MerVLAN is preparing the Update."
 
 # ========================================================================== #
 # CURL RESOLUTION (update mode only)                                         #

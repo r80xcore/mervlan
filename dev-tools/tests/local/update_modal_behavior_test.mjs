@@ -17,6 +17,7 @@ const source = [
   section(ui, 'function mvmIsModalVisible(', 'function ensureConfigViewForModal('),
   section(ui, '// === Version/update modal live status', '/* === BEGIN: temporarily disable toggleHelp'),
   section(ui, 'function queueServiceAction(', 'function triggerAction('),
+  section(ui, 'async function runMacRefresh(', '// Ensures dynamic tables exist'),
   section(ui, 'function setMaintenanceBusy(', 'function formatBackupSize('),
   section(ui, 'function makeMaintenanceRequestToken(', 'function validateMaintenanceConfirmationInput('),
   section(ui, 'function startMaintenanceOperation(', 'function refreshBackupInventory('),
@@ -122,7 +123,7 @@ function browser({ storage = new Map(), clock = { now: 1796356800000 }, parent =
     formatBackupSize: bytes => bytes + ' B',
     ensureConfigViewForModal() {}, settleMaintenanceConfirmation() {}, anchorModalToForm() {},
     syncInfoLatchVisibility() {}, setMaintenanceStatus(message, state) { info.status.push([message, state]); }, updateBackupActionState() {},
-    validateManualBackupTag() {}, releaseAnchoredModal() {}, stopPolling() {}, startPolling() {},
+    validateManualBackupTag() {}, releaseAnchoredModal() {}, closeVlanManagerModal() {}, stopPolling() {}, startPolling() {},
     appendCliText() {}, releaseActionLock() {}, stopMaintenancePolling() {},
     submitMaintenanceThroughParent(method, token) { return parent[method](token); },
     fetchBackupInventoryFile() { info.restores++; },
@@ -223,6 +224,8 @@ for (const [mode, policy, channel, refKind, refName] of [
   assert.equal(b.output.length, 1);
   assert.equal(b.output[0].action, `updateref_vlanmgr_${mode[0]}${policy[0]}_${token}_${refKind}_${Buffer.from(refName).toString('hex')}`);
   assert.equal(b.output[0].payload, null);
+  assert.equal(b.el('toggleChangelogBtn').disabled, true);
+  assert.equal(b.el('activeUpdateWarning').style.display, 'block');
   assert.equal(b.output[0].opts.skipRefresh, true);
   assert.equal(b.el('versionRestoreTab').disabled, true);
   b.run('selectVersionModalTab("restore")');
@@ -353,7 +356,7 @@ console.log('PASS: all mode/ref/log mappings, single submission, modal guards an
   await settle();
   staleValidation.resolve(version('1.0'));
   await settle();
-  assert.match(b.el('updateComparisonText').textContent, /Custom branch current/);
+  assert.equal(b.el('updateComparisonText').textContent, 'Selected version: v2.0');
   assert.equal(b.el('updateTargetStatus').textContent, 'Branch verified');
   b.mode('full');
   await b.submit();
@@ -385,10 +388,14 @@ console.log('PASS: same-version Repair, downgrade warning, changelog binding, an
   ]);
   assert.match(b.el('updateLogLine').textContent, /Staged 17 files/);
   const reconnect = browser(b.sameTab);
+  reconnect.run('renderActiveUpdateWarning()');
+  assert.equal(reconnect.el('activeUpdatePageWarning').style.display, 'block');
   reconnect.open();
   await settle();
   reconnect.setRepair('WAIT', 'Waiting for maintenance admission (3s elapsed)…');
   await reconnect.poll('running');
+  assert.equal(reconnect.el('activeUpdateWarning').style.display, 'block');
+  assert.equal(reconnect.el('activeUpdatePageWarning').style.display, 'none');
   assert.match(reconnect.el('updateLogLine').textContent, /maintenance admission/);
   assert.equal(b.output.length, 1);
   for (const overrides of [
@@ -416,6 +423,7 @@ console.log('PASS: same-version Repair, downgrade warning, changelog binding, an
   assert.equal(b.run('updateFlowState'), 'running');
   b.advance(900000 - 392000);
   assert.equal(b.run('updateFlowState'), 'unknown');
+  assert.equal(b.el('activeUpdateWarning').style.display, 'block');
   assert.equal(b.el('updateOperationSummary').style.display, 'none');
   assert.equal(b.el('versionRestoreTab').disabled, true);
   assert.equal(b.el('resumeUpdateMonitoringBtn').style.display, 'inline-block');
@@ -427,11 +435,46 @@ console.log('PASS: same-version Repair, downgrade warning, changelog binding, an
   b.setVlan(historical + repairSuccess + updateStart + '2026-12-04 12:06:10 [INFO] Update step start: Sync Nodes\n');
   await b.poll('running');
   assert.match(b.el('updateLogLine').textContent, /Update step start/);
-  await b.poll('complete');
+  const record = (message, level = 'INFO') => '2026-12-04 12:06:11 [' + level + '] ' + message + '\n';
+  let live = historical + repairSuccess + updateStart;
+  for (const stage of [
+    'Hardware profile refreshed: fixture router',
+    'Sync NODE1: 2026-12-04 12:06:11 [INFO] ✓ SSH connection successful to NODE1',
+    'Sync NODE1: 2026-12-04 12:06:11 [INFO] ✓ Ensured remote directories on NODE1',
+    'Sync NODE1: 2026-12-04 12:06:11 [INFO] Batch-copying files to NODE1',
+    'Sync NODE1: 2026-12-04 12:06:11 [INFO] ✓ All files verified on NODE1',
+    'Sync NODE1: 2026-12-04 12:06:11 [INFO] ✓ Set staged permissions on NODE1',
+    'Sync NODE1: 2026-12-04 12:06:11 [INFO] ✓ Staged activation verified on NODE1',
+    'Sync NODE1 (fixture): complete',
+    'Preparing VLAN apply...',
+    'Validating VLAN settings...',
+    'Configuring Ethernet bridges and ports...',
+    'Applying SSID and isolation settings...',
+    'Restarting WiFi & bridge services...',
+    'Waiting for rc/wlconf to go quiet...',
+    'Running final VLAN security verification...',
+    'watchdog: consecutive stable security observations passed',
+    'Final VLAN security verification passed...',
+    'Verified NODE1 (fixture): baseline active, BOOT_ENABLED=1'
+  ]) {
+    live += record(stage);
+    b.setVlan(live + record('Sync NODE1: 2026-12-04 12:06:11 [INFO] ✓ Copied a single file'));
+    await b.poll('running');
+    assert.ok(b.el('updateLogLine').textContent.includes(stage), stage);
+  }
+  b.setVlan(live + record('Undo Update is available until the router reboots') +
+    record('MerVLAN update completed successfully with warnings. Undo Update is available until the router reboots;', 'WARN'));
+  await b.poll('running');
+  assert.equal(b.request().token, token, 'current-run log success is advisory');
+  await b.poll('complete', { message: 'Update completed.' });
   assert.equal(b.request(), null);
   assert.equal(b.run('updateFlowState'), 'success');
   assert.equal(b.el('updateOperationSummary').style.display, 'none');
-  assert.match(b.el('updateCompleteMessage').textContent, /Check Backups.*confirm whether/);
+  assert.equal(b.el('updateLogLine').textContent, 'Update completed');
+  assert.equal(b.el('updateStatusText').textContent, '');
+  assert.match(b.el('updateUndoStatus').textContent, /available.*reboots.*backup taken after Repair/);
+  assert.match(b.el('updateCompletionWarnings').textContent, /reported warnings/);
+  assert.equal(b.el('activeUpdateWarning').style.display, 'none');
   assert.equal(b.el('refreshNowBtn').style.display, 'inline-block');
   b.run('refreshMaintenancePage()');
   assert.equal(b.info.parentReloads, 1);
@@ -458,6 +501,7 @@ console.log('PASS: correlated terminal authority, dynamic stages, timeout, retry
   b.setRoute(path => path.startsWith('tmp/progress/') ? stale.promise : undefined);
   b.run('startUpdateLogPolling(true)');
   b.run('forceCloseVersionModal()');
+  assert.equal(b.el('activeUpdatePageWarning').style.display, 'block');
   b.setRoute(() => undefined);
   b.open();
   await settle();
@@ -465,6 +509,8 @@ console.log('PASS: correlated terminal authority, dynamic stages, timeout, retry
   assert.equal(b.request(), null);
   assert.equal(b.run('updateFlowState'), 'failed');
   assert.equal(b.el('updateLogLine').textContent, 'Dispatcher reported failure');
+  assert.equal(b.el('toggleChangelogBtn').disabled, false);
+  assert.equal(b.el('activeUpdateWarning').style.display, 'none');
   assert.equal(b.el('versionRestoreTab').disabled, false);
   assert.equal(b.output.length, 2);
   b.sameTab.parent.result = true;
@@ -487,23 +533,78 @@ console.log('PASS: explicit rejection, transport uncertainty, stale poll and mat
   b.mode('full');
   await b.submit();
   assert.equal(old.length, 0);
-  assert.match(b.el('updateStatusText').textContent, /require a sequential/);
+  assert.match(b.el('updateStatusText').textContent, /Refresh the router page/);
   b.mode('off');
   await b.submit();
-  assert.equal(old.length, 1);
-  assert.equal(old[0][0], 'updatedev_vlanmgr');
-  assert.equal(old[0][1].vlanmgr_update_ref, 'refs/tags/v3.0');
-  assert.equal(old[0][2].updateToken, undefined);
-  assert.equal(b.run('updateFlowState'), 'running');
-  assert.equal(b.request().canonical, false);
-  b.setVlan('arbitrary truncated output\n' + historical);
-  await b.poll();
-  assert.equal(b.run('updateFlowState'), 'running');
-  b.setVlan(historical + '2026-12-04 12:00:30 [INFO] MerVLAN update completed successfully\n');
-  await b.poll();
-  assert.equal(b.run('updateFlowState'), 'success');
+  assert.equal(old.length, 0);
+  assert.equal(b.request(), null);
 }
-console.log('PASS: legacy OFF fallback, capable-parent requirement and historical log exclusion');
+console.log('PASS: parent must support correlated Update submission in all Repair modes');
+
+for (const logPolicy of ['keep', 'clear']) {
+  const token = '0123456789ab';
+  const b = browser();
+  const request = {
+    token, ref: 'refs/tags/v3.0', channel: 'main', mode: 'off', logPolicy,
+    startedAt: b.sameTab.clock.now, canonical: false,
+    baselines: { vlan: { empty: false, first: historical.trimEnd(), tail: historical.trimEnd() } }
+  };
+  b.sameTab.storage.set(key, JSON.stringify(request));
+  const reconnect = browser(b.sameTab);
+  reconnect.open();
+  await settle();
+  assert.equal(reconnect.request().token, token, 'historical completion does not settle a legacy request');
+  assert.equal(reconnect.el('versionRestoreTab').disabled, true);
+  await reconnect.submit();
+  reconnect.run('refreshMaintenancePage()');
+  assert.equal(reconnect.output.length, 0);
+  assert.equal(reconnect.info.parentReloads, 0);
+
+  const failure = '2026-12-04 12:06:01 [ERROR] Update failed in stage: fixture (no backup restore needed)\n';
+  const success = '2026-12-04 12:06:01 [WARN] MerVLAN update completed successfully with warnings. Review the named warning entries above.\n';
+  reconnect.setVlan(logPolicy === 'keep'
+    ? 'Unrelated log with no retained history\n' + success
+    : 'Unrelated log without a Clear boundary\n' + failure);
+  await reconnect.poll();
+  assert.equal(reconnect.request().token, token, 'terminal text without a trusted boundary is advisory');
+
+  reconnect.setVlan(logPolicy === 'keep' ? historical + success :
+    '2026-12-04 12:06:00 [INFO] Existing MerVLAN log history cleared by update policy; complete update log begins here\n' + failure);
+  await reconnect.poll();
+  assert.equal(reconnect.request(), null);
+  assert.equal(reconnect.el('versionRestoreTab').disabled, false);
+  assert.equal(reconnect.el('activeUpdateWarning').style.display, 'none');
+  assert.ok(!reconnect.info.requests.some(path => path.startsWith('tmp/progress/')));
+  if (logPolicy === 'keep') {
+    assert.equal(reconnect.el('updateLogLine').textContent, 'Legacy Update log reports completion');
+    assert.match(reconnect.el('updateUndoStatus').textContent, /unknown/);
+    assert.match(reconnect.el('updateCompletionWarnings').textContent, /reported warnings/);
+  } else {
+    assert.equal(reconnect.el('updateStatusText').textContent, 'Legacy Update log reports failure');
+    assert.match(reconnect.el('updateLogLine').textContent, /Update failed in stage: fixture/);
+  }
+  reconnect.run('refreshMaintenancePage()');
+  assert.equal(reconnect.info.parentReloads, 1);
+  assert.equal(reconnect.output.length, 0);
+}
+console.log('PASS: saved legacy OFF reconnects and settles from its log boundary without resubmitting');
+
+for (const [undo, logUnavailable] of [['unavailable', false], ['unknown', false], ['unknown', true]]) {
+  const b = browser();
+  b.open();
+  await b.run('checkForUpdates()');
+  await b.submit();
+  if (logUnavailable) b.setRoute(path => path.endsWith('vlan_manager.json') ? response('', 503) : undefined);
+  b.setVlan(historical + (undo === 'unavailable'
+    ? '2026-12-04 12:06:05 [WARN] Update completed without a temporary Undo Update shortcut\n'
+    : ''));
+  await b.poll('complete');
+  assert.equal(b.request(), null);
+  assert.equal(b.el('updateLogLine').textContent, 'Update completed');
+  assert.match(b.el('updateUndoStatus').textContent, new RegExp(undo));
+  assert.doesNotMatch(b.el('updateUndoStatus').textContent, /until the router reboots/);
+}
+console.log('PASS: canonical completion with explicit Undo failure, historical logs or unavailable VLAN data');
 
 {
   const b = browser();
@@ -536,7 +637,7 @@ for (const mode of ['adaptive', 'full']) {
       ? '[mervlan-lean] SELECT elapsed=13s files=44 replacements=0 bytes=0\n' +
         '[mervlan-lean] SUCCESS elapsed=15s files=44 replaced=0 verified no-op\n'
       : '[mervlan-lean] PUBLISH elapsed=55s replaced=44 verified=44/44\n' +
-        '[mervlan-lean] SUCCESS elapsed=60s files=44 backup=repair-1 replaced=44 no Update/Apply invoked\n');
+        '2026-12-04 12:05:55 [mervlan-lean] SUCCESS elapsed=60s files=44 backup=repair-1 replaced=44\n');
   b.setRepair('SUCCESS', mode === 'adaptive' ? 'No replacements were needed.' : 'Repair replaced 44 files.');
   b.setVlan('');
   await b.poll('running');
@@ -624,9 +725,17 @@ console.log('PASS: clear-log boundaries, failed initial baseline recovery and pr
   assert.equal(b.info.restores, 1);
   b.run('refreshMaintenancePage()');
   assert.equal(b.info.parentReloads, 1);
+  const refreshed = browser(b.sameTab);
+  const submitted = [];
+  refreshed.sameTab.parent.MVM_triggerAsync = action => {
+    submitted.push(action);
+    return Promise.resolve({ accepted: true, transportState: 'load' });
+  };
+  assert.equal(await refreshed.run('runMacRefresh()'), true);
+  assert.deepEqual(submitted, ['macrefresh_vlanmgr']);
   for (const id of ['refreshNowBtn', 'maintenanceRefreshBtn']) {
     assert.match(ui, new RegExp('id="' + id + '" onclick="refreshMaintenancePage\\(\\)"'));
   }
   assert.match(asp, /index\.html\?mvm_load=.*MVM_WEB_LOAD_NONCE/);
 }
-console.log('PASS: correlated inventory refusal, manual retry and guarded parent refresh');
+console.log('PASS: correlated inventory refusal, retry, guarded parent refresh and fresh iframe action submission');
