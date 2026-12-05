@@ -640,7 +640,16 @@ Log files on the router:
 /tmp/mervlan_tmp/logs/boot_wrap.log
 ```
 
-Logs are stored in RAM and are cleared on reboot. MerVLAN automatically limits their size. During an update, you can keep the existing history or clear older entries; the new update is always logged.
+Logs are stored in RAM and are cleared on reboot. MerVLAN retains the newest complete lines within both of these default limits:
+
+| Log | Maximum lines | Maximum size |
+| --- | ---: | ---: |
+| **VLAN Manager** | 10,000 | 2 MiB |
+| CLI Output and other logs | 2,000 | 1 MiB |
+
+**VLAN Manager is the primary troubleshooting log.** It contains detailed Update, Repair, Apply, node synchronization and runtime diagnostics. CLI Output is a shorter operational summary. For support, save the complete VLAN Manager log before clearing logs or rebooting; include Boot & Startup or the relevant node worker logs if requested.
+
+During an Update, history is kept by default. If you choose Clear, older public log history is cleared once the operation reaches its safe maintenance boundary, and captured diagnostics from the current operation are retained. The usual retention limits still apply. Independent emergency commands or logging failures may also report information directly in SSH or syslog.
 
 ### Auto-Heal System
 
@@ -674,7 +683,7 @@ with a partial result.
 <a id="updating-mervlan"></a>
 
 > [!NOTE]
-> By default, updates preserve your settings, SSH keys, MAC Shield data, local backups, and existing logs. You can optionally clear old logs before an update; the new update is still logged from beginning to end.
+> Updates are designed to preserve your settings, SSH keys, stored user data, and manual backups. Automatic backups and logs are subject to their retention limits. You can optionally clear old logs without intentionally discarding the diagnostics captured for the current Update request.
 
 The web UI is the recommended way to update, create backups, restore an earlier installation, or use a temporary undo option. Open the version window by clicking the version button in the bottom-right corner.
 
@@ -682,29 +691,50 @@ The web UI is the recommended way to update, create backups, restore an earlier 
 
 | Channel | What it installs |
 | --- | --- |
-| **Stable (releases)** | A selected tagged release. This channel supports both upgrades and downgrades. |
-| **Stable (latest only)** | The current `main` branch version, without a version picker. This is also the easiest way to return from a development build to `main`. |
-| **Development (dev)** | The current `dev` branch version. It may include newer fixes and features that are not yet available on `main`, but changes may be less tested, reworked, or removed before release. |
-| **Custom branch (dev only)** | A temporary branch intended for developers and selected testers working on a specific change. |
+| **Stable (releases)** | A selected tagged release. Supports upgrades and downgrades between compatible versions. |
+| **Stable (latest only)** | The current `main` branch, without a version picker. |
+| **Development (dev)** | The current `dev` branch. It may include newer fixes and features, but changes may be less tested, reworked, or removed before release. |
+| **Custom branch (dev only)** | A named branch intended for developers and selected testers. |
 
 > [!WARNING]
-> **Custom branches** are intended for developers and selected testers. Use one only when you understand its purpose or have been asked to test a specific change.
+> **Custom branches** are intended for directed testing. An older release or development build may not be compatible with the installed Update and Repair components. Do not assume that every downgrade or development-branch transition is supported.
 
 Custom branches are verified against GitHub and must provide a readable MerVLAN version before the **Install branch** action becomes available.
 
+### Repair Before Update
+
+Choose the Repair mode independently of the source and log policy:
+
+| Mode | What it does | When to use |
+| --- | --- | --- |
+| **OFF** | Runs ordinary Update without a preliminary Repair. This is the default. | Normal updates or a transition to a new engine generation. |
+| **Adaptive (recommended)** | Checks the update-related manifest files and replaces only missing or mismatched files (including incorrect managed permissions), then updates. | Routine maintenance with compatible targets. |
+| **Full** | Replaces the complete Repair manifest cohort, even if the files already match, then updates. | Thorough repair or troubleshooting with a compatible target. |
+
+Adaptive and Full use the selected source, including custom branches and tagged releases, rather than silently switching to `main`. They are available when the loaded router page supports sequential Update. The installed Repair/Manager bootstrap and guarded runtime must be compatible with the selected target. A compatible source is bound to an immutable snapshot for the integrated operation.
+
+Repair preserves protected user settings and data. By itself it does not run Apply, Sync, or restart services. When replacements are needed, Repair creates a separate persistent transaction backup. A successful Adaptive no-op does not create or rotate a Repair backup.
+
+If Repair fails, ordinary Update does not start. If Repair succeeds but Update subsequently fails, ordinary Update's rollback is based on the repaired installation. Repair and Update are separate commitments, not one all-or-nothing transaction. A power loss between them does not automatically resume Update.
+
+> [!TIP]
+> For older or incompatible installations, first try a standard Update with OFF. If ordinary Update is unavailable or refuses the upgrade, see [Emergency Update Repair](#emergency-update-repair) for the independent Repair and Update commands. Emergency Repair requires a target containing the intended Repair implementation; do not download it from an older branch that lacks it.
+
 ### Updating Through the Web UI
 
-1. Open the version window and leave the **Update** tab selected.
-2. Choose an update channel.
-3. Choose whether to retain or clear the existing logs. Optionally select **Repair update components before update** to restore the update/runtime program files before the normal update begins.
-4. Click <kbd>Check for updates</kbd>. For **Stable (releases)**, choose a tagged version. For **Custom branch**, enter the branch name directly instead.
-5. Review the version comparison and any downgrade warning. Where available, click <kbd>Show Changelog</kbd> to review the changes before continuing.
-6. Start the update and keep the version window open to follow its progress.
-7. When the update finishes, refresh your browser to load the new interface.
+1. Open the version window and select **Update**.
+2. Choose the update channel.
+3. Choose **OFF**, **Adaptive**, or **Full** under **Repair mode**. Leave **Clear existing logs** unchecked to keep history, or check it to start with a clean history of the new operation.
+4. Click <kbd>Check for updates</kbd>. For **Stable (releases)**, choose the desired tagged release. For **Custom branch**, enter the branch name (up to 40 characters) and use <kbd>Check branch</kbd> if needed; the branch is also checked automatically.
+5. Review the version comparison and any downgrade warning. Use <kbd>Show Changelog</kbd> where available. Adaptive and Full can also run against a compatible same-version target.
+6. Start the selected update. Follow the status messages in the version window. Repair-enabled updates report source resolution, preflight, download, staging, admission, replacement and verification as those stages run, followed by ordinary Update progress. Not every stage is needed for every operation.
+7. Review the final result and any node warnings. Click <kbd>Refresh Now</kbd> to reload the full router page and new MerVLAN interface. Open **Restore** and use <kbd>Check Backups</kbd> to confirm backup and Undo Update availability.
 
-Closing the version window does not cancel an update that has already started, but you will lose live progress tracking in that window. The completion message will tell you whether **Undo Update** is available until the next reboot.
+Closing the version window does not cancel an operation. Reopening it, or reloading the same browser tab, can resume monitoring of the existing request without starting another Update. If observation times out or the submission status is uncertain, use <kbd>Resume monitoring</kbd> rather than submitting a duplicate request. The final result is reported by the router after the operation has settled.
 
-When selected, Repair-before-update downloads the supported branch's update/runtime components, validates them, and replaces only those program and static files before the existing update starts. It preserves settings, SSH keys, databases, and backups; it does not apply configuration or contact nodes. Stable release and Stable latest repairs use `main`, Development uses `dev`, and Custom branch repair is intentionally CLI-only.
+MerVLAN performs admission, resource and node checks before destructive changes. Clear removes old public log history only at the safe maintenance boundary; the current request's captured diagnostics are then written to the logs. Integrated Repair + Update clears once, not again when ordinary Update starts. Logs remain subject to normal retention.
+
+MAIN is updated and verified before configured nodes are synchronized. A node failure after successful MAIN activation is reported separately; it does not automatically roll back MAIN. Review the **VLAN Manager** log and Recovery status if an operation fails.
 
 ### Backups and the Restore Tab
 
@@ -712,8 +742,8 @@ Open the **Restore** tab to view and manage local restore points.
 
 | Restore point | How it works |
 | --- | --- |
-| **Automatic backup** | Created before an update. MerVLAN keeps the three newest automatic backups. |
-| **Manual backup** | Created on demand with a name you choose. Up to three are retained and none are removed automatically. |
+| **Automatic backup** | Created before ordinary Update activation. MerVLAN keeps the three newest automatic backups. After integrated Repair, this backup contains the repaired installation. |
+| **Manual backup** | Created on demand with a name you choose (1–24 letters, numbers, `_` or `-`, starting with a letter or number). Up to three are retained and none are removed automatically. |
 | **Undo Restore** | A temporary copy of the installation replaced by the last successful restore. It is lost on reboot and consumed after a successful undo. |
 | **Undo Update** | A temporary shortcut to the automatic backup created before the last successful update. The shortcut is lost on reboot. |
 
@@ -724,10 +754,14 @@ From this tab you can:
 - Refresh the backup list.
 - Create a named manual backup.
 - Restore or delete a selected backup.
-- Delete all persistent backups after entering `DELETE ALL`.
+- Delete all ordinary automatic and manual backup archives after entering `DELETE ALL`.
 - Use an available **Undo Restore** or **Undo Update** option.
 
 Deleting the automatic backup used by **Undo Update** also removes that shortcut. **Delete All Backups** does not remove the separate temporary **Undo Restore** file.
+
+Repair transaction bundles (`mervlan.repair.*`) are separate from the automatic and manual archives listed in Restore. They are managed by Repair and are not ordinary restore points. The Restore tab's deletion controls do not remove these bundles. See [Emergency Update Repair](#emergency-update-repair) for independent Repair recovery.
+
+If another operation is active, a backup inventory request may be refused. Wait for the active operation to settle, then click <kbd>Check Backups</kbd> again. Do not remove lock files to force an inventory or maintenance operation.
 
 ### Restoring a Backup
 
@@ -737,16 +771,18 @@ Deleting the automatic backup used by **Undo Update** also removes that shortcut
 4. Click <kbd>Restore Selected</kbd> and confirm the selected backup.
 5. Keep the version window open while the restore runs.
 6. Review the completion message for any node warnings.
-7. Click <kbd>Refresh UI</kbd> when the restore finishes.
+7. Click <kbd>Refresh UI</kbd> when the restore finishes to reload the full router page. Use <kbd>Check Backups</kbd> to refresh the restore points and temporary undo status.
 
 > [!CAUTION]
 > A restore replaces the complete MerVLAN installation, including its version, settings, and stored data. It is not a settings-only restore, so changes made after that backup was created will be replaced.
 
-Before changing the active installation, MerVLAN validates the selected backup and keeps the current installation available for automatic recovery. If the restored installation cannot be activated or verified on the main unit, MerVLAN puts the previous installation back.
+Before changing the active installation, MerVLAN validates the selected backup and keeps the current installation available for automatic recovery. If the restored installation cannot be activated or verified on the main unit, MerVLAN attempts to put the previous installation back. If rollback cannot be verified, it preserves recovery evidence and reports that Recovery is required.
 
 Configured nodes are synchronized when they are reachable. A node failure is reported as a warning instead of discarding an otherwise successful restore on the main unit. Existing runtime logs are retained so you can review what happened.
 
-After a successful restore, **Undo Restore** may be available until reboot. It returns to the installation that was active immediately before the restore. After a successful update, **Undo Update** may be available for the automatic pre-update backup.
+After a successful restore, **Undo Restore** may be available until reboot. It returns to the installation that was active immediately before the restore. After a successful update, **Undo Update** may be available for the automatic pre-update backup. In an integrated Repair + Update operation, this is the backup taken after Repair, not the pre-Repair generation.
+
+If Restore or Update reports unresolved Recovery, preserve the backups, recovery records and logs. Follow [Emergency Recovery for an Interrupted Update or Restore](#emergency-recovery-for-an-interrupted-update-or-restore) instead of starting another operation.
 
 For manual update, backup, restore, and undo commands, see [Update, Backup, and Restore Commands](#update-backup-and-restore-commands).
 
@@ -758,9 +794,9 @@ For manual update, backup, restore, and undo commands, see [Update, Backup, and 
 These commands are useful when working over SSH on the main router. Most users do not need the CLI apart from the initial installation or uninstallation process. CLI commands are mainly for recovery, manual updates, testing, and advanced troubleshooting.
 
 > [!IMPORTANT]
-> **Run commands from the addon directory unless shown otherwise:**
+> **Run router commands over SSH on MAIN.** Relative commands and command tables assume `cd /jffs/addons/mervlan`. Commands using absolute paths can be run from any directory.
 >
-> `cd /jffs/addons/mervlan`
+> Multi-line router command blocks enclosed in `(` and `)` can be pasted as a single block. Set the options at the top before pasting. Each block runs in a subshell, so its variables and directory changes do not affect your interactive shell. Workflows involving both a computer and the router must still be run one numbered step at a time.
 
 
 > [!NOTE]
@@ -791,7 +827,16 @@ guided installation flow.
 1. Download the installer on the router:
 
    ```sh
-   mkdir -p /jffs/addons/mervlan && /usr/sbin/curl -fsL --retry 3 --connect-timeout 15 "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/main/install.sh" -o /jffs/addons/mervlan/install.sh && chmod 0755 /jffs/addons/mervlan/install.sh
+   (
+   BRANCH=main
+   BASE=/jffs/addons/mervlan
+
+   mkdir -p "$BASE" &&
+   /usr/sbin/curl -fsL --retry 3 --connect-timeout 15 \
+       "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/$BRANCH/install.sh" \
+       -o "$BASE/install.sh" &&
+   chmod 0755 "$BASE/install.sh"
+   )
    ```
 
 2. Start the guided installer on the router:
@@ -805,12 +850,20 @@ guided installation flow.
 
 <br>
 
-The installer supports both the **main** branch and **dev** branch with easy selection, but for the installation of a **custom** branch, you must manually replace `main` in the install script URL with that branch name, then choose **Custom branch** in the wizard and enter
-the same name. Here is an example for a custom branch named `pre_v0.53.28-dev`:
+The installer supports both **main** and **dev** with easy selection. To install a **custom** branch, set `BRANCH` to that branch in the download block, then choose **Custom branch** in the wizard and enter the same name. Here is an example for a custom branch named `pre_v0.53.28-dev`:
 
-1. Replace `main` with `pre_v0.53.28-dev` in the URL:
+1. Set `BRANCH` to `pre_v0.53.28-dev`:
     ```sh
-    mkdir -p /jffs/addons/mervlan && /usr/sbin/curl -fsL --retry 3 --connect-timeout 15 "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/pre_v0.53.28-dev/install.sh" -o /jffs/addons/mervlan/install.sh && chmod 0755 /jffs/addons/mervlan/install.sh
+    (
+    BRANCH=pre_v0.53.28-dev
+    BASE=/jffs/addons/mervlan
+
+    mkdir -p "$BASE" &&
+    /usr/sbin/curl -fsL --retry 3 --connect-timeout 15 \
+        "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/$BRANCH/install.sh" \
+        -o "$BASE/install.sh" &&
+    chmod 0755 "$BASE/install.sh"
+    )
     ```
 
 2. Start the guided installer on the router:
@@ -871,7 +924,14 @@ individually; do not paste the entire workflow as one terminal block. Replace
 4. **After SSHing into MAIN**, validate and extract the staged archive:
 
    ```sh
-   cd /tmp/mervlan_staging && tar -tzf mervlan-local.tar.gz >/dev/null && tar -xzf mervlan-local.tar.gz
+   (
+   STAGING=/tmp/mervlan_staging
+   ARCHIVE=mervlan-local.tar.gz
+
+   cd "$STAGING" &&
+   tar -tzf "$ARCHIVE" >/dev/null &&
+   tar -xzf "$ARCHIVE"
+   )
    ```
 
 5. **Still on MAIN**, identify the extracted directory:
@@ -924,38 +984,84 @@ These commands are useful after editing local web or public files. They do not d
 
 #### Update
 
-| Command | What it does |
+The examples below use `main` for ordinary stable updates. For directed testing, set `BRANCH` to the supplied development branch (for example `pre_v0.53.29-RC3-repair-test`). Choose a target that actually contains the intended implementation. Until the new Repair engine is published to `main`, use the compatible development or test source for Repair.
+
+##### Ordinary Update (Repair OFF)
+
+```sh
+(
+BRANCH=main
+LOGS=keep
+
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+    update "$BRANCH" --logs="$LOGS"
+)
+```
+
+`LOGS=keep` retains history (default); `LOGS=clear` clears old history at the safe maintenance boundary. OFF is the default when no `--repair` option is supplied. This form intentionally omits `--repair=off` so it does not require the separate Update Manager. Use it when trying to upgrade an older installation. Very old installed updaters may not understand every current option; if an older updater refuses, use the independent emergency path below.
+
+##### Integrated Repair + Update
+
+```sh
+(
+BRANCH=pre_v0.53.29-RC3-repair-test
+REPAIR=adaptive
+LOGS=keep
+
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+    update "$BRANCH" --repair="$REPAIR" --logs="$LOGS"
+)
+```
+
+| Option | Supported values |
 | --- | --- |
-| `sh functions/update_mervlan.sh` | Install the current `main` branch version. |
-| `sh functions/update_mervlan.sh dev` | Install the current `dev` branch version. |
-| `sh functions/update_mervlan.sh update dev --logs=keep` | Update from `dev` and retain existing logs. This is the default log policy. |
-| `sh functions/update_mervlan.sh update dev --logs=clear` | Update from `dev` and clear older logs after the update lock is acquired. The new update is still logged. |
-| `sh functions/update_mervlan.sh local /absolute/path/archive.tar.gz --logs=keep` | Install a local recovery/test archive through the normal Update transaction without downloading from GitHub. |
-| `sh functions/update_mervlan.sh refs/heads/BRANCH` | Install a named custom branch. Replace `BRANCH` with the required branch name. |
-| `sh functions/update_mervlan.sh refs/tags/v0.53.15` | Install a tagged release. Replace the example with the required tag. |
-| `sh functions/update_mervlan.sh update refs/heads/BRANCH --repair=adaptive` | Repair changed components from a compatible target, then run ordinary Update from that commit. |
-| `sh functions/update_mervlan.sh local /absolute/path/archive.tar.gz --repair=full` | Run Full Repair and ordinary Update from the same local archive. |
+| `BRANCH` | `main`, `dev`, a custom branch, an explicit branch/tag ref, or a full lowercase 40-character commit SHA. |
+| `REPAIR` | `off` (ordinary Update), `adaptive` (replace mismatches), `full` (replace the entire manifest). |
+| `LOGS` | `keep` (default), `clear` (clear old logs once). |
 
-Repair Off is the default. Adaptive and Full require a compatible Repair
-bootstrap, manager and boot/runtime generation. The updater stops if Repair
-fails or requires recovery. After Repair commits, Update's automatic backup
-records the repaired installation. Power loss between operations leaves that
-installation in place and requires a new Update request.
+For Full Repair + Update with fresh logs, set `REPAIR=full` and `LOGS=clear` at the top of the block. The integrated path requires an installed compatible Manager, Repair bootstrap and guarded runtime. It binds Repair and Update to the same immutable target; if Repair fails, ordinary Update never starts. After Repair commits, Update's automatic backup contains the repaired installation.
 
-If the installed updater is damaged, invoke
-`sh functions/update_mervlan_manager.sh update refs/heads/BRANCH --repair=adaptive`
-directly. The WebUI uses this entry point for Repair-enabled requests. If
-the manager or its owner libraries are damaged, use standalone Repair to
-recover the ordinary updater and its libraries, then run ordinary Update to
-reinstall the manager.
+If the installed updater is damaged but the Manager, its libraries and Repair bootstrap remain compatible, the integrated request can also be started through:
 
-Local archives are an advanced recovery path. The path must be absolute, a
-nonempty regular file, and not a symlink. MerVLAN copies it into an
-updater-owned temporary archive, then rejects corrupt archives, absolute or
-traversal members, multiple roots, and every symlink/hardlink before
-extraction. The original archive is never modified. A safe archive still has
-to contain a complete MerVLAN package; it follows the same backup, activation,
-rollback, node, and log-policy lifecycle as a remote update.
+```sh
+(
+BRANCH=pre_v0.53.29-RC3-repair-test
+REPAIR=adaptive
+LOGS=keep
+
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan_manager.sh \
+    update "$BRANCH" --repair="$REPAIR" --logs="$LOGS"
+)
+```
+
+If those components are missing or damaged, use [Emergency Update Repair](#emergency-update-repair) instead. Standalone Repair does not require the installed Manager or updater to work.
+
+##### Source selectors and short commands
+
+| Command or source | What it does |
+| --- | --- |
+| `sh functions/update_mervlan.sh` | Ordinary Update from `main`. |
+| `sh functions/update_mervlan.sh dev` | Ordinary Update from `dev`. |
+| `sh functions/update_mervlan.sh update dev --logs=clear` | Ordinary Update from `dev` with fresh logs. |
+| `BRANCH=refs/heads/main` | Explicit branch source for the blocks above. |
+| `BRANCH=refs/heads/pre_v0.53.29-RC3-repair-test` | Explicit custom branch source. |
+| `BRANCH=refs/tags/vX.Y.Z` | A tagged release. Replace `vX.Y.Z` with the actual tag. |
+| `BRANCH=<full-commit-SHA>` | Exact immutable commit. Replace the placeholder with the real SHA. |
+
+For local archives, use an absolute path to a nonempty regular file, not a symlink. For example:
+
+```sh
+(
+ARCHIVE=/tmp/mervlan_local_update/mervlan-local.tar.gz
+REPAIR=off
+LOGS=keep
+
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+    local "$ARCHIVE" --repair="$REPAIR" --logs="$LOGS"
+)
+```
+
+Use `adaptive` or `full` for a compatible local archive. Omit the `--repair` argument entirely if an independent ordinary Update is needed without the installed Manager. The updater copies the archive into its private workspace, validates it and rejects unsafe archive members before extraction. It never modifies the caller's archive. The archive must contain a complete MerVLAN package and follows the ordinary backup, activation, rollback and node lifecycle.
 
 ##### Update from a Local Tarball
 
@@ -1002,7 +1108,14 @@ whole workflow as one terminal block.
    update transaction:
 
    ```sh
-   cd /jffs/addons/mervlan && tar -tzf /tmp/mervlan_local_update/mervlan-local.tar.gz >/dev/null && sh functions/update_mervlan.sh local /tmp/mervlan_local_update/mervlan-local.tar.gz --logs=keep
+   (
+   ARCHIVE=/tmp/mervlan_local_update/mervlan-local.tar.gz
+   LOGS=keep
+
+   tar -tzf "$ARCHIVE" >/dev/null &&
+   /bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+       local "$ARCHIVE" --logs="$LOGS"
+   )
    ```
 
 5. **Optional cleanup:** delete the staged tarball. It is cleared at reboot,
@@ -1018,66 +1131,154 @@ modifies the original.
 
 #### Emergency Update Repair
 
-Emergency Repair checks 58 trusted manifest targets against one immutable source snapshot. Adaptive mode is the default and replaces only damaged targets; `FULL=1` replaces the complete cohort. It does not source installed MerVLAN libraries, alter protected settings or databases, or run Update, Apply, Sync, Uninstall, restart services, or reboot. Run a normal Update separately after Repair succeeds.
+> [!WARNING]
+> **Emergency Repair is not a complete update.**
+>
+> It restores the required Update and runtime components from the selected branch without updating the entire MerVLAN installation.
+>
+> Always perform a normal Update from the **same branch** immediately after a successful Emergency Repair. Otherwise, MerVLAN may contain a mixture of files from different versions, resulting in instability or unexpected behavior.
 
-The following command uses a private, newly created directory, without requiring `mktemp`. It assumes this branch already contains the intended Repair implementation, HTTPS and the shown curl options work on the router, and `/tmp` has space. Verify those capabilities first; this command has not been qualified on an XT8 for this implementation.
+Use standalone Emergency Repair if Update components are missing, damaged, or an older installation cannot perform an ordinary Update. It downloads an independent engine to RAM and verifies the 58 trusted manifest targets against one immutable source snapshot. Adaptive (`FULL=0`) replaces missing or mismatched targets; Full (`FULL=1`) replaces the entire cohort.
+
+Repair does not source installed MerVLAN libraries, overwrite protected settings or databases, or run Update, Apply, Sync, Uninstall, restart services, or reboot. It restores the required program and static files, not the complete release. Run ordinary Update afterward to complete the upgrade.
+
+> [!IMPORTANT]
+> Set `BRANCH` to a trusted source containing the intended Repair engine. The example uses the current RC3 test branch; use `main` once the compatible release is published there. Emergency Repair is a fallback, not a guarantee that every historical development generation can be repaired. It refuses incompatible sources, unsafe runtime state and unresolved transactions. If refused, retain the diagnostics and resolve the reported problem before retrying.
+
+##### Standalone Repair
+
+Paste the entire block into the MAIN router's SSH terminal. Change only the options at the beginning. `FULL=0` is Adaptive; `FULL=1` is Full.
 
 ```sh
+(
 BRANCH=pre_v0.53.29-RC3-repair-test
-umask 077; D=/tmp/mervlan-bootstrap.$(date +%s).$$
-mkdir "$D" && { (curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 30 --max-filesize 1048576 -o - "https://raw.githubusercontent.com/r80xcore/mervlan/$BRANCH/functions/update_mervlan_repair.sh"; printf '%s\n' "$?" >"$D/status") | head -c 1048577 >"$D/repair.sh"; } && [ "$(cat "$D/status" 2>/dev/null)" = 0 ] && [ -f "$D/repair.sh" ] && [ ! -L "$D/repair.sh" ] && [ -s "$D/repair.sh" ] && [ "$(wc -c <"$D/repair.sh")" -le 1048576 ] && chmod 700 "$D/repair.sh" && /bin/sh "$D/repair.sh" "$BRANCH"
+FULL=0
+
+D=/tmp/mervlan-bootstrap.$(date +%s).$$
+(umask 077; mkdir "$D") &&
+{
+    (
+        curl -fsSL --proto '=https' --proto-redir '=https' \
+            --connect-timeout 5 --max-time 30 --max-filesize 1048576 \
+            -o - "https://raw.githubusercontent.com/r80xcore/mervlan/$BRANCH/functions/update_mervlan_repair.sh"
+        printf '%s\n' "$?" >"$D/status"
+    ) | head -c 1048577 >"$D/repair.sh"
+} &&
+[ "$(cat "$D/status" 2>/dev/null)" = 0 ] &&
+[ -f "$D/repair.sh" ] && [ ! -L "$D/repair.sh" ] &&
+[ -s "$D/repair.sh" ] &&
+[ "$(wc -c <"$D/repair.sh")" -le 1048576 ] &&
+chmod 700 "$D/repair.sh" &&
+FULL="$FULL" /bin/sh "$D/repair.sh" "$BRANCH"
+)
 ```
 
-The bootstrap is fetched over HTTPS; for stronger bootstrap provenance, obtain it through a trusted channel and verify its digest separately. Repair resolves a branch or tag once to a commit, downloads that commit's archive, and refuses if its executable differs from the running bootstrap. This equality does not prove the original commit of the downloaded bootstrap. Supported selectors are a branch name, `refs/heads/<branch>`, `refs/tags/<tag>`, or a full lowercase 40-character commit SHA. For offline use, run `/bin/sh /path/to/repair.sh local /absolute/path/to/archive.tar.gz`; the archive must contain the same executable and manifest. The standalone path is independent of the WebUI dispatcher.
+##### Emergency Repair followed by ordinary Update
 
-Before publication, Repair saves and verifies the exact original bytes, modes, paths, and absent-file states in `/jffs/addons/mervlan_backups/`. A `READY` marker is written only after the persistent backup validates. If publication is interrupted, preserve the bundle and use its independent helper with the exact transaction ID:
+Use this block to restore the Update components and immediately run an ordinary Update. The final command runs only if Repair succeeds; it deliberately does not pass a `--repair` selector or depend on the Update Manager.
 
 ```sh
-/bin/sh /jffs/addons/mervlan_backups/<transaction-id>/recover.sh recover <transaction-id>
+(
+BRANCH=pre_v0.53.29-RC3-repair-test
+FULL=0
+LOGS=keep
+
+D=/tmp/mervlan-bootstrap.$(date +%s).$$
+(umask 077; mkdir "$D") &&
+{
+    (
+        curl -fsSL --proto '=https' --proto-redir '=https' \
+            --connect-timeout 5 --max-time 30 --max-filesize 1048576 \
+            -o - "https://raw.githubusercontent.com/r80xcore/mervlan/$BRANCH/functions/update_mervlan_repair.sh"
+        printf '%s\n' "$?" >"$D/status"
+    ) | head -c 1048577 >"$D/repair.sh"
+} &&
+[ "$(cat "$D/status" 2>/dev/null)" = 0 ] &&
+[ -f "$D/repair.sh" ] && [ ! -L "$D/repair.sh" ] &&
+[ -s "$D/repair.sh" ] &&
+[ "$(wc -c <"$D/repair.sh")" -le 1048576 ] &&
+chmod 700 "$D/repair.sh" &&
+FULL="$FULL" /bin/sh "$D/repair.sh" "$BRANCH" &&
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+    update "$BRANCH" --logs="$LOGS"
+)
 ```
 
-The recovery helper refuses a missing or corrupt backup, an unknown target
-state, or an ambiguous lock. Do not delete its evidence or lock files to
-retry. With clear runtime ownership, the current helper can restore files
-while complete DHCP failsafe or pending-recovery records are retained. The
-records and firewall rules stay in place until the existing DHCP settlement
-path runs after restoration. Earlier saved helpers may still refuse this
-state. The current trusted standalone engine can run `recover` with the
-same transaction ID and verifies the original saved bundle before restoring.
+Use `LOGS=keep` for troubleshooting. Unlike the integrated operation, this block runs two independent commands. Standalone Repair reports directly to SSH, and `LOGS=clear` applies only to the subsequent ordinary Update's logs. Save the SSH output if Repair fails. If the branch moves between these commands, the Update may select a newer snapshot; use the same full commit SHA for both when exact source consistency is required. A bare commit SHA uses the runtime-only Update payload policy, without developer tools.
 
-After a committed replacement, Repair keeps its current backup and removes
-older verified committed or rolled-back Repair backups. Ambiguous or
-unfinished transactions are kept. A failed cleanup may leave a retired
-directory for inspection. Adaptive no-op leaves backups alone.
+Both bootstrap blocks create a private directory in `/tmp` without requiring `mktemp`. They require working HTTPS, the shown curl options and sufficient free RAM. They verify the download exit status, file type and size before running it. The small bootstrap directory is left in RAM for inspection and is removed by reboot. For stronger bootstrap provenance, obtain the script through a trusted channel and verify its digest separately. Repair resolves a branch or tag once to a commit and refuses an archive whose Repair executable differs from the running bootstrap. This check is not independent proof of bootstrap authenticity.
 
-The accepted standalone R3-R2 Repair was qualified on an XT8 MAIN for
-the reported success and selective-repair scenarios. The controlled rollback
-following the eighth publication was not executed in that campaign.
+Supported remote selectors are a branch name, `refs/heads/<branch>`, `refs/tags/<tag>`, or a full lowercase 40-character commit SHA. For offline use, stage a trusted matching Repair executable and complete archive locally:
 
-#### Recovery for an interrupted native RC3 combined Update
+```sh
+(
+REPAIR_SCRIPT=/tmp/repair.sh
+ARCHIVE=/tmp/mervlan_local_update/mervlan-local.tar.gz
+FULL=0
 
-Settle a pending native RC3 combined transaction before installing the
-simplified release. On MAIN, use the transaction-bound cached Recovery executable. Run
-`update-status` in a fresh shell, follow any manual reboot instruction from
-Update or Recovery, then explicitly confirm restoration:
+FULL="$FULL" /bin/sh "$REPAIR_SCRIPT" local "$ARCHIVE"
+)
+```
+
+The archive must contain the same Repair executable and manifest. The standalone path is independent of the WebUI dispatcher.
+
+##### Recover an interrupted Repair
+
+Before publishing replacements, Repair saves and verifies the original bytes, modes, paths and absent-file states in `/jffs/addons/mervlan_backups/`. A `READY` marker is written only after the persistent backup validates. If publication is interrupted, preserve the bundle and use its independent helper with the exact transaction directory name shown in the Repair diagnostics:
+
+```sh
+(
+TXN_ID=mervlan.repair.REPLACE_WITH_EXACT_ID
+
+/bin/sh "/jffs/addons/mervlan_backups/$TXN_ID/recover.sh" recover "$TXN_ID"
+)
+```
+
+The recovery helper refuses missing or corrupt evidence, unknown target states or ambiguous locks. Do not delete the bundle, evidence or lock files to retry. With clear runtime ownership, the current helper can restore files while complete DHCP failsafe or pending-recovery records are retained. Those records and firewall rules remain until the existing DHCP settlement path runs. Earlier saved helpers may refuse this state. A trusted current standalone engine can also run `recover` with the same transaction ID and verifies the original saved bundle before restoring.
+
+After a committed replacement, Repair keeps its current backup and removes older verified committed or rolled-back Repair backups. Ambiguous or unfinished transactions are preserved. A failed cleanup may leave a retired directory for inspection. Adaptive no-op leaves backups alone.
+
+#### Emergency Recovery for an Interrupted Update or Restore
+
+If ordinary Update or Restore reports unresolved recovery, or the installed updater or backup manager is unavailable, use the independent helper stored outside the active installation on MAIN. First inspect the status and available archives:
 
 ```sh
 /bin/sh /jffs/addons/mervlan_backups/recover.sh update-status
+```
+
+```sh
+/bin/sh /jffs/addons/mervlan_backups/recover.sh list
+```
+
+`ordinary_update_recovery=clear` means no unresolved ordinary Update was reported by that status check; it is not proof that every maintenance or Repair state is clear. `ordinary_update_recovery=required`, malformed status or an explicit Recovery refusal requires investigation before another Update. Follow any manual reboot instruction issued by Update or Recovery and preserve the bound evidence. For an interrupted Repair, use its transaction-specific helper above instead.
+
+For ordinary recovery, identify the exact backup recommended by the diagnostics (or an appropriate known-good backup from the list). Validate it before restoring. This is a separate, destructive operation replacing MAIN's MerVLAN installation, including version, settings and stored data. It requires confirmation.
+
+```sh
+(
+ARCHIVE=mervlan.backup.REPLACE_WITH_EXACT_ID.tar.gz
+RECOVER=/jffs/addons/mervlan_backups/recover.sh
+
+/bin/sh "$RECOVER" check "$ARCHIVE" &&
+/bin/sh "$RECOVER" restore "$ARCHIVE"
+)
+```
+
+After a successful independent MAIN recovery, confirm the local installation and runtime before using <kbd>Sync Nodes</kbd> for configured nodes. Unlike normal Restore, this independent helper does not promise automatic fleet restoration or power-loss atomicity. If Recovery is refused or incomplete, retain all backups, sidecars, cached scripts, journals and diagnostic output.
+
+<a id="recovery-for-an-interrupted-native-rc3-combined-update"></a>
+
+##### Historical combined Update transactions (development builds only)
+
+Older internal RC3 development builds used a different combined transaction format. The current forward Update path no longer creates these transactions. This procedure is only for an existing retained historical transaction, not a normal integrated Repair + Update request.
+
+If `update-status` reports `combined_state`, use the transaction-bound cached Recovery executable and its original instructions. For an incomplete transaction requiring restoration, the dedicated command is:
+
+```sh
 /bin/sh /jffs/addons/mervlan_backups/recover.sh restore-combined yes
 ```
 
-The authenticated transaction selects the original backup. A zero exit
-means the original MAIN installation and runtime were verified and the
-transaction retired. If recovery is refused or incomplete, retain the
-cache, journal, backups, and diagnostics. Inspect the reported reason
-before retrying. For a committed target awaiting retirement, use
-`retire-target`. A transaction started with an earlier cached executable
-must use its original recovery procedure. Replacing the cache during an
-unresolved transaction breaks the identity binding.
-
-After settlement, install the simplified release by running ordinary Update
-without a Repair selector. The new updater manages the ordinary Recovery
-cache automatically.
+For a committed target awaiting retirement, use `recover.sh retire-target` with the same cached executable, following the reported instructions. Do not use ordinary archive Restore as a substitute for combined Recovery. Replacing cached readers during an unresolved transaction breaks its identity binding. After settlement, ordinary Update without a Repair selector can install the current generation.
 
 #### Backup
 
@@ -1086,21 +1287,24 @@ cache automatically.
 | `sh functions/update_mervlan.sh backup` | Open the interactive backup menu. |
 | `sh functions/update_mervlan.sh backup list` | List all automatic and manual backups. |
 | `sh functions/update_mervlan.sh backup list --json` | Print the backup inventory as JSON. |
-| `sh functions/update_mervlan.sh backup create TAG` | Create a manual backup after confirmation. Replace `TAG` with a 1-24 character name using letters, numbers, `_`, or `-`. |
+| `sh functions/update_mervlan.sh backup create TAG` | Create a manual backup after confirmation. Replace `TAG` with a 1–24 character name using letters, numbers, `_`, or `-`, starting with a letter or number. |
 | `sh functions/update_mervlan.sh backup delete ARCHIVE` | Delete a selected backup after confirmation. |
-| `sh functions/update_mervlan.sh backup delete-all` | Delete all persistent backups after confirmation. |
+| `sh functions/update_mervlan.sh backup delete-all` | Delete all ordinary automatic and manual archives after confirmation; clear Undo Update, retain temporary Undo Restore and Repair bundles. |
 
 #### Restore and Undo
 
 | Command | What it does |
 | --- | --- |
 | `sh functions/update_mervlan.sh restore` | Open the interactive restore and backup-management menu. |
-| `sh functions/update_mervlan.sh restore ARCHIVE yes` | Restore an exact automatic or manual backup without an interactive confirmation. |
-| `sh functions/update_mervlan.sh undo restore yes` | Undo the last successful restore while its temporary backup is available. |
-| `sh functions/update_mervlan.sh undo update yes` | Undo the last successful update while its temporary shortcut and automatic backup are available. |
+| `sh functions/update_mervlan.sh restore ARCHIVE` | Restore an exact automatic or manual backup after confirmation. Use the complete filename from the inventory. |
+| `sh functions/update_mervlan.sh restore ARCHIVE yes` | Restore that backup without interactive confirmation. |
+| `sh functions/update_mervlan.sh undo restore` | Undo the last successful restore after confirmation, while its temporary backup is available. |
+| `sh functions/update_mervlan.sh undo update` | Undo the last successful update after confirmation, while its temporary shortcut and automatic backup are available. |
+| `sh functions/update_mervlan.sh undo restore yes` | Undo Restore without interactive confirmation. |
+| `sh functions/update_mervlan.sh undo update yes` | Undo Update without interactive confirmation. |
 
 > [!CAUTION]
-> Commands ending in `yes` skip the interactive confirmation. Check the selected backup name carefully before using them.
+> An optional final `yes` skips interactive confirmation for Restore, Undo and backup creation/deletion. Prefer interactive confirmation unless automating a controlled operation. Check the selected backup name carefully. Ordinary Restore and Undo operate on complete installations, not settings alone.
 
 ### Service and Boot Control
 
@@ -1149,10 +1353,11 @@ cache automatically.
 | Command | What it does |
 | --- | --- |
 | `tail -n 80 /tmp/mervlan_tmp/logs/cli_output.log` | Show recent command output from actions triggered through the web UI. |
-| `tail -n 120 /tmp/mervlan_tmp/logs/vlan_manager.log` | Show recent manager, healing, MAC Shield, and service activity. |
+| `tail -n 120 /tmp/mervlan_tmp/logs/vlan_manager.log` | Show recent detailed Update, Repair, Apply, Sync, healing, MAC Shield and service activity. |
+| `cat /tmp/mervlan_tmp/logs/vlan_manager.log` | Display the complete retained primary troubleshooting log. |
 | `tail -n 80 /tmp/mervlan_tmp/logs/boot_wrap.log` | Show recent MerVLAN boot-wrapper activity. |
 | `cat /tmp/mervlan_tmp/results/vlan_clients.json` | Show the generated client inventory used by the Active VLAN Clients panel. |
-| `: > /tmp/mervlan_tmp/logs/cli_output.log` | Clear the CLI output log manually. |
+| `: > /tmp/mervlan_tmp/logs/cli_output.log` | Clear the CLI output log manually when no operation is active. This does not clear the VLAN Manager log. |
 
 > [!CAUTION]
 > **Do not run `service-event-handler.sh` directly.** It expects service-event variables supplied by the firmware and is intended to be called by Asuswrt-Merlin, not executed manually.
@@ -1276,7 +1481,7 @@ Need help? Found a bug? Have a feature idea? The MerVLAN community is active and
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
 | **Device** | Router model, Merlin firmware version, router mode (Router / AP / AiMesh node)                                   |
 | **Config** | Number of SSIDs and VLANs, whether you're using Trunk, ENS, APMO, or multi-node                                  |
-| **Logs**   | Command output from the main window and relevant entries from <kbd>View Logs</kbd>. For node issues, include that node's section. |
+| **Logs**   | The complete **VLAN Manager** log from <kbd>View Logs</kbd>, not just the CLI summary. For node or boot issues, include relevant node/boot diagnostics if requested. For standalone emergency commands, include the SSH output. Review logs for private details before sharing. |
 
 ### Quick Self-Help Checklist
 
@@ -1288,7 +1493,7 @@ Before posting, run through these:
 - Did you run <kbd>Sync Nodes</kbd> before applying to nodes?
 - Is Apply on Boot enabled in Settings if you need persistence?
 - Did you check <kbd>View Logs</kbd> for error lines?
-- Have you tried a reboot if something seems stuck?
+- If no operation is active and Recovery is clear, have you tried a reboot? Save the logs first. Do not reboot merely to bypass a maintenance lock or unresolved Recovery state; follow the reported recovery instructions.
 
 ### Contributing
 
