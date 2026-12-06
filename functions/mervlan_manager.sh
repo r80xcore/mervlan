@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.11"                #
+#             - File: mervlan_manager.sh || version="0.72.12"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -1512,6 +1512,7 @@ $i|$ssid"
       fi
       while IFS= read -r _boot_ifn; do
         [ -n "$_boot_ifn" ] || continue
+        merv_nvram_guest_lookup disabled-iface "$_boot_ifn" && continue
         _duplicate=0
         while IFS='|' read -r _old_idx _old_ssid _old_ifn; do
           [ -n "$_old_idx" ] || continue
@@ -1687,7 +1688,7 @@ set_ap_isolation() {
 # Also restores unconfigured SSIDs to br0 (prevents orphaning on VLAN changes)
 bind_configured_ssids() {
   local _bc_inventory_file _bc_inv_rc _find_if_rc _seen_unconfigured _internal_rc
-  local _bc_key _bc_raw _bc_iface
+  local _bc_key _bc_raw _bc_iface _bc_protected
   _bc_inventory_file="${1:-}"
   # Pre-scan: build the list of configured + filter-allowed slot numbers in a
   # single pass. The bind loop below iterates only this list, avoiding the
@@ -1767,6 +1768,20 @@ bind_configured_ssids() {
         # Mark as managed before waiting — prevents the br0 sweep from
         # catching a slower-starting band if wait_for_interface times out
         note_bound_iface "$_ifn"
+        if merv_nvram_guest_lookup disabled-iface "$_ifn"; then
+          case "$vlan" in
+            none|trunk) ;;
+            *)
+              # A disabled tagged VAP still needs its exact guard and placement policy.
+              _bc_protected=$(merv_iface_vid_list) || return 1
+              if ! printf '%s\n' "$_bc_protected" | grep -Fxq "$_ifn $vlan"; then
+                error -c cli,vlan "SSID binding: dormant $_ifn is missing managed VLAN $vlan protection"
+                return 1
+              fi
+              ;;
+          esac
+          continue
+        fi
         if ! wait_for_interface "$_ifn"; then
           warn -c cli,vlan "$_ifn did not appear within timeout"
           continue
@@ -1820,6 +1835,7 @@ _SSID_EOF_
         return 1
       fi
     fi
+    merv_nvram_guest_lookup disabled-iface "$iface" && continue
     is_wl_iface "$iface" || continue
 
     attach_to_bridge "$iface" "none" "Unconfigured IF $iface" "$_bc_inventory_file"
@@ -2346,10 +2362,16 @@ merv_manager_final_security_check() {
     return 1
   }
 
+  [ -z "$pairs" ] || merv_manager_inventory_prepare || return 1
   while IFS=' ' read -r iface vid; do
     [ -n "$iface" ] && [ -n "$vid" ] || continue
 
-    if ! merv_exact_bridge_membership "$iface" "$vid"; then
+    if merv_nvram_guest_lookup disabled-iface "$iface"; then
+      if ! merv_dormant_vap_bridge_safe "$iface" "$vid"; then
+        error -c cli,vlan "SECURITY FAIL: dormant VAP $iface has unsafe bridge membership"
+        bad=1
+      fi
+    elif ! merv_exact_bridge_membership "$iface" "$vid"; then
       error -c cli,vlan "SECURITY FAIL: managed VAP $iface is not exclusively in br${vid}"
       bad=1
     fi
@@ -2686,6 +2708,7 @@ merv_manager_corrective_pass() {
     return 1
   }
 
+  merv_manager_inventory_prepare || return 1
   info -c cli,vlan "watchdog: starting verification for: ${WATCH_IFACES:-canonical expected state}"
   for pair in $WATCH_IFACES; do
     iface="${pair%,*}"
@@ -2693,6 +2716,7 @@ merv_manager_corrective_pass() {
     [ -n "$iface" ] || continue
     [ "$vid" = "none" ] && continue
     [ "$vid" = "trunk" ] && continue
+    merv_nvram_guest_lookup disabled-iface "$iface" && continue
     if [ ! -d "/sys/class/net/$iface" ]; then
       info -c cli,vlan "watchdog: ${iface} no longer exists, skipping"
       continue
@@ -3039,6 +3063,7 @@ main() {
         _apiso_failed=0
         while IFS= read -r _apiso_ifn; do
           [ -n "$_apiso_ifn" ] || continue
+          merv_nvram_guest_lookup disabled-iface "$_apiso_ifn" && continue
           set_ap_isolation "$_apiso_ifn" "$apiso" "$_apiso_inventory_file" || _apiso_failed=1
         done <<_APISO_EOF_
 $_apiso_iflist
@@ -3063,8 +3088,7 @@ _APISO_EOF_
     # rc/wlconf may have reshuffled wl*.*_ifname NVRAM mappings during the
     # restart. Invalidate the iface→VID cache so the next read rebuilds from
     # post-rc NVRAM. The cache stays enabled and is repopulated on first use
-    # below — that one rebuild is then reused across all post-restart shield
-    # re-arm calls (soft evict + ebt_quarantine_ensure + post_qt rebuild).
+    # below and reused through the quiet wait.
     if type merv_iface_vid_cache_invalidate >/dev/null 2>&1; then
       if ! merv_iface_vid_cache_invalidate; then
         error -c cli,vlan "Post-restart iface-to-VID cache invalidation failed; aborting before post-restart guard work"
@@ -3094,8 +3118,11 @@ _APISO_EOF_
       fi
     fi
 
-    type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
-      merv_soft_evict_wl_from_br0 "manager-post-quiet"
+    # rc can remap a VAP while the quiet loop is using the previous cache.
+    if ! merv_iface_vid_cache_invalidate || ! merv_manager_inventory_prepare; then
+      error -c cli,vlan "Post-quiet NVRAM inventory refresh failed; aborting before bridge mutation"
+      return 1
+    fi
 
     # Explicit re-arm immediately when rc goes quiet — before the 2s settle sleep.
     # The wait loop above restores shields every 1s tick, so this is largely
@@ -3125,6 +3152,9 @@ _APISO_EOF_
       fi
     fi
 
+    type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
+      merv_soft_evict_wl_from_br0 "manager-post-quiet"
+
     # Bridge-only sweep after shields are re-armed, before the settle sleep.
     type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
       merv_soft_evict_wl_from_br0 "manager-post-shield"
@@ -3133,6 +3163,12 @@ _APISO_EOF_
     # within 1s rather than surviving until the next explicit re-arm point.
     merv_guarded_sleep 2
 
+    # Rebuild guest watchdog targets from the settled mapping; keep Ethernet.
+    _watch_before_restart="$WATCH_IFACES"
+    WATCH_IFACES=""
+    for _watch_pair in $_watch_before_restart; do
+      merv_is_wl_vap_iface "${_watch_pair%,*}" || WATCH_IFACES="$WATCH_IFACES $_watch_pair"
+    done
     # Second pass for new VAPs that appear after wireless restart
   info -c cli,vlan "Second pass for new VAPs..."
   WATCHDOG_QUEUE_LOG=1

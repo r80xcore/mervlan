@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.74"                     #
+#                  - File: heal_event.sh || version="0.75"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -523,11 +523,17 @@ check_wl_iface_placements() {
     return 1
   }
   [ -n "$pairs" ] || return 0
+  merv_nvram_inventory_read || return 1
 
   while IFS=' ' read -r iface vid; do
     [ -n "$iface" ] && [ -n "$vid" ] || continue
 
-    if [ -e "/sys/class/net/br${vid}/brif/$iface" ]; then
+    if merv_nvram_guest_lookup disabled-iface "$iface"; then
+      if ! merv_dormant_vap_bridge_safe "$iface" "$vid"; then
+        warn -c vlan "Placement: dormant $iface has unsafe bridge membership"
+        ok=0
+      fi
+    elif [ -e "/sys/class/net/br${vid}/brif/$iface" ]; then
       # Correctly placed in its VLAN bridge
       continue
     elif [ -e "/sys/class/net/br0/brif/$iface" ]; then
@@ -931,7 +937,7 @@ expected_vlans_from_settings() {
   #  - VLAN.Ethernet_ports (ETHx_VLAN) - Access port VLANs  
   #  - VLAN.Trunks (TAGGED/UNTAGGED_TRUNKx) - Trunk VLANs
   # using section-aware JSON helpers for nested structure.
-  local vids tmp i idx vlan token
+  local vids="" tmp i idx vlan token ssid inventory_ready=0
 
   # SSID VLAN pool from VLAN.Pool section (filtered by node assignment)
   i=1
@@ -946,6 +952,20 @@ expected_vlans_from_settings() {
     fi
     vlan=$(trim_spaces "$vlan")
     if is_number "$vlan" && [ "$vlan" -ge 2 ] && [ "$vlan" -le 4094 ]; then
+      # An absent bridge is expected when only disabled VAPs use this slot.
+      # Ethernet and trunk expectations for the same VID are added below.
+      if type merv_nvram_guest_lookup >/dev/null 2>&1; then
+        if [ "$inventory_ready" -eq 0 ]; then
+          merv_nvram_inventory_read || return 1
+          inventory_ready=1
+        fi
+        ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
+        if [ -n "$ssid" ] && merv_nvram_guest_lookup disabled-ssid "$ssid" >/dev/null &&
+           ! bridge_has_members "br$vlan"; then
+          i=$((i + 1))
+          continue
+        fi
+      fi
       vids="$vids
 $vlan"
     fi
@@ -1070,10 +1090,6 @@ check_vlan_config() {
   check_wan_native_health || return 1
 
   exp=$(expected_vlans_from_settings) || return 1
-  if [ -z "$exp" ]; then
-    info -c vlan "VLAN check OK: no VLANs configured in settings"
-    return 0
-  fi
   exp_str=$(printf '%s\n' "$exp" | xargs 2>/dev/null)
 
   # Fast-path placement check: if wl subinterfaces are already misplaced at
@@ -1087,6 +1103,10 @@ check_vlan_config() {
       warn -c vlan "wl subinterfaces already misplaced at check entry — skipping monitoring window"
       return 1
     fi
+  fi
+  if [ -z "$exp" ]; then
+    info -c vlan "VLAN check OK: no active VLANs expected"
+    return 0
   fi
   if ! check_managed_eth_placements; then
     warn -c vlan "managed Ethernet already misplaced at check entry — skipping monitoring window"
@@ -1183,6 +1203,11 @@ check_vlan_config_fast() {
 
   exp=$(expected_vlans_from_settings) || return 1
   if [ -z "$exp" ]; then
+    # Dormant-only VLAN policy can produce an empty bridge expectation.
+    if type merv_mac_build_expected_iface_vid >/dev/null 2>&1; then
+      check_wl_iface_placements
+      return $?
+    fi
     return 0
   fi
   exp_str=$(printf '%s\n' "$exp" | xargs 2>/dev/null)

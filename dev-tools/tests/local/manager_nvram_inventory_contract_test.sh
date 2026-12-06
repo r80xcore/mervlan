@@ -151,6 +151,7 @@ extract_fn "$SNAPSHOT" merv_nvram_inventory_mark_error "$EXTRACTED/inventory-err
 extract_fn "$SNAPSHOT" merv_nvram_inventory_invalidate "$EXTRACTED/inventory-invalidate.sh" || fail 'inventory invalidate extraction'
 extract_fn "$SNAPSHOT" merv_nvram_inventory_read "$EXTRACTED/inventory-read.sh" || fail 'inventory read extraction'
 extract_fn "$SNAPSHOT" merv_nvram_inventory_value "$EXTRACTED/inventory-value.sh" || fail 'inventory value extraction'
+extract_fn "$SNAPSHOT" merv_nvram_guest_lookup "$EXTRACTED/inventory-bss.sh" || fail 'guest BSS extraction'
 extract_fn "$SNAPSHOT" merv_iface_vid_pairs_validate "$EXTRACTED/iface-pairs-validate.sh" || fail 'derived pair validator extraction'
 extract_fn "$SNAPSHOT" merv_iface_vid_cache_path "$EXTRACTED/iface-cache-path.sh" || fail 'derived cache path extraction'
 extract_fn "$SNAPSHOT" merv_iface_vid_cache_remove_files "$EXTRACTED/iface-cache-remove.sh" || fail 'derived cache removal extraction'
@@ -327,7 +328,8 @@ fi
 [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] || fail 'normal inventory status is not valid'
 [ "$(merv_nvram_inventory_value wl0.1_ssid 2>/dev/null)" = Guest ] || fail 'normal inventory SSID value changed'
 [ "$(merv_nvram_inventory_value wl0.1_ifname 2>/dev/null)" = wl0.1 ] || fail 'normal inventory ifname value changed'
-[ "$(wc -l < "${MERV_NVRAM_INVENTORY_FILE:-}" 2>/dev/null || printf 0)" = 2 ] || fail 'normal inventory retained unrelated NVRAM keys'
+[ "$(merv_nvram_inventory_value wl0.10_bss_enabled 2>/dev/null)" = 0 ] || fail 'normal inventory omitted guest BSS state'
+[ "$(wc -l < "${MERV_NVRAM_INVENTORY_FILE:-}" 2>/dev/null || printf 0)" = 3 ] || fail 'normal inventory retained unrelated NVRAM keys'
 if grep -Eq '^(0:ccode|1:macaddr|pci/1/1/ccode|wl_ssid|wl_ifname|wlbp_ssid|wlbp_ifname)=' \
     "${MERV_NVRAM_INVENTORY_FILE:-}" 2>/dev/null; then
   fail 'normal inventory selected unrelated NVRAM keys'
@@ -356,7 +358,6 @@ run_saved_live_case() {
   _rsl_label="$1"
   _rsl_file="$2"
   _rsl_expected_keys="$3"
-  _rsl_expected_records="$4"
   if [ ! -f "$_rsl_file" ] || [ ! -f "$_rsl_expected_keys" ]; then
     printf 'SKIP: %s saved-live fixture unavailable (%s)\n' "$_rsl_label" "$_rsl_file" >&2
     return 0
@@ -370,10 +371,11 @@ run_saved_live_case() {
     fail "$_rsl_label saved-live inventory failed (reason=${MERV_NVRAM_INVENTORY_REASON:-unset})"
   fi
   [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] || fail "$_rsl_label saved-live status is not valid"
-  [ "$(wc -l < "${MERV_NVRAM_INVENTORY_FILE:-}" 2>/dev/null || printf 0)" = "$_rsl_expected_records" ] ||
-    fail "$_rsl_label saved-live selected record count changed"
   awk -F= '{print $1}' "${MERV_NVRAM_INVENTORY_FILE:-}" 2>/dev/null | sort > "$TEST_ROOT/${_rsl_label}.selected.keys"
-  awk '{sub(/\r$/, ""); print}' "$_rsl_expected_keys" | sort > "$TEST_ROOT/${_rsl_label}.expected.keys"
+  {
+    awk '{sub(/\r$/, ""); print}' "$_rsl_expected_keys"
+    awk -F= '$1 ~ /^wl[0-9]+\.[0-9]+_bss_enabled$/ { print $1 }' "$_rsl_file"
+  } | sort -u > "$TEST_ROOT/${_rsl_label}.expected.keys"
   cmp -s "$TEST_ROOT/${_rsl_label}.selected.keys" "$TEST_ROOT/${_rsl_label}.expected.keys" ||
     fail "$_rsl_label saved-live exact target key set changed"
   if grep -Eq '^(wl_|wlbp_|[0-9]+:|[^=]*/[^=]*=)' "${MERV_NVRAM_INVENTORY_FILE:-}" 2>/dev/null; then
@@ -386,9 +388,9 @@ run_saved_live_case() {
 }
 
 run_saved_live_case MAIN "$BASE_DIR/.tmp/CORR-PREDEP-LIVE-2026-09-08/MAIN/nvram-show.raw" \
-  "$BASE_DIR/.tmp/CORR-PREDEP-LIVE-2026-09-08/MAIN/exact-target-keys.txt" 30
+  "$BASE_DIR/.tmp/CORR-PREDEP-LIVE-2026-09-08/MAIN/exact-target-keys.txt"
 run_saved_live_case NODE1 "$BASE_DIR/.tmp/CORR-PREDEP-LIVE-2026-09-08/NODE1/nvram-show.raw" \
-  "$BASE_DIR/.tmp/CORR-PREDEP-LIVE-2026-09-08/NODE1/exact-target-keys.txt" 34
+  "$BASE_DIR/.tmp/CORR-PREDEP-LIVE-2026-09-08/NODE1/exact-target-keys.txt"
 
 expect_inventory_failure() {
   _eif_mode="$1"

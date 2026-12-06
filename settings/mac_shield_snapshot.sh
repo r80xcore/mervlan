@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.41"                #
+#               - File: mac_shield_snapshot.sh || version="0.42"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -79,7 +79,7 @@ fi
 # child shell, so an in-memory cache assignment made there cannot be observed
 # by the parent or by the next guard tick.
 #
-# The cache contains only validated wl*_ssid/wl*_ifname records and an
+# The cache contains validated SSID, ifname and guest BSS records and an
 # explicit valid/error state.  A successful empty inventory is therefore
 # distinguishable from a failed read, and a failed read is memoized for the
 # current process so a guard loop never retries a hanging NVRAM command.
@@ -113,6 +113,7 @@ merv_nvram_inventory_target_key_valid() {
   case "$_mnitk_key" in
     wl*_ssid) _mnitk_base=${_mnitk_key%_ssid} ;;
     wl*_ifname) _mnitk_base=${_mnitk_key%_ifname} ;;
+    wl*.*_bss_enabled) _mnitk_base=${_mnitk_key%_bss_enabled} ;;
     *) return 1 ;;
   esac
   case "$_mnitk_base" in
@@ -162,9 +163,9 @@ merv_nvram_inventory_validate_records() {
   ) || return 1
   case "$_mnivr_bytes" in ''|*[!0-9]*) return 1 ;; esac
   [ "$_mnivr_bytes" -le "$_mnivr_max_bytes" ] 2>/dev/null || return 1
-  _mnivr_max_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-128}"
-  case "$_mnivr_max_records" in ''|*[!0-9]*) _mnivr_max_records=128 ;; esac
-  [ "$_mnivr_max_records" -gt 0 ] 2>/dev/null || _mnivr_max_records=128
+  _mnivr_max_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-192}"
+  case "$_mnivr_max_records" in ''|*[!0-9]*) _mnivr_max_records=192 ;; esac
+  [ "$_mnivr_max_records" -gt 0 ] 2>/dev/null || _mnivr_max_records=192
   _mnivr_max_line="${MERV_NVRAM_INVENTORY_MAX_SELECTED_LINE_BYTES:-256}"
   case "$_mnivr_max_line" in ''|*[!0-9]*) _mnivr_max_line=256 ;; esac
   [ "$_mnivr_max_line" -gt 0 ] 2>/dev/null || _mnivr_max_line=256
@@ -185,7 +186,7 @@ merv_nvram_inventory_validate_records() {
         key=substr($0, 1, eq-1)
         val=substr($0, eq+1)
         if (length(val) > max_value ||
-            key !~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$/ ||
+            key !~ /^wl[0-9]+((\.[0-9]+)?_(ssid|ifname)|\.[0-9]+_bss_enabled)$/ ||
             val ~ /[[:cntrl:]]/ || seen[key]++ || ++records > max_records) {
           bad=1; next
         }
@@ -721,9 +722,9 @@ merv_nvram_inventory_read() {
   _mnir_max_selected_bytes="${MERV_NVRAM_INVENTORY_MAX_SELECTED_BYTES:-32768}"
   case "$_mnir_max_selected_bytes" in ''|*[!0-9]*) _mnir_max_selected_bytes=32768 ;; esac
   [ "$_mnir_max_selected_bytes" -gt 0 ] 2>/dev/null || _mnir_max_selected_bytes=32768
-  _mnir_max_selected_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-128}"
-  case "$_mnir_max_selected_records" in ''|*[!0-9]*) _mnir_max_selected_records=128 ;; esac
-  [ "$_mnir_max_selected_records" -gt 0 ] 2>/dev/null || _mnir_max_selected_records=128
+  _mnir_max_selected_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-192}"
+  case "$_mnir_max_selected_records" in ''|*[!0-9]*) _mnir_max_selected_records=192 ;; esac
+  [ "$_mnir_max_selected_records" -gt 0 ] 2>/dev/null || _mnir_max_selected_records=192
   _mnir_max_selected_line="${MERV_NVRAM_INVENTORY_MAX_SELECTED_LINE_BYTES:-256}"
   case "$_mnir_max_selected_line" in ''|*[!0-9]*) _mnir_max_selected_line=256 ;; esac
   [ "$_mnir_max_selected_line" -gt 0 ] 2>/dev/null || _mnir_max_selected_line=256
@@ -756,13 +757,13 @@ merv_nvram_inventory_read() {
         if ($0 ~ /^size:[[:space:]]*/) next
         # Only an exact selected key without its separator is malformed;
         # near-match namespaces remain unrelated input and are ignored.
-        if ($0 ~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$/) bad=1
+        if ($0 ~ /^wl[0-9]+((\.[0-9]+)?_(ssid|ifname)|\.[0-9]+_bss_enabled)$/) bad=1
         next
       }
       eq=index($0, "=")
       key=substr($0, 1, eq-1)
       val=substr($0, eq+1)
-      if (key !~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$/) {
+      if (key !~ /^wl[0-9]+((\.[0-9]+)?_(ssid|ifname)|\.[0-9]+_bss_enabled)$/) {
         # NVRAM contains unrelated keys with colons, slashes, and other
         # firmware-specific punctuation.  They are not inventory targets.
         next
@@ -869,6 +870,79 @@ merv_nvram_inventory_value() {
   [ "$_mniv_found" -eq 1 ] || return 1
   printf '%s\n' "$_mniv_result"
   return 0
+}
+
+# Use only the current validated inventory. A dormant slot needs a unique
+# explicit self-mapping and a literal 0. Aliases retain the strict path.
+# case-slot prints the unique canonical case-only match for QT coverage.
+merv_nvram_guest_lookup() {
+  local mode="$1" target="$2" file="${MERV_NVRAM_INVENTORY_FILE:-}"
+  [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] || return 1
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  if [ "$mode" = disabled-iface ]; then
+    merv_nvram_inventory_target_key_valid "${target}_bss_enabled" || return 1
+    case "$target" in *.*) ;; *) return 1 ;; esac
+  fi
+  LC_ALL=C MERV_GUEST_TARGET="$target" awk -v mode="$mode" '
+    function trim(s) {
+      sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function canonical(slot) {
+      return slot ~ /^wl[0-9]+\.[1-9][0-9]*$/ && name[slot] == slot &&
+        owners[slot] == 1 &&
+        ssid[slot] != "" && ssid[slot] !~ /^(0|null|NULL|unused-placeholder)$/
+    }
+    function disabled(slot) { return canonical(slot) && state[slot] == "disabled" }
+    BEGIN { target=ENVIRON["MERV_GUEST_TARGET"] }
+    {
+      eq=index($0, "="); key=substr($0, 1, eq-1); value=substr($0, eq+1)
+      if (key ~ /_ifname$/) {
+        slot=substr(key, 1, length(key)-7)
+        iface=trim(value); sub(/^"/, "", iface); sub(/"$/, "", iface)
+        name[slot]=trim(value); owners[trim(iface)]++
+      } else if (key ~ /_ssid$/) {
+        ssid[substr(key, 1, length(key)-5)]=trim(value)
+      } else if (key ~ /_bss_enabled$/ && value ~ /^0$/) {
+        state[substr(key, 1, length(key)-12)]="disabled"
+      }
+    }
+    END {
+      if (mode == "disabled-iface") exit !disabled(target)
+      for (slot in ssid) {
+        if (ssid[slot] == target) { exact++; if (!disabled(slot)) strict=1 }
+        else if (tolower(ssid[slot]) == tolower(target)) { fallback=slot; folded++ }
+      }
+      if (mode == "case-slot") {
+        if (!exact && folded == 1 && canonical(fallback)) print fallback
+        exit
+      }
+      if (exact) exit strict ? 1 : 0
+      exit !(folded == 1 && disabled(fallback))
+    }
+  ' "$file"
+}
+
+# Sysfs exposes bridge membership both from the bridge and from the port.
+# A dormant VAP may be detached or exclusively in its configured bridge.
+merv_dormant_vap_bridge_safe() {
+  local iface="$1" vid="$2" root="${MERV_SYS_CLASS_NET_ROOT:-/sys/class/net}" members master
+  [ -d "$root" ] && [ -r "$root" ] && [ -x "$root" ] || return 1
+  for members in "$root"/*/brif; do
+    [ -e "$members/$iface" ] || [ -L "$members/$iface" ] || continue
+    [ "$members" = "$root/br$vid/brif" ] || return 1
+  done
+  if [ -e "$root/br$vid/brif/$iface" ]; then
+    [ -d "$root/$iface" ] || return 1
+    if [ -L "$root/$iface/master" ]; then
+      [ -e "$root/$iface/master" ] || return 1
+      master=$(readlink "$root/$iface/master") || return 1
+      [ "${master##*/}" = "br$vid" ] || return 1
+    fi
+  else
+    [ ! -e "$root/$iface/brport" ] && [ ! -L "$root/$iface/master" ] &&
+      [ ! -e "$root/$iface/master" ]
+  fi
 }
 
 # ============================================================================
@@ -993,7 +1067,7 @@ merv_mac_boot_init() {
 merv_mac_build_expected_iface_vid() {
   local MAX_SSIDS="${MAX_SSIDS:-}"
   local max_ssids i ssid vlan key rawval val base iface
-  local nvram_file ifname_key ifname_raw
+  local nvram_file ifname_key ifname_raw case_slot
 
   # Slot accessors see this function's hardware context in their substitutions.
   if [ -z "$MAX_SSIDS" ]; then
@@ -1034,6 +1108,9 @@ merv_mac_build_expected_iface_vid() {
     case "$vlan" in ''|none|trunk) continue ;; esac
     mervqt_valid_vid "$vlan" || continue
 
+    # Cover the unique canonical case-only fallback used for binding.
+    case_slot=$(merv_nvram_guest_lookup case-slot "$ssid") || case_slot=""
+
     # Scan cached NVRAM for wl subinterfaces matching this SSID
     [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
     while IFS='=' read -r key rawval; do
@@ -1044,9 +1121,8 @@ merv_mac_build_expected_iface_vid() {
       # Strip quotes and surrounding whitespace from NVRAM value
       val=$(printf '%s' "$rawval" \
         | sed "s/^[[:space:]]*['\"]//;s/['\"][[:space:]]*\$//;s/^[[:space:]]*//;s/[[:space:]]*\$//")
-      [ "$val" = "$ssid" ] || continue
-
       base="${key%_ssid}"
+      [ "$val" = "$ssid" ] || [ "$base" = "$case_slot" ] || continue
 
       # Only process wl subinterface NVRAM keys (wl0.1_ssid, wl10.1_ssid etc.) — skip base radios.
       # Use merv_is_wl_vap_iface for strict validation (rejects trailing garbage like wl0.1abc).
@@ -1329,13 +1405,8 @@ merv_iface_vid_list() {
 
 # ============================================================================
 # merv_mac_snapshot_preconditions_ok
-# Returns 0 only if ALL config-expected wl subinterfaces are:
-#   - present in sysfs
-#   - members of their expected bridge br<vid>
-#   - NOT simultaneously members of br0
-#
-# If any expected interface is absent from sysfs: treated as "not yet settled"
-# → precondition FAILS. Do not snapshot a partially-up wireless stack.
+# Managed VAPs must be settled on their expected bridges. Confirmed dormant
+# VAPs may also be absent or detached, with no unexpected bridge membership.
 #
 # If no VLAN-bearing SSID interfaces are configured: returns 0 (vacuous pass).
 # ============================================================================
@@ -1348,9 +1419,18 @@ merv_mac_snapshot_preconditions_ok() {
     return 1
   fi
   [ -n "$pairs" ] || return 0
+  merv_nvram_inventory_read || return 1
 
   while IFS=' ' read -r iface vid; do
     [ -n "$iface" ] && [ -n "$vid" ] || continue
+
+    if merv_nvram_guest_lookup disabled-iface "$iface"; then
+      if ! merv_dormant_vap_bridge_safe "$iface" "$vid"; then
+        warn -c vlan "MAC precondition: dormant $iface has unsafe bridge membership"
+        ok=0
+      fi
+      continue
+    fi
 
     if [ ! -d "/sys/class/net/$iface" ]; then
       warn -c vlan "MAC precondition: $iface not in sysfs — wireless not yet settled"

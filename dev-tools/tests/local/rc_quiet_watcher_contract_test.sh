@@ -71,6 +71,7 @@ extract_fn "$SNAPSHOT" merv_nvram_inventory_publish_state "$EXTRACTED_NVRAM/inve
 extract_fn "$SNAPSHOT" merv_nvram_inventory_mark_error "$EXTRACTED_NVRAM/inventory-error.sh" || exit 1
 extract_fn "$SNAPSHOT" merv_nvram_inventory_invalidate "$EXTRACTED_NVRAM/inventory-invalidate.sh" || exit 1
 extract_fn "$SNAPSHOT" merv_nvram_inventory_read "$EXTRACTED_NVRAM/inventory-read.sh" || exit 1
+extract_fn "$SNAPSHOT" merv_nvram_guest_lookup "$EXTRACTED_NVRAM/inventory-bss.sh" || exit 1
 extract_fn "$SNAPSHOT" merv_mac_build_expected_iface_vid "$EXTRACTED_NVRAM/builder.sh" || exit 1
 extract_fn "$SSH_LIB" _merv_timeout_run "$EXTRACTED_NVRAM/timeout.sh" || exit 1
 

@@ -183,6 +183,9 @@ DATE_FILE="$TEST_ROOT/ssid-times"; printf '%s\n' 100 100 101 > "$DATE_FILE"
 boot_monotonic_now() { _v=$(sed -n '1p' "$DATE_FILE"); sed '1d' "$DATE_FILE" > "$DATE_FILE.next" && mv "$DATE_FILE.next" "$DATE_FILE"; printf '%s\n' "$_v"; }
 sleep() { :; }; info() { :; }; warn() { :; }; error() { :; }
 eval "$SSID_WAIT"
+# This readiness fixture models enabled interfaces only.
+merv_nvram_guest_lookup() { return 1; }
+
 boot_wait_for_configured_ssids 30 "$TEST_ROOT/inventory" || fail 'all-radio readiness did not succeed'
 assert_eq "$(cat "$RESOLVE_COUNT_FILE")" 1 'SSID resolver runs once across polling rounds'
 [ "$IFACE_COUNT" -gt 3 ] || fail 'multi-radio readiness did not poll all expected interfaces'

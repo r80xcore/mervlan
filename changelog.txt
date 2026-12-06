@@ -5,7 +5,14 @@ Merged Pull Requests:
 - #61: Fix /tmp NVRAM inventory temp-file leak and prune stale orphans.
   Big thanks to agnithin for the testing and contribution.
 
-Improved: Update and automatic Recovery (fixes #55)
+Fixed: Disabled guest network handling and AP Isolation (#59)
+- Fixed Apply failures when a guest SSID is configured across multiple wireless bands but disabled on one or more bands.
+- Explicitly disabled guest interfaces no longer trigger unnecessary interface appearance timeouts or failed AP Isolation operations.
+- Preserved VLAN quarantine and security verification for disabled guest interfaces while allowing them to remain absent or detached.
+- Corrected Heal and MAC Shield checks to recognize intentionally disabled guest interfaces, preventing unnecessary VLAN reconfiguration.
+- Improved post-restart NVRAM inventory refresh to ensure interface mappings and Layer-2 protection remain consistent after wireless services settle.
+
+Improved: Update and automatic Recovery (#55)
 - Reworked the Update engine to provide a safer, more reliable update process, with stronger package validation, configuration preservation, and runtime verification.
 - Updates now use a single validated source package throughout the operation, ensuring consistent source files across Repair and Update.
 - Added durable pre-update backups and improved automatic Recovery, allowing interrupted or unsuccessful updates to restore the previous working installation.
@@ -14,7 +21,7 @@ Improved: Update and automatic Recovery (fixes #55)
 - Improved preservation of settings, hardware profiles, MAC Shield data, boot configuration, and SSH trust state.
 - Redesigned Update progress reporting, completion feedback, and diagnostic logging to provide clearer and more accurate information throughout the operation.
 
-Improved: Emergency Repair (fixes #55)
+Improved: Emergency Repair (#55)
 - Rebuilt the Emergency Repair engine with a streamlined, manifest-driven file verification and replacement process.
 - Emergency Repair is available both as a standalone CLI utility and as an integrated part of the normal Update process.
 - Added three Update repair modes:

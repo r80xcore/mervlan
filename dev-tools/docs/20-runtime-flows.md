@@ -24,6 +24,16 @@ manager run performs the same request and waits through `post_apply_worker.sh
 run-wait`. Combined runs pass `--no-collect` to the local manager so collection
 is not duplicated.
 
+### Disabled guest bands
+
+A guest slot with a unique, explicit self-mapping and a literal
+`bss_enabled=0` may stay absent or detached. Its configured VLAN still
+requires exact MERV_QT coverage, and an attached interface must be exclusively
+in that VLAN bridge. If every matching guest band is disabled, Heal allows
+the SSID VLAN bridge to be absent unless Ethernet or trunk policy requires it.
+Apply reuses its NVRAM inventory during the RC quiet wait and refreshes it
+once after quiet, before re-arming quarantine, evicting, and binding again.
+
 ### WAN Native transport
 
 `functions/mervlan_wan.sh` is the sole runtime owner of the optional native
