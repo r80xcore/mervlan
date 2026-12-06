@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: mervlan_boot.sh || version="0.72.8"                  #
+#              - File: mervlan_boot.sh || version="0.72.9"                  #
 # ============================================================================ #
 # - Purpose:    Manage MerVLAN Manager auto-start, service-event helper, and   #
 #               SSH propagation to nodes for fully automated VLAN management.  #
@@ -1094,6 +1094,24 @@ case "$ACTION" in
         error -c vlan,cli "Ensure IS_NODE is 1 in settings.json or run via SSH with MERV_NODE_CONTEXT=1"
         exit 1
       fi
+      # Explicit local calls establish the baseline for staged activation.
+      # Direct setup (including ordinary Install's SSH call) also provisions
+      # the next-boot manager hook from the node's saved boot preference.
+      case "$scope" in
+        --local|-l|local) _node_boot=baseline ;;
+        *)
+          _node_boot=""
+          if [ -f "$SETTINGS_FILE" ] && [ -r "$SETTINGS_FILE" ] &&
+             json_validate_file "$SETTINGS_FILE" &&
+             awk '{ count += gsub(/"BOOT_ENABLED"[[:space:]]*:/, "") } END { exit (count != 1) }' "$SETTINGS_FILE"; then
+            _node_boot=$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null)
+          fi
+          case "$_node_boot" in
+            0|1) ;;
+            *) error -c vlan,cli "Unknown NODE BOOT_ENABLED; preserving boot hooks"; exit 1 ;;
+          esac
+          ;;
+      esac
       if ! reconcile_legacy_boot_file_locks; then
         error -c vlan,cli "Refusing nodeenable while legacy boot-file lock state is ambiguous"
         exit 1
@@ -1108,10 +1126,29 @@ case "$ACTION" in
       fi
 
       # Install the configured-node baseline from the currently active target
-      # templates.  BOOT_ENABLED remains owned by the later enable/disable
-      # action; nodeenable only establishes service-event and addon mounting.
+      # templates.
       inject_template "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" || { error -c vlan,cli "Failed to install node service-event"; exit 1; }
       inject_template "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || { error -c vlan,cli "Failed to install node addon boot entry"; exit 1; }
+
+      # The explicit enable/disable actions own immediate cron and shield state.
+      case "$_node_boot" in
+        1)
+          inject_template "$TEMPLATE_SERVICES" "$SERVICES_START" || { error -c vlan,cli "Failed to install node services-start"; exit 1; }
+          ;;
+        0)
+          if marker_present "$TEMPLATE_SERVICES" "$SERVICES_START"; then
+            remove_template_block "$TEMPLATE_SERVICES" "$SERVICES_START" ||
+              { error -c vlan,cli "Failed to remove inactive node services-start"; exit 1; }
+          fi
+          ;;
+      esac
+      if [ "$_node_boot" != baseline ]; then
+        _node_manager_count=$(LC_ALL=C grep -cF "$MARKER_PREFIX $(_dest_id "$SERVICES_START") [tpl=$TEMPLATE_SERVICES.v" "$SERVICES_START") ||
+          [ "$?" -eq 1 ] || exit 1
+        [ "$_node_manager_count" = "$_node_boot" ] ||
+          { error -c vlan,cli "Node services-start marker count does not match BOOT_ENABLED"; exit 1; }
+      fi
+
       chmod 755 "$SERVICE_EVENT_WRAPPER" 2>/dev/null || \
         warn -c vlan,cli "Could not chmod 755 $SERVICE_EVENT_WRAPPER"
       if [ -n "$BOOT_SCRIPT" ]; then
@@ -1134,7 +1171,7 @@ case "$ACTION" in
     info -c vlan,cli "Propagating nodeenable to nodes: $NODE_LIST"
     # Propagate to all nodes via SSH
     handle_nodes_via_ssh "nodeenable"
-    exit 0
+    exit $?
     ;;
 
   # ============================================================================ #
