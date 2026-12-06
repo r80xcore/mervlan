@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.73"                     #
+#                  - File: heal_event.sh || version="0.74"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -219,6 +219,9 @@ heal_cleanup_on_exit() {
   # path still reports cleanup failure so retained protection is not hidden.
   if [ "$_heal_cleanup_failed" -ne 0 ] && [ "$_heal_cleanup_rc" -eq 0 ]; then
     _heal_cleanup_rc=1
+  fi
+  if [ "$_heal_cleanup_rc" -eq 0 ] && type heal_cron_after_release >/dev/null 2>&1; then
+    heal_cron_after_release
   fi
   return "$_heal_cleanup_rc"
 }
@@ -1487,20 +1490,20 @@ if [ "$EVENT" = "cron" ]; then
     fi
   fi
 
-  # Periodic MAC snapshot — runs in a background subshell so that
-  # vlan_event.lock is released BEFORE any SSH work begins. With cluster sync
-  # enabled, merv_mac_snapshot performs SSH collect+push for every node; doing
-  # that inline while holding the lock would block every subsequent 5-minute
-  # cron tick for the full SSH retry window (~96s worst case per node).
-  # The snapshot has its own mac_snapshot.lock to prevent concurrent runs.
-  if [ -x "$MERV_BASE/functions/post_apply_worker.sh" ]; then
-    MERV_OBS_NO_AUTOSTART=1 sh "$MERV_BASE/functions/post_apply_worker.sh" \
-      request snapshot >/dev/null 2>&1 || :
-    ( sleep 1; sh "$MERV_BASE/functions/post_apply_worker.sh" run ) >/dev/null 2>&1 &
-  fi
+  # Register best-effort work after the critical checks. The exit handler
+  # runs it only after cleanup and release of this Heal's event lock.
+  heal_cron_after_release() {
+    # The request uses the observation worker's bounded autostart if another
+    # configuration operation is still blocking the snapshot.
+    if [ -x "$MERV_BASE/functions/post_apply_worker.sh" ]; then
+      MERV_OBS_NO_AUTOSTART=0 sh "$MERV_BASE/functions/post_apply_worker.sh" \
+        request snapshot </dev/null >/dev/null 2>&1 || :
+    fi
 
-  type merv_nvram_inventory_prune_stale >/dev/null 2>&1 &&
-    merv_nvram_inventory_prune_stale >/dev/null 2>&1 || :
+    # The pruner verifies each inventory owner independently of this lock.
+    type merv_nvram_inventory_prune_stale >/dev/null 2>&1 &&
+      merv_nvram_inventory_prune_stale >/dev/null 2>&1 || :
+  }
 
   exit 0
 fi

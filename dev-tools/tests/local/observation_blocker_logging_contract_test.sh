@@ -3,9 +3,33 @@
 set -u
 
 BASE_DIR=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
-TEST_ROOT="${TMPDIR:-/tmp}/mervlan_tmp/selftest.observation-blocker.$$"
 umask 077
-mkdir -p "$TEST_ROOT" || exit 1
+TEST_PARENT="${TMPDIR:-/tmp}/mervlan_tmp"
+mkdir -p "$TEST_PARENT" || exit 1
+TEST_ROOT=$(mktemp -d "$TEST_PARENT/selftest.observation-blocker.XXXXXX") || exit 1
+
+# Route both explicit sh invocations and the worker's self-exec through
+# the selected shell when qualifying the contract on a Linux host.
+WORKER_SHEBANG='#!/bin/sh'
+case "${1:-}" in
+  dash|busybox)
+    _shell_path=$(/bin/sh -c 'command -v "$1"' sh "$1") || exit 1
+    if [ "$1" = busybox ]; then
+      WORKER_SHEBANG="#!$_shell_path ash"
+    else
+      WORKER_SHEBANG="#!$_shell_path"
+    fi
+    mkdir "$TEST_ROOT/bin" || exit 1
+    if [ "$1" = busybox ]; then
+      printf '#!/bin/sh\nexec "%s" ash "$@"\n' "$_shell_path" >"$TEST_ROOT/bin/sh"
+    else
+      printf '#!/bin/sh\nexec "%s" "$@"\n' "$_shell_path" >"$TEST_ROOT/bin/sh"
+    fi
+    chmod 700 "$TEST_ROOT/bin/sh" || exit 1
+    PATH="$TEST_ROOT/bin:$PATH"
+    export PATH
+    ;;
+esac
 
 cleanup() {
   rm -rf "$TEST_ROOT"
@@ -47,8 +71,8 @@ setup_case() {
     "$_sc_root/config-locks" "$_sc_root/dhcp/owners" ||
     fail "unable to create fixture $_sc_name"
 
-  cp "$BASE_DIR/functions/post_apply_worker.sh" \
-    "$_sc_root/functions/post_apply_worker.sh" ||
+  { printf '%s\n' "$WORKER_SHEBANG"; sed '1d' "$BASE_DIR/functions/post_apply_worker.sh"; } \
+    >"$_sc_root/functions/post_apply_worker.sh" ||
     fail "unable to copy observation worker for $_sc_name"
   chmod 700 "$_sc_root/functions/post_apply_worker.sh" ||
     fail "unable to mark observation worker executable for $_sc_name"
@@ -182,8 +206,10 @@ run_rc() {
   _rr_actual=0
   run_worker "$_rr_root" "$@" >"$_rr_root/worker.output" 2>&1 ||
     _rr_actual=$?
-  [ "$_rr_actual" -eq "$_rr_expected" ] ||
+  if [ "$_rr_actual" -ne "$_rr_expected" ]; then
+    cat "$_rr_root/worker.output" >&2
     fail "$_rr_root $* returned $_rr_actual, expected $_rr_expected"
+  fi
 }
 
 # Case 1: manager lock blocks both pending operations.
@@ -306,5 +332,110 @@ assert_not_contains 'Observation: blocker cleared; resuming queued work' \
   "$_root/observation.log"
 assert_not_contains snapshot-action "$_root/timeline"
 printf '%s\n' 'PASS: no remaining work does not emit resume diagnostic'
+
+# Case 8: the actual cron branch, EXIT cleanup, and observation commands run
+# together. Hardware probes and the slow pruning call are fixture functions.
+setup_case delayed-cron-prune
+_root="$TEST_ROOT/delayed-cron-prune"
+_heal="$BASE_DIR/functions/heal_event.sh"
+cat >>"$_root/settings/var_settings.sh" <<'EOF'
+unset LIB_IDENTITY_LOADED LIB_OWNER_LOCK_LOADED
+. "$MERV_TEST_SOURCE/settings/lib_identity.sh"
+. "$MERV_TEST_SOURCE/settings/lib_owner_lock.sh"
+MERV_OBSERVATION_CONFIG_LOCKDIR="$LOCKDIR"
+merv_lock_state() {
+  case "$(merv_owner_lock_state "$1")" in
+    live) printf '%s\n' active ;;
+    absent) printf '%s\n' idle ;;
+    *) printf '%s\n' unknown ;;
+  esac
+}
+EOF
+cat >"$_root/cron.sh" <<'EOF'
+. "$MERV_BASE/settings/var_settings.sh"
+EVENT=cron
+LOCK="$LOCKDIR/vlan_event.lock"
+HEAL_DHCP_TOKEN=""
+HEAL_IFACE_VID_CACHE_ENABLED=0
+ebtables() { :; }
+restore_merv_qt_shield() { info qt-restore; }
+restore_merv_mac_shield() { info mac-restore; }
+check_vlan_config_fast() { info fast-check; }
+log_health_ok_if_needed() { :; }
+merv_mac_build_expected_iface_vid() { :; }
+check_wl_iface_placements() { info placement-check; }
+merv_nvram_inventory_invalidate() { rm -f "$MERV_TEST_ROOT/heal-cache"; info exit-cache-cleanup; }
+fixture_ms() { awk '{printf "%.0f\n", $1 * 1000}' /proc/uptime; }
+rmdir() {
+  command rmdir "$@" || return $?
+  if [ "$1" = "$LOCK" ]; then
+    fixture_ms >"$MERV_TEST_ROOT/lock.end"
+  fi
+}
+merv_nvram_inventory_prune_stale() {
+  [ ! -d "$LOCK" ] || info prune-held-event-lock
+  fixture_ms >"$MERV_TEST_ROOT/prune.start"
+  info prune-start
+  command sleep "$MERV_TEST_PRUNE_DELAY"
+  fixture_ms >"$MERV_TEST_ROOT/prune.end"
+  info prune-end
+}
+merv_owner_lock_acquire "$LOCK" 180 0 vlan_event || exit 1
+fixture_ms >"$MERV_TEST_ROOT/lock.start"
+HEAL_LOCK_ACQUIRED=1
+HEAL_LOCK_NONCE="$MERV_LOCK_NONCE"
+trap heal_cleanup_on_exit EXIT
+: >"$MERV_TEST_ROOT/heal-cache"
+EOF
+sed -n '/^# BEGIN MERVLAN_HEAL_EXIT_CLEANUP_CONTRACT/,/^# END MERVLAN_HEAL_EXIT_CLEANUP_CONTRACT/p;
+        /^if \[ "$EVENT" = "cron" \]; then$/,/^fi$/p' "$_heal" >>"$_root/cron.sh"
+export MERV_TEST_SOURCE="$BASE_DIR"
+run_worker "$_root" request snapshot snapshot >/dev/null || fail 'unable to queue earlier snapshots'
+for _generation in 3 4; do
+  _delay=0
+  [ "$_generation" -ne 3 ] || _delay=3
+  MERV_BASE="$_root" MERV_TEST_ROOT="$_root" MERV_TEST_PRUNE_DELAY="$_delay" \
+    MERV_OBS_SNAPSHOT_CMD="$_root/snapshot_cmd" \
+    sh "$_root/cron.sh" || fail 'production cron did not exit successfully'
+  [ ! -d "$_root/locks/vlan_event.lock" ] || fail 'Heal left its event lock behind'
+  [ ! -e "$_root/heal-cache" ] || fail 'Heal skipped exit cache cleanup'
+  if [ "$_generation" -eq 3 ]; then
+    _lock_start=$(cat "$_root/lock.start")
+    _lock_end=$(cat "$_root/lock.end")
+    _prune_start=$(cat "$_root/prune.start")
+    _prune_end=$(cat "$_root/prune.end")
+    printf 'TIMING: event ownership=%sms prune=%sms release-to-prune=%sms\n' \
+      "$((_lock_end - _lock_start))" "$((_prune_end - _prune_start))" \
+      "$((_prune_start - _lock_end))"
+    [ "$((_prune_end - _prune_start))" -gt 1000 ] || fail 'pruning delay did not exceed one second'
+  fi
+  _attempts=0
+  while :; do
+    _status=$(run_worker "$_root" status) || fail 'unable to read observation status'
+    if printf '%s\n' "$_status" | grep -Fxq "snapshot requested=$_generation completed=$_generation pending=0" &&
+       printf '%s\n' "$_status" | grep -Fxq 'worker=idle'; then
+      break
+    fi
+    _attempts=$((_attempts + 1))
+    if [ "$_attempts" -ge 20 ]; then
+      cat "$_root/timeline" >&2
+      fail "cron snapshot generation $_generation did not settle"
+    fi
+    sleep 0.1
+  done
+  if [ "$_generation" -eq 3 ]; then
+    _prune_line=$(line_number prune-start "$_root/timeline")
+    for _check in qt-restore mac-restore fast-check placement-check exit-cache-cleanup; do
+      [ "$(line_number "$_check" "$_root/timeline")" -lt "$_prune_line" ] ||
+        fail "$_check did not precede pruning"
+    done
+    assert_not_contains prune-held-event-lock "$_root/timeline"
+    printf '%s\n' 'PASS: delayed pruning ran after event lock release'
+  fi
+done
+[ "$(grep -Fxc snapshot-action "$_root/timeline")" -eq 2 ] || fail 'cron did not coalesce earlier snapshot requests'
+run_worker "$_root" status | grep -Fxq 'collection requested=0 completed=0 pending=0' ||
+  fail 'cron requested client collection'
+printf '%s\n' 'PASS: repeated cron dispatch settled all snapshot generations with two snapshot calls'
 
 printf '%s\n' 'OBSERVATION_BLOCKER_LOGGING_CONTRACT_OK'

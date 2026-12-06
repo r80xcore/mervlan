@@ -107,6 +107,10 @@ Manual and page-load refreshes request the observation coordinator. The worker
 serializes snapshot and collection generations, and the WebUI waits for fresh
 client data or a bounded, visible timeout. Health cron normally requests a
 snapshot only; it does not turn into a recurring client collection job.
+After Shield restoration and VLAN placement checks, Heal completes its exit
+cleanup and releases its event lock before requesting the snapshot and pruning
+orphaned inventory files. The snapshot uses bounded observation autostart, and
+pruning uses its own process ownership checks.
 
 When a paused client refresh resumes after SSH trust enrollment, the resume
 action remains the browser-visible progress owner. Its nested host-key recheck
