@@ -70,6 +70,37 @@ file or ebtables deletion is not a supported recovery action.
   atomic rename.
 - Client JSON must remain readable if a new generation fails; a required
   collector failure must not publish a partial replacement generation.
+- The process-scoped bounded NVRAM inventory (`nvram_inventory.<scope>.<pid>.<start>.data`)
+  selects `wlX_ssid`, `wlX_ifname`, `wlX.Y_ssid`, `wlX.Y_ifname`, and VAP-only
+  `wlX.Y_bss_enabled` records (canonicalized to `0`, `1`, or empty at ingestion),
+  capped at 384 selected records and 32768 selected bytes. Expected VAP resolution
+  publishes a strict three-view contract:
+  - **Protected (`merv_iface_vid_list`):** conservative historical coverage plus
+    all legitimately active managed VAPs; authoritative for `MERV_QT` quarantine
+    and `br0` eviction.
+  - **Active (`merv_iface_vid_active_list`):** operationally eligible managed VAPs
+    subject to bridge binding, AP isolation, and watchdog correction.
+  - **Classified (`merv_iface_vid_classified_list`):** explicit `strict` or
+    `dormant` placement requirements; only positively identified, unambiguous
+    `wlX.Y_bss_enabled=0` state permits `dormant` verification (detached or
+    exclusively on `br<vid>`, never `br0`/wrong/unknown bridge), while enabled and
+    legacy missing/empty BSS values retain `strict` placement and unresolved or
+    conflicting states fail closed without dormant exemptions.
+- Manager post-restart orchestration invalidates the derived cache and NVRAM
+  inventory at two bounded phase boundaries — immediately after
+  `restart_services()` (generation 1) and immediately after `wait_for_rc_quiet()`
+  succeeds (generation 2, with zero per-tick refreshes inside the quiet loop). At
+  both `post-restart` and `post-quiet` stages, it establishes coherent NVRAM
+  inventory, verifies active/protected same-VID coverage, restores DHCP Hold,
+  `MERV_QT`, and `MERV_MAC`, and explicitly verifies effective L2 protection
+  (`merv_l2_guard_verify_exact` and `merv_dhcp_hold_rules_present`) before
+  authorizing `br0` soft eviction (`manager-post-restart` and `manager-post-quiet`);
+  the post-quiet generation is then reused across `merv_guarded_sleep 2` and the
+  second `bind_configured_ssids` pass before disabling the cache ahead of final
+  verification. Confirmed guard, invalidation, or inventory failures across
+  `restart_services()`, post-restart/post-quiet gates, and `merv_guarded_sleep 2`
+  abort before bridge mutation, second binding, or verified DHCP Hold release
+  while preserving tolerated service-timeout (`124`) and busy-skip (`0`) outcomes.
 - Progress and result files are parsed as data, never executed as shell.
 - Update maintenance has a journal-bound owner/quiesce marker under the
   maintenance state root; ordinary mutation and observation requests remain

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.72"                     #
+#                  - File: heal_event.sh || version="0.73"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -510,35 +510,64 @@ wl_leaked_to_br0() {
 # (e.g. native guest SSID keeps condition 2 of wl_leaked_to_br0 false).       #
 # ============================================================================ #
 check_wl_iface_placements() {
-  local pairs iface vid ok
+  local classified_pairs iface vid cls extra ok
+  local _sys_net="${MERV_SYS_CLASS_NET_ROOT:-/sys/class/net}"
 
   ok=1
-  pairs=$(merv_iface_vid_list 2>/dev/null) || {
-    error -c vlan "Placement: expected managed VAP state is unknown"
+  if [ "${MERV_NVRAM_INVENTORY_STATUS:-}" != "valid" ] &&
+     type merv_nvram_inventory_read >/dev/null 2>&1; then
+    merv_nvram_inventory_read >/dev/null 2>&1 || :
+  fi
+  classified_pairs=$(merv_iface_vid_classified_list 2>/dev/null) || {
+    error -c vlan "Placement: expected classified VAP state is unknown"
     return 1
   }
-  [ -n "$pairs" ] || return 0
+  if [ -z "$classified_pairs" ]; then
+    return 0
+  fi
 
-  while IFS=' ' read -r iface vid; do
-    [ -n "$iface" ] && [ -n "$vid" ] || continue
-
-    if [ -e "/sys/class/net/br${vid}/brif/$iface" ]; then
-      # Correctly placed in its VLAN bridge
+  while IFS=' ' read -r iface vid cls extra; do
+    [ -n "$iface" ] || [ -n "$vid" ] || [ -n "$cls" ] || [ -n "$extra" ] || continue
+    if [ -z "$iface" ] || [ -z "$vid" ] || [ -z "$cls" ] || [ -n "$extra" ]; then
+      warn -c vlan "Placement: malformed classified VAP entry"
+      ok=0
       continue
-    elif [ -e "/sys/class/net/br0/brif/$iface" ]; then
-      warn -c vlan "Placement: $iface expected br${vid} but is in br0 — restart_wireless race suspected"
-      ok=0
-    else
-      # Called after wait_for_rc_quiet — rc is settled, so "no bridge" means
-      # the VAP detached (firmware brought it down or a flush left it orphan).
-      # Treat as a hard mismatch so heal re-applies bridge membership instead
-      # of leaving the client population stranded until the next reboot.
-      warn -c vlan "Placement: $iface expected br${vid} but found in neither bridge — VAP detached"
-      ok=0
     fi
-  done <<_PAIRS_
-$pairs
-_PAIRS_
+    case "$cls" in
+      strict)
+        if [ -e "$_sys_net/br${vid}/brif/$iface" ]; then
+          if [ -e "$_sys_net/br0/brif/$iface" ]; then
+            warn -c vlan "Placement: $iface is in both br${vid} and br0 — inconsistent bridge state"
+            ok=0
+          fi
+          # Correctly placed in its VLAN bridge
+          continue
+        elif [ -e "$_sys_net/br0/brif/$iface" ]; then
+          warn -c vlan "Placement: $iface expected br${vid} but is in br0 — restart_wireless race suspected"
+          ok=0
+        else
+          # Called after wait_for_rc_quiet — rc is settled, so "no bridge" means
+          # the VAP detached (firmware brought it down or a flush left it orphan).
+          # Treat as a hard mismatch so heal re-applies bridge membership instead
+          # of leaving the client population stranded until the next reboot.
+          warn -c vlan "Placement: $iface expected br${vid} but found in neither bridge — VAP detached"
+          ok=0
+        fi
+        ;;
+      dormant)
+        if ! merv_dormant_vap_bridge_safe "$iface" "$vid"; then
+          warn -c vlan "Placement: dormant $iface has unsafe or unknown bridge membership (expected detached or br${vid})"
+          ok=0
+        fi
+        ;;
+      *)
+        warn -c vlan "Placement: unknown VAP classification '$cls' for $iface"
+        ok=0
+        ;;
+    esac
+  done <<_CLS_PAIRS_
+$classified_pairs
+_CLS_PAIRS_
 
   [ "$ok" -eq 1 ]
 }
@@ -926,7 +955,8 @@ expected_vlans_from_settings() {
   #  - VLAN.Ethernet_ports (ETHx_VLAN) - Access port VLANs  
   #  - VLAN.Trunks (TAGGED/UNTAGGED_TRUNKx) - Trunk VLANs
   # using section-aware JSON helpers for nested structure.
-  local vids tmp i idx vlan token
+  local vids="" tmp i idx vlan token ssid
+  local _evs_inv_ready=0 _evs_inventory_file="" _dormant_rc
 
   # SSID VLAN pool from VLAN.Pool section (filtered by node assignment)
   i=1
@@ -941,6 +971,47 @@ expected_vlans_from_settings() {
     fi
     vlan=$(trim_spaces "$vlan")
     if is_number "$vlan" && [ "$vlan" -ge 2 ] && [ "$vlan" -le 4094 ]; then
+      ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
+      if [ -n "$ssid" ] && [ "$ssid" != "unused-placeholder" ]; then
+        if ! type merv_nvram_ssid_all_disabled >/dev/null 2>&1; then
+          error -c vlan "expected_vlans_from_settings: dormant BSS helper unavailable for '$ssid'"
+          return 1
+        fi
+        if [ "$_evs_inv_ready" -eq 0 ]; then
+          if [ -n "${MERV_NVRAM_INVENTORY_FILE:-}" ] &&
+             [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] &&
+             [ "${MERV_NVRAM_INVENTORY_REASON:-}" = ok ] &&
+             [ "${MERV_NVRAM_INVENTORY_RC:-}" = 0 ] &&
+             [ -f "${MERV_NVRAM_INVENTORY_FILE:-}" ] &&
+             [ ! -L "${MERV_NVRAM_INVENTORY_FILE:-}" ]; then
+            _evs_inventory_file="$MERV_NVRAM_INVENTORY_FILE"
+          elif type merv_nvram_inventory_read >/dev/null 2>&1; then
+            merv_nvram_inventory_read || {
+              error -c vlan "expected_vlans_from_settings: NVRAM inventory unavailable while checking '$ssid'"
+              return 1
+            }
+            _evs_inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+            [ -n "$_evs_inventory_file" ] && [ -f "$_evs_inventory_file" ] && [ ! -L "$_evs_inventory_file" ] || {
+              error -c vlan "expected_vlans_from_settings: validated NVRAM inventory unavailable while checking '$ssid'"
+              return 1
+            }
+          else
+            error -c vlan "expected_vlans_from_settings: NVRAM inventory helper unavailable while checking '$ssid'"
+            return 1
+          fi
+          _evs_inv_ready=1
+        fi
+        if merv_nvram_ssid_all_disabled "$ssid" "$_evs_inventory_file"; then
+          i=$((i+1))
+          continue
+        else
+          _dormant_rc=$?
+          if [ "$_dormant_rc" -ne 1 ]; then
+            error -c vlan "expected_vlans_from_settings: cannot establish BSS state for '$ssid'"
+            return 1
+          fi
+        fi
+      fi
       vids="$vids
 $vlan"
     fi
@@ -1064,8 +1135,19 @@ check_vlan_config() {
 
   check_wan_native_health || return 1
 
+  if [ "${MERV_NVRAM_INVENTORY_STATUS:-}" != "valid" ] &&
+     type merv_nvram_inventory_read >/dev/null 2>&1; then
+    merv_nvram_inventory_read >/dev/null 2>&1 || :
+  fi
+
   exp=$(expected_vlans_from_settings) || return 1
   if [ -z "$exp" ]; then
+    if type merv_mac_build_expected_iface_vid >/dev/null 2>&1; then
+      if ! check_wl_iface_placements; then
+        warn -c vlan "Placement: dormant managed VAP has unsafe or unknown bridge membership"
+        return 1
+      fi
+    fi
     info -c vlan "VLAN check OK: no VLANs configured in settings"
     return 0
   fi

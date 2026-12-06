@@ -12,14 +12,14 @@ avoid sourcing the same library repeatedly.
 | `lib_identity.sh` | Canonical PID/start identity matching and current-shell nonce generation. |
 | `lib_owner_lock.sh` | Strict v2 generic owner grammar, atomic publication, bounded acquire/reclaim, quarantine, and authenticated release. |
 | `lib_action_lock.sh` | Thin action policy wrapper for self-owned and authenticated parent-owned action locks. |
-| `lib_mervqt.sh` | Specialized DHCP Hold/phase ownership, exact ebtables state, quarantine, recovery, and compatibility wrappers to canonical identity/owner helpers. |
+| `lib_mervqt.sh` | Specialized DHCP Hold/phase ownership, exact ebtables state, quarantine, recovery, and compatibility wrappers to canonical identity/owner helpers; Manager post-restart recovery restores and verifies exact DHCP Hold, `MERV_QT`, and `MERV_MAC` protection before authorizing any post-restart `br0` eviction. |
 | `lib_action_progress.sh` | Atomic WebUI progress initialization, phase updates, completion, and failure. |
 | `lib_action_runtime.sh` | Runtime markers used to suppress redundant page refreshes during Apply. |
 | `lib_action_ack.sh` | Correlated service-action acknowledgements and safe messages. |
 | `lib_node_jobs.sh` | Shared 1–5-worker node-operation pool, isolated workers, result validation, reconciliation, and retention. |
 | `lib_ssh.sh` | Node validation, bounded SSH, and connection helpers. |
 | `lib_ssid_filter.sh` | Configured SSID filtering and node-aware SSID identity. |
-| `mac_shield_snapshot.sh` | Snapshot generation, MAC Shield database state, and observation identity. |
+| `mac_shield_snapshot.sh` | Snapshot generation, MAC Shield database state, observation identity, bounded NVRAM inventory (`wl*_ssid`, `wl*_ifname`, VAP `wl*.*_bss_enabled`), shared SSID normalization, dormant bridge-safety check, and the three-view expected VAP contract: protected (`merv_iface_vid_list`: conservative historical coverage plus active managed VAPs), active (`merv_iface_vid_active_list`: operationally eligible managed VAPs), and classified (`merv_iface_vid_classified_list`: explicit `strict` vs `dormant` requirements, granting `dormant` only on positively identified unambiguous `bss_enabled=0`, retaining `strict` for enabled/missing/empty BSS values, and failing closed on unresolved/conflicting state). |
 | `lib_stp.sh` | Bridge/STP policy and stable bridge identity. |
 | `lib_radio.sh` | Radio/interface readiness and restart-related helpers. |
 | `lib_update_state.sh` | Durable Update phase journal and explicit maintenance-quiesce state. |

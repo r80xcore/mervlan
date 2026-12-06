@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.38"                #
+#               - File: mac_shield_snapshot.sh || version="0.39"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -78,10 +78,10 @@ fi
 # child shell, so an in-memory cache assignment made there cannot be observed
 # by the parent or by the next guard tick.
 #
-# The cache contains only validated wl*_ssid/wl*_ifname records and an
-# explicit valid/error state.  A successful empty inventory is therefore
-# distinguishable from a failed read, and a failed read is memoized for the
-# current process so a guard loop never retries a hanging NVRAM command.
+# The cache contains only validated wl*_ssid/wl*_ifname and wl*.*_bss_enabled
+# records and an explicit valid/error state.  A successful empty inventory is
+# therefore distinguishable from a failed read, and a failed read is memoized for
+# the current process so a guard loop never retries a hanging NVRAM command.
 # ============================================================================
 
 # Clear process-visible inventory state before an identity or cache-path
@@ -112,6 +112,13 @@ merv_nvram_inventory_target_key_valid() {
   case "$_mnitk_key" in
     wl*_ssid) _mnitk_base=${_mnitk_key%_ssid} ;;
     wl*_ifname) _mnitk_base=${_mnitk_key%_ifname} ;;
+    wl*_bss_enabled)
+      _mnitk_base=${_mnitk_key%_bss_enabled}
+      case "$_mnitk_base" in
+        *.*) ;;
+        *) return 1 ;;
+      esac
+      ;;
     *) return 1 ;;
   esac
   case "$_mnitk_base" in
@@ -161,9 +168,9 @@ merv_nvram_inventory_validate_records() {
   ) || return 1
   case "$_mnivr_bytes" in ''|*[!0-9]*) return 1 ;; esac
   [ "$_mnivr_bytes" -le "$_mnivr_max_bytes" ] 2>/dev/null || return 1
-  _mnivr_max_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-128}"
-  case "$_mnivr_max_records" in ''|*[!0-9]*) _mnivr_max_records=128 ;; esac
-  [ "$_mnivr_max_records" -gt 0 ] 2>/dev/null || _mnivr_max_records=128
+  _mnivr_max_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-384}"
+  case "$_mnivr_max_records" in ''|*[!0-9]*) _mnivr_max_records=384 ;; esac
+  [ "$_mnivr_max_records" -gt 0 ] 2>/dev/null || _mnivr_max_records=384
   _mnivr_max_line="${MERV_NVRAM_INVENTORY_MAX_SELECTED_LINE_BYTES:-256}"
   case "$_mnivr_max_line" in ''|*[!0-9]*) _mnivr_max_line=256 ;; esac
   [ "$_mnivr_max_line" -gt 0 ] 2>/dev/null || _mnivr_max_line=256
@@ -184,7 +191,7 @@ merv_nvram_inventory_validate_records() {
         key=substr($0, 1, eq-1)
         val=substr($0, eq+1)
         if (length(val) > max_value ||
-            key !~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$/ ||
+            key !~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$|^wl[0-9]+\.[0-9]+_bss_enabled$/ ||
             val ~ /[[:cntrl:]]/ || seen[key]++ || ++records > max_records) {
           bad=1; next
         }
@@ -195,6 +202,9 @@ merv_nvram_inventory_validate_records() {
           if (clean ~ /^\".*\"$/)
             clean=substr(clean, 2, length(clean)-2)
           if (clean != "" && clean !~ /^[A-Za-z0-9_.:-]+$/)
+            bad=1
+        } else if (key ~ /_bss_enabled$/) {
+          if (val !~ /^(0|1)?$/)
             bad=1
         }
       }
@@ -598,9 +608,9 @@ merv_nvram_inventory_read() {
   _mnir_max_selected_bytes="${MERV_NVRAM_INVENTORY_MAX_SELECTED_BYTES:-32768}"
   case "$_mnir_max_selected_bytes" in ''|*[!0-9]*) _mnir_max_selected_bytes=32768 ;; esac
   [ "$_mnir_max_selected_bytes" -gt 0 ] 2>/dev/null || _mnir_max_selected_bytes=32768
-  _mnir_max_selected_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-128}"
-  case "$_mnir_max_selected_records" in ''|*[!0-9]*) _mnir_max_selected_records=128 ;; esac
-  [ "$_mnir_max_selected_records" -gt 0 ] 2>/dev/null || _mnir_max_selected_records=128
+  _mnir_max_selected_records="${MERV_NVRAM_INVENTORY_MAX_SELECTED_RECORDS:-384}"
+  case "$_mnir_max_selected_records" in ''|*[!0-9]*) _mnir_max_selected_records=384 ;; esac
+  [ "$_mnir_max_selected_records" -gt 0 ] 2>/dev/null || _mnir_max_selected_records=384
   _mnir_max_selected_line="${MERV_NVRAM_INVENTORY_MAX_SELECTED_LINE_BYTES:-256}"
   case "$_mnir_max_selected_line" in ''|*[!0-9]*) _mnir_max_selected_line=256 ;; esac
   [ "$_mnir_max_selected_line" -gt 0 ] 2>/dev/null || _mnir_max_selected_line=256
@@ -633,13 +643,13 @@ merv_nvram_inventory_read() {
         if ($0 ~ /^size:[[:space:]]*/) next
         # Only an exact selected key without its separator is malformed;
         # near-match namespaces remain unrelated input and are ignored.
-        if ($0 ~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$/) bad=1
+        if ($0 ~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$|^wl[0-9]+\.[0-9]+_bss_enabled$/) bad=1
         next
       }
       eq=index($0, "=")
       key=substr($0, 1, eq-1)
       val=substr($0, eq+1)
-      if (key !~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$/) {
+      if (key !~ /^wl[0-9]+(\.[0-9]+)?_(ssid|ifname)$|^wl[0-9]+\.[0-9]+_bss_enabled$/) {
         # NVRAM contains unrelated keys with colons, slashes, and other
         # firmware-specific punctuation.  They are not inventory targets.
         next
@@ -655,6 +665,14 @@ merv_nvram_inventory_read() {
         if (clean ~ /^\".*\"$/)
           clean=substr(clean, 2, length(clean)-2)
         if (clean != "" && clean !~ /^[A-Za-z0-9_.:-]+$/) { bad=1; next }
+      } else if (key ~ /_bss_enabled$/) {
+        clean=val
+        sub(/^[[:space:]]+/, "", clean)
+        sub(/[[:space:]]+$/, "", clean)
+        if (clean ~ /^\".*\"$/)
+          clean=substr(clean, 2, length(clean)-2)
+        if (clean !~ /^(0|1)?$/) { bad=1; next }
+        val=clean
       }
       print key "=" val
     }
@@ -746,6 +764,464 @@ merv_nvram_inventory_value() {
   [ "$_mniv_found" -eq 1 ] || return 1
   printf '%s\n' "$_mniv_result"
   return 0
+}
+
+# ============================================================================
+# Shared SSID normalization & BSS state helpers
+# ============================================================================
+
+merv_normalize_basic() {
+  MERV_NORM_VAL="${1:-}" LC_ALL=C awk '
+    BEGIN {
+      s = ENVIRON["MERV_NORM_VAL"]
+      gsub(/\r|\357\273\277|\342\200\213|\342\200\214|\342\200\215/, "", s)
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      printf "%s", s
+      exit 0
+    }
+  ' </dev/null
+}
+
+merv_normalize_ssid() {
+  MERV_NORM_VAL="${1:-}" LC_ALL=C awk '
+    BEGIN {
+      s = ENVIRON["MERV_NORM_VAL"]
+      gsub(/\r|\357\273\277|\342\200\213|\342\200\214|\342\200\215/, "", s)
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      gsub(/\342\200\224|\342\200\223/, "-", s)
+      gsub(/\342\200\230|\342\200\231/, "\047", s)
+      gsub(/\342\200\234|\342\200\235/, "\"", s)
+      printf "%s", s
+      exit 0
+    }
+  ' </dev/null
+}
+
+# merv_nvram_slot_bss_disabled <nvram_base> <inventory_file>
+# Returns:
+#   0 = explicitly disabled (wlX.Y_bss_enabled=0)
+#   1 = not explicitly disabled (1, absent, empty, or base radio wlX)
+#   2 = inventory unavailable, untrusted path, or malformed/duplicate record
+merv_nvram_slot_bss_disabled() {
+  local _mbd_base="${1:-}"
+  local _mbd_file="${2:-}"
+  local _mbd_state
+
+  merv_nvram_inventory_target_key_valid "${_mbd_base}_ssid" || return 2
+  [ -n "$_mbd_file" ] || return 2
+  [ "$_mbd_file" = "${MERV_NVRAM_INVENTORY_FILE:-}" ] || return 2
+  [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] || return 2
+  [ "${MERV_NVRAM_INVENTORY_REASON:-}" = ok ] || return 2
+  [ "${MERV_NVRAM_INVENTORY_RC:-}" = 0 ] || return 2
+  [ -f "$_mbd_file" ] && [ ! -L "$_mbd_file" ] || return 2
+
+  # Do not change native-radio behavior.
+  case "$_mbd_base" in
+    *.*) ;;
+    *) return 1 ;;
+  esac
+
+  _mbd_state=$(
+    awk -v wanted="${_mbd_base}_bss_enabled" '
+      {
+        eq = index($0, "=")
+        if (!eq) { bad = 1; next }
+        key = substr($0, 1, eq-1)
+        if (key != wanted) next
+        value = substr($0, eq+1)
+        if (++seen > 1 || value !~ /^(0|1)?$/) bad = 1
+      }
+      END {
+        if (bad) print "error"
+        else if (seen && value == "0") print "disabled"
+        else print "enabled"
+      }
+    ' < "$_mbd_file"
+  ) || return 2
+
+  case "$_mbd_state" in
+    disabled) return 0 ;;
+    enabled) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# merv_nvram_iface_alias_conflict <iface> <inventory_file>
+# Detect contradictory enabled/disabled NVRAM slot mappings that share the
+# same wireless interface name (e.g. wl2.2_bss_enabled=0 and wl2.9_bss_enabled=1
+# both mapping ifname=wl2.2).
+# Returns:
+#   0 = contradictory enabled/disabled alias conflict detected
+#   1 = no conflict
+#   2 = inventory unavailable, untrusted path, or malformed records
+merv_nvram_iface_alias_conflict() {
+  local _niac_iface="${1:-}"
+  local _niac_file="${2:-}"
+  local _niac_state
+
+  [ -n "$_niac_iface" ] || return 2
+  [ -n "$_niac_file" ] || return 2
+  [ "$_niac_file" = "${MERV_NVRAM_INVENTORY_FILE:-}" ] || return 2
+  [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] || return 2
+  [ "${MERV_NVRAM_INVENTORY_REASON:-}" = ok ] || return 2
+  [ "${MERV_NVRAM_INVENTORY_RC:-}" = 0 ] || return 2
+  [ -f "$_niac_file" ] && [ ! -L "$_niac_file" ] || return 2
+
+  _niac_state=$(
+    MERV_NIAC_TARGET="$_niac_iface" LC_ALL=C awk '
+      function norm_basic(s) {
+        gsub(/\r|\357\273\277|\342\200\213|\342\200\214|\342\200\215/, "", s)
+        sub(/^[[:space:]]+/, "", s)
+        sub(/[[:space:]]+$/, "", s)
+        return s
+      }
+      function is_internal_raw(v) {
+        sub(/^[[:space:]]+/, "", v)
+        sub(/[[:space:]]+$/, "", v)
+        if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+        return (v == "" || v == "0" || v == "null" || v == "NULL")
+      }
+      BEGIN {
+        target = ENVIRON["MERV_NIAC_TARGET"]
+      }
+      {
+        eq = index($0, "=")
+        if (!eq) { bad = 1; next }
+        key = substr($0, 1, eq - 1)
+        val = substr($0, eq + 1)
+        if (seen[key]++) { bad = 1; next }
+        if (key ~ /^wl[0-9]+\.[0-9]+_bss_enabled$/) {
+          if (val !~ /^(0|1)?$/) { bad = 1; next }
+          bss[substr(key, 1, length(key) - 12)] = val
+        } else if (key ~ /^wl[0-9]+\.[0-9]+_ssid$/) {
+          ssid_raw[substr(key, 1, length(key) - 5)] = val
+        } else if (key ~ /^wl[0-9]+(\.[0-9]+)?_ifname$/) {
+          clean = val
+          sub(/^[[:space:]]+/, "", clean)
+          sub(/[[:space:]]+$/, "", clean)
+          if (clean ~ /^".*"$/) clean = substr(clean, 2, length(clean) - 2)
+          clean = norm_basic(clean)
+          b = substr(key, 1, length(key) - 7)
+          if_bases[b] = clean
+        }
+      }
+      END {
+        if (bad) {
+          print "error"
+          exit 0
+        }
+        for (b in ssid_raw) {
+          if ((!(b in if_bases) || if_bases[b] == "") && !is_internal_raw(ssid_raw[b])) {
+            if_bases[b] = b
+          }
+        }
+        has_en = 0
+        has_dis = 0
+        for (b in if_bases) {
+          if (if_bases[b] != target) continue
+          if (b ~ /\./ && (b in bss) && bss[b] == "0") {
+            has_dis = 1
+          } else {
+            has_en = 1
+          }
+        }
+        if (has_en && has_dis) print "conflict"
+        else print "ok"
+      }
+    ' < "$_niac_file"
+  ) || return 2
+
+  case "$_niac_state" in
+    conflict) return 0 ;;
+    ok) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# merv_nvram_ssid_all_disabled <ssid> [inventory_file]
+# Determine whether a configured SSID is intentionally dormant in NVRAM:
+# matching eligible SSID slots exist and all applicable slots are explicitly
+# disabled (wlX.Y_bss_enabled=0).
+# Returns:
+#   0 = eligible matches exist and all applicable matches are explicitly disabled
+#   1 = at least one applicable match is not disabled, or no eligible match
+#       exists (missing SSID records != all disabled), or ambiguous case match
+#   2 = inventory unavailable, contradictory alias conflict, or lookup failure
+merv_nvram_ssid_all_disabled() {
+  local _nsad_ssid="${1:-}"
+  local _nsad_file="${2:-}"
+  local _nsad_state
+
+  if [ -n "$_nsad_file" ] &&
+     [ "$_nsad_file" = "${MERV_NVRAM_INVENTORY_FILE:-}" ] &&
+     [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] &&
+     [ "${MERV_NVRAM_INVENTORY_REASON:-}" = ok ] &&
+     [ "${MERV_NVRAM_INVENTORY_RC:-}" = 0 ] &&
+     [ -f "$_nsad_file" ] && [ ! -L "$_nsad_file" ]; then
+    :
+  else
+    merv_nvram_inventory_read || return 2
+    _nsad_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+    [ -n "$_nsad_file" ] &&
+    [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] &&
+    [ "${MERV_NVRAM_INVENTORY_REASON:-}" = ok ] &&
+    [ "${MERV_NVRAM_INVENTORY_RC:-}" = 0 ] &&
+    [ -f "$_nsad_file" ] && [ ! -L "$_nsad_file" ] || return 2
+  fi
+
+  _nsad_state=$(
+    MERV_NSAD_TARGET="$_nsad_ssid" LC_ALL=C awk '
+      function norm_basic(s) {
+        gsub(/\r|\357\273\277|\342\200\213|\342\200\214|\342\200\215/, "", s)
+        sub(/^[[:space:]]+/, "", s)
+        sub(/[[:space:]]+$/, "", s)
+        return s
+      }
+      function norm_ssid(s) {
+        s = norm_basic(s)
+        gsub(/\342\200\224|\342\200\223/, "-", s)
+        gsub(/\342\200\230|\342\200\231/, "\047", s)
+        gsub(/\342\200\234|\342\200\235/, "\"", s)
+        return s
+      }
+      function strip_ifname(s) {
+        s = norm_basic(s)
+        if (s ~ /^".*"$/) s = substr(s, 2, length(s) - 2)
+        return norm_basic(s)
+      }
+      function is_vap(s) {
+        return (s ~ /^wl[0-9]+\.[0-9]+$/)
+      }
+      function is_internal_raw(v) {
+        sub(/^[[:space:]]+/, "", v)
+        sub(/[[:space:]]+$/, "", v)
+        if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+        return (v == "" || v == "0" || v == "null" || v == "NULL")
+      }
+      function is_internal(iface,    v) {
+        if (!is_vap(iface)) return 0
+        v = (iface in ssid_raw) ? ssid_raw[iface] : ""
+        return is_internal_raw(v)
+      }
+      BEGIN {
+        target_norm = norm_ssid(ENVIRON["MERV_NSAD_TARGET"])
+        if (target_norm == "" || target_norm == "unused-placeholder") {
+          skip_target = 1
+        } else {
+          target_lower = tolower(target_norm)
+        }
+      }
+      {
+        eq = index($0, "=")
+        if (!eq) { bad = 1; next }
+        key = substr($0, 1, eq - 1)
+        val = substr($0, eq + 1)
+        if (seen[key]++) { bad = 1; next }
+        if (key ~ /^wl[0-9]+(\.[0-9]+)?_ssid$/) {
+          b = substr(key, 1, length(key) - 5)
+          ssid_raw[b] = val
+          ssid_order[++ssid_cnt] = b
+        } else if (key ~ /^wl[0-9]+(\.[0-9]+)?_ifname$/) {
+          b = substr(key, 1, length(key) - 7)
+          if_val[b] = strip_ifname(val)
+        } else if (key ~ /^wl[0-9]+\.[0-9]+_bss_enabled$/) {
+          if (val !~ /^(0|1)?$/) { bad = 1; next }
+          b = substr(key, 1, length(key) - 12)
+          bss_val[b] = val
+        }
+      }
+      END {
+        if (bad) {
+          print "error"
+          exit 0
+        }
+        if (skip_target) {
+          print "active"
+          exit 0
+        }
+        for (i = 1; i <= ssid_cnt; i++) {
+          b = ssid_order[i]
+          if (is_vap(b) && (!(b in if_val) || if_val[b] == "") && !is_internal_raw(ssid_raw[b])) {
+            if_val[b] = b
+          }
+        }
+        for (b in if_val) {
+          iface = if_val[b]
+          if (iface == "") continue
+          if (b ~ /\./ && (b in bss_val) && bss_val[b] == "0") {
+            if_has_dis[iface] = 1
+          } else {
+            if_has_en[iface] = 1
+          }
+        }
+        exact_en = 0; exact_dis = 0
+        case_en = 0; case_dis = 0
+        for (i = 1; i <= ssid_cnt; i++) {
+          b = ssid_order[i]
+          sn = norm_ssid(ssid_raw[b])
+          if (sn == target_norm) {
+            kind = "exact"
+          } else if (sn != "" && tolower(sn) == target_lower) {
+            kind = "case"
+          } else {
+            continue
+          }
+          iface = (b in if_val) ? if_val[b] : ""
+          if (iface == "") continue
+          if (is_internal(iface)) continue
+          if (if_has_en[iface] && if_has_dis[iface]) {
+            print "error"
+            exit 0
+          }
+          dis = (b ~ /\./ && (b in bss_val) && bss_val[b] == "0") ? 1 : 0
+          if (kind == "exact") {
+            if (dis) exact_dis++
+            else exact_en++
+          } else {
+            if (dis) case_dis++
+            else case_en++
+          }
+        }
+        if (exact_en + exact_dis > 0) {
+          if (exact_en == 0) print "dormant"
+          else print "active"
+        } else if (case_en + case_dis == 1) {
+          if (case_en == 0) print "dormant"
+          else print "active"
+        } else {
+          print "active"
+        }
+      }
+    ' < "$_nsad_file"
+  ) || return 2
+
+  case "$_nsad_state" in
+    dormant) return 0 ;;
+    active) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# merv_dormant_vap_bridge_safe <iface> <vid>
+# Verify that a protected-only (dormant) VAP does not hold unsafe or unknown
+# bridge membership. Absent/detached OR exclusively in br<vid> returns 0.
+# Attachment to br0, any other bridge, multiple bridges, or unknown/incomplete
+# bridge observation fails closed (returns 1).
+merv_dormant_vap_bridge_safe() {
+  local _dvbs_iface="${1:-}"
+  local _dvbs_vid="${2:-}"
+  local _dvbs_root="${MERV_SYS_CLASS_NET_ROOT:-/sys/class/net}"
+  local _dvbs_expected _dvbs_br_dir _dvbs_br_name
+  local _dvbs_bridges=0 _dvbs_bad=0 _dvbs_complete=0 _dvbs_count=0 _dvbs_seen=""
+  local _dvbs_brctl_out _dvbs_brctl_rc _dvbs_res
+
+  [ -n "$_dvbs_iface" ] || return 1
+  case "$_dvbs_vid" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_dvbs_vid" -ge 2 ] 2>/dev/null && [ "$_dvbs_vid" -le 4094 ] 2>/dev/null || return 1
+  _dvbs_expected="br${_dvbs_vid}"
+
+  if [ -d "$_dvbs_root" ] && [ -r "$_dvbs_root" ]; then
+    for _dvbs_br_dir in "$_dvbs_root"/br*; do
+      [ -e "$_dvbs_br_dir" ] || [ -L "$_dvbs_br_dir" ] || continue
+      if [ ! -d "$_dvbs_br_dir" ]; then
+        _dvbs_bad=1
+        continue
+      fi
+      _dvbs_br_name="${_dvbs_br_dir##*/}"
+      if [ -d "$_dvbs_br_dir/brif" ] && [ -r "$_dvbs_br_dir/brif" ]; then
+        _dvbs_bridges=$((_dvbs_bridges + 1))
+        if [ -e "$_dvbs_br_dir/brif/$_dvbs_iface" ] || [ -L "$_dvbs_br_dir/brif/$_dvbs_iface" ]; then
+          _dvbs_count=$((_dvbs_count + 1))
+          _dvbs_seen="${_dvbs_seen}${_dvbs_seen:+ }$_dvbs_br_name"
+        fi
+      else
+        _dvbs_bad=1
+      fi
+    done
+    [ "$_dvbs_bridges" -gt 0 ] && [ "$_dvbs_bad" -eq 0 ] && _dvbs_complete=1
+  fi
+
+  if [ "$_dvbs_count" -gt 1 ]; then
+    return 1
+  elif [ "$_dvbs_count" -eq 1 ]; then
+    [ "$_dvbs_seen" = "$_dvbs_expected" ] || return 1
+    if [ "$_dvbs_complete" -eq 1 ]; then
+      return 0
+    fi
+  elif [ "$_dvbs_complete" -eq 1 ]; then
+    return 0
+  fi
+
+  type brctl >/dev/null 2>&1 || return 1
+  _dvbs_brctl_out=$(brctl show 2>/dev/null)
+  _dvbs_brctl_rc=$?
+  [ "$_dvbs_brctl_rc" -eq 0 ] || return 1
+  [ -n "$_dvbs_brctl_out" ] || return 1
+
+  _dvbs_res=$(printf '%s\n' "$_dvbs_brctl_out" | MERV_DVBS_IF="$_dvbs_iface" LC_ALL=C awk '
+    BEGIN {
+      IF = ENVIRON["MERV_DVBS_IF"]
+    }
+    {
+      gsub(/\r$/, "", $0)
+      if ($0 ~ /^[[:space:]]*$/) next
+      if (!header) {
+        if ($0 ~ /^bridge[[:space:]]+name[[:space:]]+bridge[[:space:]]+id[[:space:]]+STP[[:space:]]+enabled([[:space:]]+interfaces)?[[:space:]]*$/) {
+          header = 1
+          next
+        }
+        bad = 1
+        next
+      }
+      if ($0 !~ /^[[:space:]]/) {
+        if (NF < 3 || NF > 4 ||
+            $1 !~ /^[A-Za-z0-9_.:-]+$/ ||
+            $2 !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]\.[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/ ||
+            $3 !~ /^(yes|no)$/) {
+          bad = 1
+          bridge = ""
+          next
+        }
+        rows++
+        bridge = $1
+        if (NF == 4) {
+          if ($4 !~ /^[A-Za-z0-9_.:-]+$/) {
+            bad = 1
+            next
+          }
+          if ($4 == IF) seen[bridge] = 1
+        }
+      } else {
+        if (bridge == "" || NF != 1 || $1 !~ /^[A-Za-z0-9_.:-]+$/) {
+          bad = 1
+          next
+        }
+        if ($1 == IF) seen[bridge] = 1
+      }
+    }
+    END {
+      if (bad || !header || rows == 0) {
+        print "ERROR"
+        exit 0
+      }
+      cnt = 0
+      only = ""
+      for (b in seen) {
+        cnt++
+        only = b
+      }
+      if (cnt == 0) print "NONE"
+      else if (cnt == 1) print only
+      else print "MULTI"
+    }
+  ') || return 1
+
+  case "$_dvbs_res" in
+    NONE|"$_dvbs_expected") return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # ============================================================================
@@ -868,8 +1344,13 @@ merv_mac_boot_init() {
 #   - Output is deduplicated: same iface appearing in multiple slots emitted once
 # ============================================================================
 merv_mac_build_expected_iface_vid() {
-  local max_ssids i ssid vlan key rawval val base iface
-  local nvram_file ifname_key ifname_raw
+  local _mmb_mode="${1:-protected}"
+  local max_ssids i ssid vlan nvram_file _mmb_nvram_rc _mmb_slots=""
+
+  case "$_mmb_mode" in
+    protected|active|classified) ;;
+    *) return 1 ;;
+  esac
 
   # Use merv_cap_ssids to get a safe, cap-bounded slot count.
   # Falls back to 12 if MAX_SSIDS is 0/unset, and never exceeds Limits.MAX_SSID_CAP.
@@ -894,6 +1375,9 @@ merv_mac_build_expected_iface_vid() {
   i=1
   while [ "$i" -le "$max_ssids" ]; do
     ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
+    if [ "${SSID_FILTER_FATAL:-0}" = "1" ]; then
+      return 1
+    fi
     vlan=$(get_vlan_slot_value "$i" "$SETTINGS_FILE")
     i=$((i + 1))
 
@@ -904,64 +1388,277 @@ merv_mac_build_expected_iface_vid() {
     case "$vlan" in ''|none|trunk) continue ;; esac
     mervqt_valid_vid "$vlan" || continue
 
-    # Scan cached NVRAM for wl subinterfaces matching this SSID
-    [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
-    while IFS='=' read -r key rawval; do
-      case "$key" in
-        wl[0-9]*_ssid) ;;
-        *) continue ;;
-      esac
-      # Strip quotes and surrounding whitespace from NVRAM value
-      val=$(printf '%s' "$rawval" \
-        | sed "s/^[[:space:]]*['\"]//;s/['\"][[:space:]]*\$//;s/^[[:space:]]*//;s/[[:space:]]*\$//")
-      [ "$val" = "$ssid" ] || continue
+    _mmb_slots="${_mmb_slots}${vlan}	${ssid}
+"
+  done
 
-      base="${key%_ssid}"
+  [ -n "$_mmb_slots" ] || return 0
+  [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
 
-      # Only process wl subinterface NVRAM keys (wl0.1_ssid, wl10.1_ssid etc.) — skip base radios.
-      # Use merv_is_wl_vap_iface for strict validation (rejects trailing garbage like wl0.1abc).
-      if type merv_is_wl_vap_iface >/dev/null 2>&1; then
-        merv_is_wl_vap_iface "$base" || continue
-      else
-        case "$base" in
-          wl[0-9].[0-9]*|wl[0-9][0-9].[0-9]*) ;;
-          *) continue ;;
-        esac
-      fi
+  MERV_MMB_MODE="$_mmb_mode" MERV_MMB_SLOTS="$_mmb_slots" LC_ALL=C awk '
+    function norm_basic(s) {
+      gsub(/\r|\357\273\277|\342\200\213|\342\200\214|\342\200\215/, "", s)
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function norm_ssid(s) {
+      s = norm_basic(s)
+      gsub(/\342\200\224|\342\200\223/, "-", s)
+      gsub(/\342\200\230|\342\200\231/, "\047", s)
+      gsub(/\342\200\234|\342\200\235/, "\"", s)
+      return s
+    }
+    function strip_ssid_quotes(s) {
+      sub(/^[[:space:]]*[\047"]/, "", s)
+      sub(/[\047"][[:space:]]*$/, "", s)
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function strip_ifname(s) {
+      s = norm_basic(s)
+      if (s ~ /^".*"$/) s = substr(s, 2, length(s) - 2)
+      return norm_basic(s)
+    }
+    function is_vap(s) {
+      return (s ~ /^wl[0-9]+\.[0-9]+$/)
+    }
+    function is_internal_raw(v) {
+      sub(/^[[:space:]]+/, "", v)
+      sub(/[[:space:]]+$/, "", v)
+      if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+      return (v == "" || v == "0" || v == "null" || v == "NULL")
+    }
+    function is_internal(iface,    v) {
+      if (!is_vap(iface)) return 0
+      v = (iface in ssid_raw) ? ssid_raw[iface] : ""
+      return is_internal_raw(v)
+    }
+    BEGIN {
+      mode = ENVIRON["MERV_MMB_MODE"]
+      slots_data = ENVIRON["MERV_MMB_SLOTS"]
+      n_slots = split(slots_data, raw_lines, "\n")
+      slot_cnt = 0
+      for (k = 1; k <= n_slots; k++) {
+        if (raw_lines[k] == "") continue
+        tab = index(raw_lines[k], "\t")
+        if (!tab) { bad = 1; continue }
+        svid = substr(raw_lines[k], 1, tab - 1)
+        sssid = substr(raw_lines[k], tab + 1)
+        sn = norm_ssid(sssid)
+        if (sn == "" || sn == "unused-placeholder") continue
+        if (svid !~ /^[0-9]+$/ || (svid + 0) < 2 || (svid + 0) > 4094) { bad = 1; continue }
+        slot_cnt++
+        slot_vid[slot_cnt] = svid + 0
+        slot_raw[slot_cnt] = sssid
+        slot_ssid[slot_cnt] = sn
+        slot_lower[slot_cnt] = tolower(sn)
+      }
+    }
+    {
+      eq = index($0, "=")
+      if (!eq) { bad = 1; next }
+      key = substr($0, 1, eq - 1)
+      val = substr($0, eq + 1)
+      if (seen[key]++) { bad = 1; next }
+      if (key ~ /^wl[0-9]+(\.[0-9]+)?_ssid$/) {
+        b = substr(key, 1, length(key) - 5)
+        ssid_raw[b] = val
+        ssid_order[++ssid_cnt] = b
+      } else if (key ~ /^wl[0-9]+(\.[0-9]+)?_ifname$/) {
+        b = substr(key, 1, length(key) - 7)
+        raw_if_val[b] = strip_ifname(val)
+        eff_if[b] = raw_if_val[b]
+      } else if (key ~ /^wl[0-9]+\.[0-9]+_bss_enabled$/) {
+        if (val !~ /^(0|1)?$/) { bad = 1; next }
+        b = substr(key, 1, length(key) - 12)
+        bss_val[b] = val
+      }
+    }
+    END {
+      if (bad) exit 65
 
-      # Resolve ifname from the same validated inventory; fall back to the
-      # base key name when firmware omitted the optional mapping, matching the
-      # historical builder's fallback without another unbounded NVRAM call.
-      ifname_key="${base}_ifname"
-      ifname_raw=""
-      [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
-      while IFS='=' read -r _mmb_name _mmb_value; do
-        [ "$_mmb_name" = "$ifname_key" ] || continue
-        ifname_raw="$_mmb_value"
-        break
-      done < "$nvram_file"
-      iface=$(printf '%s' "$ifname_raw" \
-        | sed 's/^[[:space:]]*[\"]//;s/[\"][[:space:]]*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
-      [ -n "$iface" ] || iface="$base"
+      for (i = 1; i <= ssid_cnt; i++) {
+        b = ssid_order[i]
+        if (is_vap(b) && (!(b in eff_if) || eff_if[b] == "") && !is_internal_raw(ssid_raw[b])) {
+          eff_if[b] = b
+        }
+      }
 
-      # Emit only wl subinterfaces (strict check)
-      if type merv_is_wl_vap_iface >/dev/null 2>&1; then
-        merv_is_wl_vap_iface "$iface" && printf '%s %s\n' "$iface" "$vlan"
-      else
-        case "$iface" in
-          wl[0-9].*|wl[0-9][0-9].*) printf '%s %s\n' "$iface" "$vlan" ;;
-        esac
-      fi
+      for (b in eff_if) {
+        iface = eff_if[b]
+        if (iface == "") continue
+        if (b ~ /\./ && (b in bss_val) && bss_val[b] == "0") {
+          if_has_dis[iface] = 1
+        } else {
+          if_has_en[iface] = 1
+        }
+        if (b != iface && (iface in bss_val)) {
+          if (bss_val[iface] == "0") if_has_dis[iface] = 1
+          else if_has_en[iface] = 1
+        }
+      }
 
-    done < "$nvram_file"
+      for (s = 1; s <= slot_cnt; s++) {
+        svid = slot_vid[s]
+        t_raw = slot_raw[s]
+        t_norm = slot_ssid[s]
+        t_low = slot_lower[s]
 
-  done | awk '
-    NF == 0 { next }
-    NF != 2 || $1 !~ /^wl[0-9]+\.[0-9]+$/ ||
-      $2 !~ /^[0-9]+$/ || $2 < 2 || $2 > 4094 { bad=1; next }
-    !seen[$1]++ { print }
-    END { exit bad ? 65 : 0 }
-  '
+        # Pass A: Legacy conservative protected candidates (quotes, empty/absent ifname, no internal filter)
+        prot_exact_n = 0
+        prot_case_n = 0
+        delete prot_exact_bases
+        delete prot_case_bases
+
+        # Pass B: Operational active candidates (Manager semantics)
+        act_exact_n = 0
+        act_case_n = 0
+        delete act_exact_bases
+        delete act_case_bases
+
+        for (i = 1; i <= ssid_cnt; i++) {
+          b = ssid_order[i]
+
+          s_strip = strip_ssid_quotes(ssid_raw[b])
+          sn = norm_ssid(ssid_raw[b])
+          sn_strip = norm_ssid(s_strip)
+          if (s_strip == t_raw || sn == t_norm || sn_strip == t_norm) {
+            prot_exact_bases[++prot_exact_n] = b
+          } else if ((sn_strip != "" && tolower(sn_strip) == t_low) ||
+                     (sn != "" && tolower(sn) == t_low)) {
+            prot_case_bases[++prot_case_n] = b
+          }
+
+          if (sn == t_norm) {
+            act_kind = "exact"
+          } else if (sn != "" && tolower(sn) == t_low) {
+            act_kind = "case"
+          } else {
+            continue
+          }
+          eff = (b in eff_if) ? eff_if[b] : ""
+          if (eff != "" && if_has_en[eff] && if_has_dis[eff]) {
+            act_bad = 1
+            continue
+          }
+          iface = (b in raw_if_val) ? raw_if_val[b] : ""
+          if (iface == "" || is_internal(iface)) continue
+          if (act_kind == "exact") act_exact_bases[++act_exact_n] = b
+          else act_case_bases[++act_case_n] = b
+        }
+
+        prot_sel_n = 0
+        delete prot_sel_bases
+        if (prot_exact_n > 0) {
+          for (i = 1; i <= prot_exact_n; i++) prot_sel_bases[++prot_sel_n] = prot_exact_bases[i]
+        } else if (prot_case_n == 1) {
+          prot_sel_bases[++prot_sel_n] = prot_case_bases[1]
+        }
+
+        for (i = 1; i <= prot_sel_n; i++) {
+          b = prot_sel_bases[i]
+          if (!is_vap(b)) continue
+          iface = (b in raw_if_val && raw_if_val[b] != "") ? raw_if_val[b] : b
+          if (!is_vap(iface)) continue
+          if ((b in bss_val) && bss_val[b] == "0") {
+            prot_has_dis[iface] = 1
+          } else {
+            prot_has_en[iface] = 1
+          }
+          if (iface in prot_vid) {
+            if (prot_vid[iface] != svid) bad = 1
+            continue
+          }
+          prot_vid[iface] = svid
+          prot_order[++prot_cnt] = iface
+        }
+
+        act_sel_n = 0
+        delete act_sel_bases
+        if (act_exact_n > 0) {
+          for (i = 1; i <= act_exact_n; i++) act_sel_bases[++act_sel_n] = act_exact_bases[i]
+        } else if (act_case_n == 1) {
+          act_sel_bases[++act_sel_n] = act_case_bases[1]
+        }
+
+        for (i = 1; i <= act_sel_n; i++) {
+          b = act_sel_bases[i]
+          if (!is_vap(b)) continue
+          iface = (b in raw_if_val) ? raw_if_val[b] : ""
+          if (!is_vap(iface)) continue
+          if (if_has_en[iface] && if_has_dis[iface]) {
+            act_bad = 1
+            continue
+          }
+          if ((b in bss_val) && bss_val[b] == "0") continue
+          if (iface in act_vid) {
+            if (act_vid[iface] != svid) bad = 1
+            continue
+          }
+          act_vid[iface] = svid
+          act_order[++act_cnt] = iface
+
+          # Invariant 1: every active managed (iface, VID) must also be covered
+          # in protected state with the identical VID.
+          if (iface in prot_vid) {
+            if (prot_vid[iface] != svid) bad = 1
+          } else {
+            prot_vid[iface] = svid
+            prot_order[++prot_cnt] = iface
+            prot_has_en[iface] = 1
+          }
+        }
+      }
+
+      if (bad) exit 65
+      if (mode == "protected") {
+        for (i = 1; i <= prot_cnt; i++) {
+          iface = prot_order[i]
+          print iface " " prot_vid[iface]
+        }
+      } else if (mode == "active") {
+        if (act_bad) exit 65
+        for (i = 1; i <= act_cnt; i++) {
+          iface = act_order[i]
+          print iface " " act_vid[iface]
+        }
+      } else if (mode == "classified") {
+        if (act_bad) exit 65
+        for (i = 1; i <= prot_cnt; i++) {
+          iface = prot_order[i]
+          if (iface in act_vid) {
+            if (act_vid[iface] != prot_vid[iface]) exit 65
+            cls[i] = "strict"
+          } else {
+            if (if_has_en[iface] && if_has_dis[iface]) exit 65
+            if (prot_has_en[iface] || if_has_en[iface]) {
+              cls[i] = "strict"
+            } else if (prot_has_dis[iface] && !if_has_en[iface]) {
+              cls[i] = "dormant"
+            } else {
+              exit 65
+            }
+          }
+        }
+        for (i = 1; i <= prot_cnt; i++) {
+          iface = prot_order[i]
+          print iface " " prot_vid[iface] " " cls[i]
+        }
+      } else {
+        exit 65
+      }
+    }
+  ' < "$nvram_file"
+}
+
+merv_iface_vid_active_list() {
+  merv_mac_build_expected_iface_vid active
+}
+
+merv_iface_vid_classified_list() {
+  merv_mac_build_expected_iface_vid classified
 }
 
 merv_iface_vid_pairs_validate() {
@@ -1209,45 +1906,65 @@ merv_iface_vid_list() {
 # If no VLAN-bearing SSID interfaces are configured: returns 0 (vacuous pass).
 # ============================================================================
 merv_mac_snapshot_preconditions_ok() {
-  local pairs iface vid ok=1 checked=0
+  local classified_pairs iface vid cls extra ok=1 checked=0
+  local _sys_net="${MERV_SYS_CLASS_NET_ROOT:-/sys/class/net}"
 
-  pairs=$(merv_iface_vid_list)
+  classified_pairs=$(merv_iface_vid_classified_list)
   if [ $? -ne 0 ]; then
-    warn -c vlan "MAC precondition: expected managed VAP state is unknown"
+    warn -c vlan "MAC precondition: expected classified VAP state is unknown"
     return 1
   fi
-  [ -n "$pairs" ] || return 0
+  if [ -z "$classified_pairs" ]; then
+    return 0
+  fi
 
-  while IFS=' ' read -r iface vid; do
-    [ -n "$iface" ] && [ -n "$vid" ] || continue
-
-    if [ ! -d "/sys/class/net/$iface" ]; then
-      warn -c vlan "MAC precondition: $iface not in sysfs — wireless not yet settled"
+  while IFS=' ' read -r iface vid cls extra; do
+    [ -n "$iface" ] || [ -n "$vid" ] || [ -n "$cls" ] || [ -n "$extra" ] || continue
+    if [ -z "$iface" ] || [ -z "$vid" ] || [ -z "$cls" ] || [ -n "$extra" ]; then
+      warn -c vlan "MAC precondition: malformed classified VAP row"
       ok=0
       continue
     fi
+    case "$cls" in
+      strict)
+        if [ ! -d "$_sys_net/$iface" ]; then
+          warn -c vlan "MAC precondition: $iface not in sysfs — wireless not yet settled"
+          ok=0
+          continue
+        fi
 
-    checked=$((checked + 1))
+        checked=$((checked + 1))
 
-    if [ -e "/sys/class/net/br${vid}/brif/$iface" ]; then
-      if [ -e "/sys/class/net/br0/brif/$iface" ]; then
-        warn -c vlan "MAC precondition: $iface is in both br${vid} and br0 — inconsistent state"
+        if [ -e "$_sys_net/br${vid}/brif/$iface" ]; then
+          if [ -e "$_sys_net/br0/brif/$iface" ]; then
+            warn -c vlan "MAC precondition: $iface is in both br${vid} and br0 — inconsistent state"
+            ok=0
+          fi
+          continue
+        fi
+
+        if [ -e "$_sys_net/br0/brif/$iface" ]; then
+          warn -c vlan "MAC precondition: $iface expected br${vid} but found in br0"
+        else
+          warn -c vlan "MAC precondition: $iface expected br${vid} but found in neither bridge"
+        fi
         ok=0
-      fi
-      continue
-    fi
+        ;;
+      dormant)
+        if ! merv_dormant_vap_bridge_safe "$iface" "$vid"; then
+          warn -c vlan "MAC precondition: dormant $iface has unsafe or unknown bridge membership (expected detached or br${vid})"
+          ok=0
+        fi
+        ;;
+      *)
+        warn -c vlan "MAC precondition: unknown VAP state '$cls' for $iface"
+        ok=0
+        ;;
+    esac
+  done <<_CLS_PAIRS_
+$classified_pairs
+_CLS_PAIRS_
 
-    if [ -e "/sys/class/net/br0/brif/$iface" ]; then
-      warn -c vlan "MAC precondition: $iface expected br${vid} but found in br0"
-    else
-      warn -c vlan "MAC precondition: $iface expected br${vid} but found in neither bridge"
-    fi
-    ok=0
-  done <<_PAIRS_
-$pairs
-_PAIRS_
-
-  [ "$checked" -eq 0 ] && [ "$ok" -eq 1 ] && return 0
   [ "$ok" -eq 1 ]
 }
 

@@ -110,10 +110,12 @@ assert_rc successful_attach 0 attach_to_bridge eth_real 189 'Ethernet fixture'
 assert_rc successful_attach_postcheck 0 verify_interface_binding eth_real 189
 
 # Final success must not early-return for an empty managed-VAP state. It must
-# still reject an absent/misplaced numeric managed Ethernet port.
+# still reject an absent/misplaced numeric managed Ethernet port, and must also
+# reject a dormant protected-only VAP attached to br0 or another wrong bridge.
 merv_dhcp_hold_rules_present() { return 0; }
 merv_l2_guard_verify_exact() { return 0; }
-merv_iface_vid_list() { return 0; }
+merv_iface_vid_classified_list() { return 0; }
+merv_dormant_vap_bridge_safe() { return 0; }
 merv_managed_eth_iface_vid_list() { printf '%s %s\n' eth_real 189; }
 reset_membership
 : > "$SYSROOT/br0/brif/eth_real"
@@ -121,5 +123,16 @@ assert_rc final_rejects_br0_ethernet 1 merv_manager_final_security_check
 reset_membership
 : > "$SYSROOT/br189/brif/eth_real"
 assert_rc final_accepts_exact_ethernet 0 merv_manager_final_security_check
+
+# Dormant vs strict protected-only VAP safety: dormant detached passes, br0/wrong-bridge/unknown fails; strict absent fails
+merv_iface_vid_classified_list() { printf '%s %s %s\n' wl2.2 50 dormant; }
+merv_dormant_vap_bridge_safe() { return 1; }
+assert_rc final_rejects_unsafe_dormant_when_active_empty 1 merv_manager_final_security_check
+merv_dormant_vap_bridge_safe() { return 0; }
+assert_rc final_accepts_detached_dormant_with_exact_ethernet 0 merv_manager_final_security_check
+merv_iface_vid_classified_list() { printf '%s %s %s\n' wl2.2 50 strict; }
+assert_rc final_rejects_absent_strict_protected_only 1 merv_manager_final_security_check
+merv_iface_vid_classified_list() { return 1; }
+assert_rc final_rejects_unknown_classified_list 1 merv_manager_final_security_check
 
 printf 'ETHERNET_PLACEMENT_CONTRACT_OK\n'
