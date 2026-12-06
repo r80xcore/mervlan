@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: log_settings.sh || version="0.72.1"                   #
+#             - File: log_settings.sh || version="0.72.2"                   #
 # ============================================================================ #
 # - Purpose:    Define logging settings and environment variables used         #
 #               throughout the MerVLAN addon. Enables colored output,          #
@@ -62,6 +62,7 @@ fi
 # ========================================================== Override settings #
 : "${LOG_chan_cli:=$LOGROOT/cli_output.log}"
 : "${LOG_chan_vlan:=$LOGROOT/vlan_manager.log}"
+: "${LOG_chan_boot:=$LOGROOT/boot_wrap.log}"
 # A task must never send its CLI and VLAN records to the same physical file:
 # `info -c cli,vlan` would otherwise duplicate every record.  Preserve the
 # established defaults, but repair an unsafe caller override before logging.
@@ -110,6 +111,7 @@ _log_path_for_channel() {
     case "$ch" in
         cli)  printf '%s' "$LOG_chan_cli" ;;
         vlan) printf '%s' "$LOG_chan_vlan" ;;
+        boot) printf '%s' "$LOG_chan_boot" ;;
         *)    printf '%s/%s.log' "$LOGROOT" "$ch" ;;
     esac
 }

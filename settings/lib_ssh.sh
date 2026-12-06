@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: lib_ssh.sh || version="0.72.7"                       #
+#              - File: lib_ssh.sh || version="0.72.8"                       #
 # ============================================================================ #
 # - Purpose:    Define shared SSH related functions                            #
 # ============================================================================ #
@@ -480,6 +480,14 @@ ssh_keys_effectively_installed() {
     if [ -n "$key_file" ] && [ -f "$key_file" ] && \
        [ -n "$pubkey_file" ] && [ -f "$pubkey_file" ]; then
         have_keys="1"
+    fi
+
+    # NODE settings carry MAIN's flag. Only the local key pair determines
+    # usability here, and the synchronized flag must not be rewritten.
+    if { [ -z "${MERV_SSH_CONTEXT_SETTINGS_FILE:-}" ] && [ "${MERV_NODE_CONTEXT:-0}" = "1" ]; } ||
+       { merv_has json_get_flag && [ "$(json_get_flag IS_NODE 0 "$settings_file" 2>/dev/null)" = "1" ]; }; then
+        [ "$have_keys" = "1" ]
+        return $?
     fi
 
     if merv_has json_get_flag; then

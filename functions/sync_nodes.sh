@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.11"                     #
+#             - File: sync_nodes.sh || version="0.72.12"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -544,6 +544,7 @@ functions/settings_reconcile.sh
 FILES_TO_COPY_CHMOD="$FILES_TO_COPY_CHMOD $DEV_TOOLS_FILES_TO_COPY_CHMOD"
 # FILES_TO_COPY_CHMOD_644 — Config scripts that should remain non-executable
 FILES_TO_COPY_CHMOD_644="
+settings/settings.json
 settings/var_settings.sh 
 settings/log_settings.sh 
 settings/lib_json.sh  
@@ -1699,7 +1700,7 @@ set_node_flag_remote() {
         case "$_snfr_file" in ''|*..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
         _snfr_c644="$_snfr_c644 '$REMOTE_MERV_BASE/$_snfr_file'"
     done
-    remote_cmd="set -e;"
+    remote_cmd="set -e; umask 022;"
     [ -z "$_snfr_c755" ] || remote_cmd="$remote_cmd chmod 755 $_snfr_c755;"
     [ -z "$_snfr_c644" ] || remote_cmd="$remote_cmd chmod 644 $_snfr_c644;"
     remote_cmd="$remote_cmd
@@ -1797,6 +1798,7 @@ pull_node_hardware() {
     else
       info -c cli,vlan "Running hw_probe on NODE${_pnh_id} ($_pnh_ip)..."
       _pnh_output=$(merv_ssh_exec "$_pnh_id" "$_pnh_ip" "
+        umask 022;
         cd '$MERV_BASE/functions' && ./hw_probe.sh >/dev/null 2>&1 || echo 'HWPROBE_FAILED'
         . '$MERV_BASE/settings/lib_json.sh' 2>/dev/null
         printf 'PRODUCTID=%s\n' \"\$(json_get_section_value Hardware PRODUCTID '$MERV_BASE/settings/settings.json' 2>/dev/null)\"
@@ -1982,6 +1984,7 @@ activate_staged_node() {
     case "$_asn_old" in /jffs/addons/mervlan_backups/.mervlan.old.*) ;; *) return 1 ;; esac
 
     _asn_cmd="
+        umask 022;
         active='$MERV_BASE'; stage='$_asn_stage'; old='$_asn_old';
         $(sync_node_boot_reconcile_body)
         test -f \"\$stage/settings/settings.json\" || exit 21;
@@ -2015,14 +2018,21 @@ activate_staged_node() {
             report=\"\${SYNC_NODE_BOOT_REPORT:-}\";
         fi;
         if [ \"\$nodeenable_rc\" -eq 0 ] && [ \"\$boot_rc\" -eq 0 ]; then
-            if ! rm -rf \"\$old\" 2>/dev/null; then echo STAGED_NODE_CLEANUP_FAILED; exit 28; fi;
-            printf 'NODE_REPORT=%s\\n' \"\$report\";
-            echo STAGED_NODE_OK;
             hwprobe_rc=1;
             if cd \"\$active/functions\"; then
                 MERV_NODE_CONTEXT=1 sh ./hw_probe.sh >/dev/null 2>&1;
                 hwprobe_rc=\$?;
             fi;
+            # The probe can replace settings.json. Normalize the active file
+            # before committing the staged activation and discarding rollback.
+            if ! chmod 644 \"\$active/settings/settings.json\"; then
+                boot_rc=1; boot_detail=settings-permissions-failed;
+            fi;
+        fi;
+        if [ \"\$nodeenable_rc\" -eq 0 ] && [ \"\$boot_rc\" -eq 0 ]; then
+            if ! rm -rf \"\$old\" 2>/dev/null; then echo STAGED_NODE_CLEANUP_FAILED; exit 28; fi;
+            printf 'NODE_REPORT=%s\\n' \"\$report\";
+            echo STAGED_NODE_OK;
             if [ \"\$hwprobe_rc\" -eq 0 ] && . \"\$active/settings/lib_json.sh\" 2>/dev/null; then
                 printf 'PRODUCTID=%s\\n' \"\$(json_get_section_value Hardware PRODUCTID \"\$active/settings/settings.json\" 2>/dev/null)\";
                 printf 'MAX_ETH_PORTS=%s\\n' \"\$(json_get_section_value Hardware MAX_ETH_PORTS \"\$active/settings/settings.json\" 2>/dev/null)\";
@@ -2116,7 +2126,7 @@ activate_staged_node_settings_only() {
         mkdir -p \"\$base/settings\" 2>/dev/null || exit 23;
         rm -f \"\$temp\" 2>/dev/null || :;
         cp \"\$staged\" \"\$temp\" || exit 25;
-        chmod 600 \"\$temp\" 2>/dev/null || :;
+        chmod 600 \"\$temp\" 2>/dev/null || { rm -f \"\$temp\" 2>/dev/null || :; exit 25; };
         test -s \"\$temp\" || { rm -f \"\$temp\" 2>/dev/null || :; exit 26; };
         cmp -s \"\$staged\" \"\$temp\" || { rm -f \"\$temp\" 2>/dev/null || :; exit 27; };
         mv \"\$temp\" \"\$target\" || { rm -f \"\$temp\" 2>/dev/null || :; exit 28; };

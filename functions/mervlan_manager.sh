@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.10"                #
+#             - File: mervlan_manager.sh || version="0.72.11"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -3250,8 +3250,12 @@ _APISO_EOF_
   if [ "$DRY_RUN" = "yes" ]; then
     info -c cli,vlan "Dry-run mode; skipping VLAN client list refresh (collect_clients.sh)"
   elif [ "$MERV_IS_NODE" = "1" ]; then
-    sh "$FUNCDIR/post_apply_worker.sh" request snapshot >/dev/null 2>&1 || \
-      warn -c cli,vlan "Node post-apply snapshot request failed"
+    # Boot observation runs after the wrapper retires Shield.
+    if [ "$MERV_MANAGER_MODE" = "boot" ]; then
+      MERV_OBS_NO_AUTOSTART=1 sh "$FUNCDIR/post_apply_worker.sh" request snapshot
+    else
+      sh "$FUNCDIR/post_apply_worker.sh" request snapshot
+    fi >/dev/null 2>&1 || warn -c cli,vlan "Node post-apply snapshot request failed"
   elif [ "$SKIP_COLLECT" = "yes" ]; then
     info -c cli,vlan "Parallel mode; cluster observation will follow node verification"
   elif [ -x "$FUNCDIR/post_apply_worker.sh" ]; then

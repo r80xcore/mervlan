@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: mervlan_boot_wrap.sh || version="0.72.11"                 #
+#          - File: mervlan_boot_wrap.sh || version="0.72.12"                 #
 # ============================================================================ #
 # - Purpose:    Boot-time wrapper that gates install/manager/cron execution.   #
 #               All ordering and flag logic lives here — core scripts are      #
@@ -75,9 +75,6 @@ mkdir -p /tmp/mervlan_tmp/logs 2>/dev/null || :
 [ -n "${LIB_UPDATE_STATE_LOADED:-}" ] || . "$MERV_BASE/settings/lib_update_state.sh" 2>/dev/null || true
 [ -n "${LIB_IDENTITY_LOADED:-}" ]     || . "$MERV_BASE/settings/lib_identity.sh"     2>/dev/null || true
 # =========================================== End of MerVLAN environment setup #
-
-# Route "boot" channel to boot_wrap.log
-LOG_chan_boot="$LOGDIR/boot_wrap.log"
 
 info -c boot "=== boot_wrap invoked: mode=$1 ==="
 
@@ -1895,7 +1892,7 @@ _mode_cron() {
     return 75
   fi
 
-  local _maint_state _cron_rc _cron_elapsed=0
+  local _maint_state _cron_rc _cron_elapsed=0 _cron_wait_logged=0
   local _cron_max="${MERV_BOOT_CRON_WAIT_SEC:-120}" _cron_poll="${MERV_BOOT_CRON_POLL_SEC:-1}"
   case "$_cron_max" in ''|*[!0-9]*) _cron_max=120 ;; esac
   case "$_cron_poll" in ''|*[!0-9]*) _cron_poll=1 ;; esac
@@ -1941,20 +1938,23 @@ _mode_cron() {
       ;;
   esac
 
-  info -c boot "Running mervlan_boot.sh cronenable"
   # Boot Manager may own Action when the cron hook fires. Retry a refused
   # admission within the same budget with no locks held by this wrapper.
   while :; do
     _cron_rc=0
-    "$BOOT_SCRIPT" cronenable >> "$LOG_chan_boot" 2>&1 || _cron_rc=$?
+    MERV_BOOT_CRON_RETRY=1 "$BOOT_SCRIPT" cronenable >> "$LOG_chan_boot" 2>&1 || _cron_rc=$?
     case "$_cron_rc" in
       0) info -c boot "mervlan_boot.sh cronenable completed (rc=0)"; return 0 ;;
       75) ;;
-      *) warn -c boot "mervlan_boot.sh cronenable returned non-zero"; return 0 ;;
+      *) warn -c boot "mervlan_boot.sh cronenable failed (rc=$_cron_rc)"; return "$_cron_rc" ;;
     esac
     if [ "$_cron_elapsed" -ge "$_cron_max" ] || _is_update_recovery_or_safe_boot_active; then
-      warn -c boot "Cron action admission remained unavailable"
+      warn -c boot "Cron action admission remained unavailable after ${_cron_elapsed}s"
       return 75
+    fi
+    if [ "$_cron_wait_logged" -eq 0 ]; then
+      info -c boot "Cron waiting for action admission (timeout=${_cron_max}s)"
+      _cron_wait_logged=1
     fi
     sleep "$_cron_poll"
     _cron_elapsed=$((_cron_elapsed + _cron_poll))

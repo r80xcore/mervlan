@@ -1,5 +1,46 @@
 mervlan v0.53.29-dev
 
+Merged Pull Requests:
+- #56: Ensure autonomous node AP boot and fail-closed VLAN enforcement.
+- #61: Fix /tmp NVRAM inventory temp-file leak and prune stale orphans.
+  Big thanks to agnithin for the testing and contribution.
+
+Improved: Update and automatic Recovery (fixes #55)
+- Reworked the Update engine to provide a safer, more reliable update process, with stronger package validation, configuration preservation, and runtime verification.
+- Updates now use a single validated source package throughout the operation, ensuring consistent source files across Repair and Update.
+- Added durable pre-update backups and improved automatic Recovery, allowing interrupted or unsuccessful updates to restore the previous working installation.
+- Improved maintenance coordination to prevent background operations from interfering with Update, Repair, and Recovery.
+- MAIN is updated and verified before configured nodes are synchronized. Individual node failures are handled independently without rolling back a successful MAIN update.
+- Improved preservation of settings, hardware profiles, MAC Shield data, boot configuration, and SSH trust state.
+- Redesigned Update progress reporting, completion feedback, and diagnostic logging to provide clearer and more accurate information throughout the operation.
+
+Improved: Emergency Repair (fixes #55)
+- Rebuilt the Emergency Repair engine with a streamlined, manifest-driven file verification and replacement process.
+- Emergency Repair is available both as a standalone CLI utility and as an integrated part of the normal Update process.
+- Added three Update repair modes:
+  - Off: Performs a normal Update without Emergency Repair.
+  - Adaptive: Verifies the existing installation and replaces only missing or modified production files.
+  - Full: Replaces all production files covered by the Repair manifest.
+- Repair preserves user configuration and verifies replacement files before publication, with backup and rollback protection.
+- Improved resource checks and maintenance coordination to safely refuse operations when insufficient resources or conflicting activity are detected.
+- Reduced unnecessary file scanning, archive processing, and command execution to improve performance on resource-constrained routers.
+
+Fixed: Node boot, synchronization, and SSH handling
+- Corrected NODE boot observation scheduling to avoid redundant background worker launches and ensure observation runs after boot Shield retirement.
+- Fixed direct NODE boot configuration commands incorrectly attempting SSH trust verification against the local device.
+- Corrected SSH key detection on nodes so locally detected key availability no longer modifies the synchronized MAIN SSH configuration flag.
+- Corrected NODE settings file permissions during full and settings-only synchronization.
+- Boot-state reconciliation now avoids unnecessary settings file rewrites when the saved boot state already matches the requested state, reducing unnecessary writes to JFFS.
+
+Improved: Logging, diagnostics, and progress reporting
+- Increased VLAN Manager log retention from 2,000 to 10,000 lines and from 1 MiB to 2 MiB, preserving more diagnostic history for troubleshooting.
+- CLI and other logs retain their existing limits of 2,000 lines and 1 MiB to minimize resource usage.
+- Improved CLI output to provide concise, readable operation summaries while retaining detailed diagnostic information in the VLAN Manager log.
+- Improved Update and Emergency Repair progress reporting, including earlier progress feedback during preparation and verification.
+- Reduced repetitive admission error messages while the health cron waits for the VLAN Manager to complete during startup.
+- Improved reporting and propagation of genuine cron activation failures.
+- Consolidated boot wrapper messages and child-script output into boot_wrap.log for easier troubleshooting.
+
 Fixed: VLAN duplicate advisory handling
 - Cached duplicate detection now considers only MAIN/node LAN VLAN assignment
   keys, so unrelated numeric settings cannot create false duplicate warnings.
@@ -26,6 +67,10 @@ Added: Development-only MAC Shield troubleshooting control
 - The volatile override preserves MERV_MAC chain topology while clearing only
   its per-client DROP rules, and survives normal Heal/Apply reconstruction
   until reboot or explicit restoration.
+
+Notes:
+Update, Emergency Repair, and Recovery may take slightly longer to complete due to additional integrity checks, safety mechanisms, and runtime verification.
+These carefully designed changes prioritize system stability, configuration integrity, and reliable operation across MAIN and all configured nodes.
 
 ################ END OF CURRENT CHANGELOG
 

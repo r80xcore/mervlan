@@ -112,6 +112,9 @@ cleanup and releases its event lock before requesting the snapshot and pruning
 orphaned inventory files. The snapshot uses bounded observation autostart, and
 pruning uses its own process ownership checks.
 
+On a node, Apply requests a snapshot only. Boot Apply queues it for the boot
+wrapper to run after Shield retirement. Normal Apply requests worker autostart.
+
 When a paused client refresh resumes after SSH trust enrollment, the resume
 action remains the browser-visible progress owner. Its nested host-key recheck
 uses an isolated child progress record, while the observation coordinator

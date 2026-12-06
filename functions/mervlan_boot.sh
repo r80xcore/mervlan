@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: mervlan_boot.sh || version="0.72.9"                  #
+#              - File: mervlan_boot.sh || version="0.72.10"                 #
 # ============================================================================ #
 # - Purpose:    Manage MerVLAN Manager auto-start, service-event helper, and   #
 #               SSH propagation to nodes for fully automated VLAN management.  #
@@ -191,10 +191,15 @@ process_pending_node_reconcile() {
 
   case "$ACTION" in
     enable|disable|setupenable|setupdisable|nodeenable|nodedisable|cronenable|crondisable)
-      if ! { [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh"; } ||
-         ! merv_action_lock_enter_mutation; then
+      _boot_admission_rc=0
+      { [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh"; } &&
+        merv_action_lock_enter_mutation || _boot_admission_rc=$?
+      if [ "$_boot_admission_rc" -ne 0 ]; then
         boot_action_ack_error "Boot action blocked: action or maintenance admission unavailable" '{}' "UPDATE_MAINTENANCE_ACTIVE"
-        error -c vlan,cli "Boot action '$ACTION' refused: action or maintenance admission unavailable"
+        if [ "$ACTION:${MERV_BOOT_CRON_RETRY:-0}:$_boot_admission_rc:${MERV_ACTION_LOCK_LAST_FAILURE:-}" != \
+             "cronenable:1:3:action-lock-busy" ]; then
+          error -c vlan,cli "Boot action '$ACTION' refused: action or maintenance admission unavailable"
+        fi
         exit 75
       fi
       if [ "$MERV_ACTION_LOCK_MODE" = self ]; then
@@ -208,9 +213,25 @@ process_pending_node_reconcile() {
       ;;
   esac
 
+boot_settings_flag_count() {
+  awk -v key="$1" '
+    { contents = contents " " $0 }
+    END { print gsub("\"" key "\"[[:space:]]*:", "", contents) }
+  ' "$SETTINGS_FILE"
+}
+
 persist_boot_enabled_state() {
-  _pbes_value="$1"
-  json_set_flag "BOOT_ENABLED" "$_pbes_value" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
+  local _pbes_value="$1" _pbes_count=0 _pbes_current=""
+  if [ -s "$SETTINGS_FILE" ]; then
+    json_validate_file "$SETTINGS_FILE" || return 1
+    _pbes_count=$(boot_settings_flag_count BOOT_ENABLED) || return 1
+    [ "$_pbes_count" -le 1 ] || return 1
+    _pbes_current=$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null) || return 1
+  fi
+  if [ "$_pbes_current" != "$_pbes_value" ]; then
+    json_set_flag BOOT_ENABLED "$_pbes_value" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
+    [ "$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null)" = "$_pbes_value" ] || return 1
+  fi
 
   # Current installs expose SETTINGS_FILE through a public symlink. Preserve
   # compatibility with older installs where the public path is a regular copy,
@@ -824,10 +845,13 @@ disable_cron_now() {
 # Node-propagating boot actions must prove the complete configured node set
 # before touching local hooks, cron, ebtables, or boot state.  Internal node
 # invocations and explicitly quiesced update/recovery flows already own their
-# separate preflight and therefore opt out here.
+# separate preflight. A directly invoked NODE also has no fleet to preflight.
+# Require an unambiguous persisted role for this additional local path.
 case "$ACTION" in
   enable|disable|setupenable|setupdisable|nodeenable|nodedisable)
-    if [ "${MERV_NODE_CONTEXT:-0}" != "1" ] && [ "${MERV_SKIP_NODE_SYNC:-0}" != "1" ]; then
+    if [ "${MERV_NODE_CONTEXT:-0}" != "1" ] && [ "${MERV_SKIP_NODE_SYNC:-0}" != "1" ] &&
+       ! { [ "$(json_get_flag IS_NODE "" "$SETTINGS_FILE" 2>/dev/null)" = "1" ] &&
+           json_validate_file "$SETTINGS_FILE" && [ "$(boot_settings_flag_count IS_NODE)" = "1" ]; }; then
       if ! merv_ssh_preflight_configured_nodes; then
         if node_preflight_failure_is_transient; then
           if [ "${MERV_NODE_RECONCILE_SUPPRESS_SCHEDULE:-0}" != "1" ]; then
@@ -1103,7 +1127,7 @@ case "$ACTION" in
           _node_boot=""
           if [ -f "$SETTINGS_FILE" ] && [ -r "$SETTINGS_FILE" ] &&
              json_validate_file "$SETTINGS_FILE" &&
-             awk '{ count += gsub(/"BOOT_ENABLED"[[:space:]]*:/, "") } END { exit (count != 1) }' "$SETTINGS_FILE"; then
+             [ "$(boot_settings_flag_count BOOT_ENABLED)" = "1" ]; then
             _node_boot=$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null)
           fi
           case "$_node_boot" in

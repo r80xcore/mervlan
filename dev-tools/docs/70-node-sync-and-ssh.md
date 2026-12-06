@@ -19,7 +19,10 @@ edits on a node.
    `disable` action under node context. It verifies the resulting manager
    boot marker, addon/event markers, and health cron before publishing success;
    this does not recursively propagate back to other nodes.
-8. Publish a validated per-node terminal result and aggregate the run.
+8. After the hardware probe, set the active node settings file to mode 0644
+   before discarding rollback and publishing the per-node terminal result.
+   Settings-only activation stages its replacement at mode 0600 and keeps
+   the existing mode-0644 public projection.
 9. Verify node hashes, versions, observation state, and idle workers afterward.
 
 Restore uses this same Sync flow as the only NODE builder.  A normal Restore
