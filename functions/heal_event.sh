@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.75"                     #
+#                  - File: heal_event.sh || version="0.76"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -363,7 +363,7 @@ record_mismatch() {
   date +%s > "$LAST_MISMATCH_FILE"
 }
 
-log_health_ok_if_needed() {
+log_health_if_needed() {
   local now last_ok_raw last_ok last_m_raw last_m since_ts hours since_str
 
   now=$(date +%s)
@@ -371,6 +371,12 @@ log_health_ok_if_needed() {
   last_ok=$(sanitize_epoch "$last_ok_raw")
 
   if [ $((now - last_ok)) -lt "$HEALTH_LOG_INTERVAL_SEC" ]; then
+    return 0
+  fi
+
+  if [ -n "${1:-}" ]; then
+    info -c vlan "$1"
+    printf '%s\n' "$now" > "$HEALTH_OK_FILE"
     return 0
   fi
 
@@ -1474,8 +1480,11 @@ if [ "$EVENT" = "cron" ]; then
     type restore_merv_mac_shield >/dev/null 2>&1 && restore_merv_mac_shield "$_cron_rules"
   fi
 
-  # Phase 1: Fast sensor check
-  if ! check_vlan_config_fast; then
+  # Phase 1: Fast sensor check, unless configuration healing is paused.
+  heal_paused=$(json_get_flag PAUSE off "$SETTINGS_FILE" 2>/dev/null)
+  if [ "$heal_paused" = on ]; then
+    log_health_if_needed "Cron: periodic VLAN healing deferred while PAUSE is on"
+  elif ! check_vlan_config_fast; then
     record_mismatch
     info -c vlan "Cron: Fast check detected mismatch — escalating to full validation..."
 
@@ -1494,7 +1503,7 @@ if [ "$EVENT" = "cron" ]; then
       info -c vlan "Cron: Escalation cleared — VLANs recovered or mismatch was transient"
     fi
   else
-    log_health_ok_if_needed
+    log_health_if_needed
     # Fix B: fast check passed (bridges alive via trunk) but wl subinterfaces may
     # still be in br0 due to a restart_wireless race. The trunk keeps VLAN bridges
     # alive so check_vlan_config_fast cannot detect this; check placement directly.
@@ -1518,9 +1527,8 @@ if [ "$EVENT" = "cron" ]; then
   # Register best-effort work after the critical checks. The exit handler
   # runs it only after cleanup and release of this Heal's event lock.
   heal_cron_after_release() {
-    # The request uses the observation worker's bounded autostart if another
-    # configuration operation is still blocking the snapshot.
-    if [ -x "$MERV_BASE/functions/post_apply_worker.sh" ]; then
+    # Bounded observation autostart can lead to another Heal request.
+    if [ "$heal_paused" != on ] && [ -x "$MERV_BASE/functions/post_apply_worker.sh" ]; then
       MERV_OBS_NO_AUTOSTART=0 sh "$MERV_BASE/functions/post_apply_worker.sh" \
         request snapshot </dev/null >/dev/null 2>&1 || :
     fi
@@ -1625,6 +1633,7 @@ should_heal_event() {
 # ============================================================================ #
 
 if should_heal_event "$EVENT"; then
+  heal_paused=$(json_get_flag PAUSE off "$SETTINGS_FILE" 2>/dev/null)
   _MANAGER_STARTED=0
   _HOLD_RELEASED=0
   HEAL_RUN_ID="heal-$(date +%s 2>/dev/null || echo 0)-$$"
@@ -1691,7 +1700,7 @@ if should_heal_event "$EVENT"; then
 
       # rc/wlconf is now quiet enough to stop fighting firmware.
       # Bridge surgery is allowed after wait_for_rc_quiet returns.
-      type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
+      [ "$heal_paused" != on ] && type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
         merv_soft_evict_wl_from_br0 "heal-post-rc"
       ;;
     *)
@@ -1717,7 +1726,7 @@ if should_heal_event "$EVENT"; then
       ;;
   esac
 
-  if ! check_vlan_config; then
+  if [ "$heal_paused" != on ] && ! check_vlan_config; then
     record_mismatch
     # VLAN config mismatch detected after event.
     # A mismatch here means at least one managed VAP is confirmed in br0.
@@ -1815,6 +1824,9 @@ if should_heal_event "$EVENT"; then
       exit 1
     fi
   fi
+
+  # A paused event kept its protection window, then retired its unmutated lease.
+  [ "$heal_paused" != on ] || exit 0
 
   # Fix 3 — Deferred safety-net recheck for wireless events.
   # Firmware rc can yield mid-restart, satisfying wait_for_rc_quiet, then

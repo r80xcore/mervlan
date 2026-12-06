@@ -105,7 +105,7 @@ Open <kbd>Settings</kbd> from the main MerVLAN page and review these options bef
 | **Dry Run** | <kbd>ON</kbd> | Simulates apply without changing the network. Disable it when you are ready to go live. |
 | **Enable Native SSID (ENS)** | <kbd>OFF</kbd> | Allows VLANs on base radios such as wl0 and wl1. Most users should use Guest Network SSIDs instead. |
 | **Apply on Boot** | <kbd>OFF</kbd> | Re-applies MerVLAN after a reboot and enables automatic health checks on the main router and configured nodes. Enable it only after confirming that your live configuration works. |
-| **Pause Event Reactions** | <kbd>OFF</kbd> | Temporarily suppresses router-triggered rebuilds while making bulk ASUS Wi-Fi changes. UI actions still work, and pause is cleared automatically on reboot. Sync nodes after changing it. |
+| **Pause Event Reactions** | <kbd>OFF</kbd> | Temporarily defers router-triggered rebuilds and periodic automatic VLAN healing while making bulk ASUS Wi-Fi changes. Scheduled Shield maintenance and manual UI actions still work. Pause clears automatically on reboot. Sync nodes after changing it. |
 | **Experimental Features** | <kbd>OFF</kbd> | Enables features that are still under active testing. |
 | **Boot service status** | &mdash; | Shows whether Apply on Boot is currently enabled or disabled. |
 | **Refresh (&#x27F3;)** | &mdash; | Checks boot, addon, health service, and MAC Shield status on the main router and configured nodes. Detailed results are also written to the command output. |
@@ -1536,7 +1536,7 @@ Technical terms used across the guide, in plain language.
 | **JFFS**             | A writable flash filesystem on Asus routers, mounted at /jffs. Where MerVLAN is installed, settings are stored, and SSH keys live. Can be wiped by a factory reset or firmware update.            |
 | **Node**             | A secondary router or access point managed remotely by MerVLAN over SSH. Runs its own instance of MerVLAN in node mode.                                                                           |
 | **Partial success**  | The main-router action completed, but one or more configured node operations failed. The local state is retained and the Settings modal displays a warning.                                      |
-| **Pause Event Reactions** | A Settings-modal toggle that suppresses automatic router-event rebuilds during bulk changes while leaving direct UI actions available. It clears automatically on reboot.                   |
+| **Pause Event Reactions** | A Settings-modal toggle that defers automatic router-event rebuilds and periodic VLAN healing during bulk changes. Scheduled Shield maintenance and direct UI actions remain available. It clears automatically on reboot. |
 | **Service event**    | A firmware-generated signal that something changed on the router - for example, restart_wireless or dhcpc-up. MerVLAN monitors these to detect when VLAN state may have been disrupted.           |
 | **Settings modal**   | The central UI for STP, Dry Run, ENS, Apply on Boot, Pause Event Reactions, and Experimental Features. It saves and verifies changes as one ordered transaction.                                  |
 | **services-start**   | An Asuswrt-Merlin script that runs automatically when the router finishes booting. MerVLAN injects a call here to re-apply VLANs on every reboot.                                                 |

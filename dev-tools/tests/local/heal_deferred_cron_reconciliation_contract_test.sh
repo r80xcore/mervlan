@@ -117,6 +117,7 @@ set -u
 MERV_BASE="$MERV_TEST_ROOT/fixture-base"
 mkdir -p "$MERV_BASE/functions"
 EVENT=cron
+SETTINGS_FILE="$MERV_TEST_ROOT/settings.json"
 LOCKDIR="$MERV_TEST_ROOT/locks"
 VLAN_MANAGER="$MERV_TEST_MANAGER"
 COOLDOWN_SEC=180
@@ -130,7 +131,8 @@ ebtables() { printf 'cron-ebtables:%s\n' "$*" >>"$MERV_TEST_TRACE"; return 0; }
 restore_merv_qt_shield() { :; }
 restore_merv_mac_shield() { :; }
 check_vlan_config_fast() { return 0; }
-log_health_ok_if_needed() { :; }
+log_health_if_needed() { :; }
+json_get_flag() { printf '%s\n' "$2"; }
 merv_mac_build_expected_iface_vid() { :; }
 check_wl_iface_placements() {
   printf '%s\n' cron-placement-check >>"$MERV_TEST_TRACE"

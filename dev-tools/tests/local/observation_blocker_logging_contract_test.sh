@@ -361,7 +361,8 @@ ebtables() { :; }
 restore_merv_qt_shield() { info qt-restore; }
 restore_merv_mac_shield() { info mac-restore; }
 check_vlan_config_fast() { info fast-check; }
-log_health_ok_if_needed() { :; }
+log_health_if_needed() { :; }
+json_get_flag() { printf '%s\n' "$2"; }
 merv_mac_build_expected_iface_vid() { :; }
 check_wl_iface_placements() { info placement-check; }
 merv_nvram_inventory_invalidate() { rm -f "$MERV_TEST_ROOT/heal-cache"; info exit-cache-cleanup; }

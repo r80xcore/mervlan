@@ -32,6 +32,19 @@ Improved: Emergency Repair (#55)
 - Improved resource checks and maintenance coordination to safely refuse operations when insufficient resources or conflicting activity are detected.
 - Reduced unnecessary file scanning, archive processing, and command execution to improve performance on resource-constrained routers.
 
+Fixed: Pause Event Reactions and periodic healing
+- Pause Event Reactions now also defers automatic VLAN healing initiated by the periodic health cron.
+- Scheduled MAC Shield, VLAN quarantine, and DHCP Hold maintenance remain active while automatic healing is paused.
+- Prevented delayed events and automatic observation requests from triggering unwanted VLAN rebuilds while paused.
+- Normal automatic health monitoring and healing resume after Pause is disabled, without requiring a reboot or cron restart.
+- Manual UI operations remain available while paused.
+
+Fixed: Node-specific Ethernet VLAN health validation (#57)
+- Heal now evaluates node-specific Ethernet VLAN assignments instead of incorrectly using MAIN Ethernet settings on configured nodes.
+- VLAN Manager and Heal use the same device-aware Ethernet policy resolver.
+- Missing node Ethernet assignments no longer inherit MAIN VLAN assignments.
+- Prevented false VLAN mismatch detection and unnecessary periodic VLAN rebuilds on nodes with different Ethernet configurations.
+
 Fixed: Node boot, synchronization, and SSH handling
 - Corrected NODE boot observation scheduling to avoid redundant background worker launches and ensure observation runs after boot Shield retirement.
 - Fixed direct NODE boot configuration commands incorrectly attempting SSH trust verification against the local device.

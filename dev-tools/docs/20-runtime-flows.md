@@ -122,6 +122,13 @@ cleanup and releases its event lock before requesting the snapshot and pruning
 orphaned inventory files. The snapshot uses bounded observation autostart, and
 pruning uses its own process ownership checks.
 
+With Pause Event Reactions on, the periodic tick still reconciles DHCP Hold
+ownership, restores the Shields, services pending settings and boot-hook
+retries, and prunes stale inventory after releasing the event lock. VLAN
+health validation, automatic rebuilds, and the cron snapshot resume on
+scheduled ticks after clearing Pause. A queued router-event Heal keeps its
+protection window and retires its unmutated lease on successful cleanup.
+
 On a node, Apply requests a snapshot only. Boot Apply queues it for the boot
 wrapper to run after Shield retirement. Normal Apply requests worker autostart.
 
