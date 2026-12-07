@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                    - File: install.sh || version="0.71"                      #
+#                    - File: install.sh || version="0.73"                      #
 # ============================================================================ #
 # - Purpose:    Enable the MerVLAN addon and set up necessary files            #
 #                                                                              #
@@ -676,114 +676,9 @@ print_install_report() {
 # Helpers
 # ========================================================================== #
 
-ensure_json_store() {
-    # ensure_json_store [file] [defaults]
-    # Create the containing directory and seed the JSON file if missing/empty.
-    local file="${1:-$SETTINGS_FILE}" defaults="${2:-}" dir
-
-    dir=$(dirname "$file")
-    mkdir -p "$dir" 2>/dev/null || return 1
-
-    if [ ! -s "$file" ]; then
-        if [ -n "$defaults" ]; then
-            printf '%s\n' "$defaults" > "$file" || return 1
-        else
-            printf '{\n}\n' > "$file" || return 1
-        fi
-    fi
-
-    return 0
-}
-
-json_escape_string() {
-    # json_escape_string <value>
-    # Emit the input with JSON string-appropriate escaping for quotes and backslashes.
-    # Caller captures stdout; no trailing newline is emitted.
-    local value="$1"
-    printf '%s' "$value" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\n'
-}
-
-json_set_flag() {
-    # json_set_flag <key> <value> [file] [defaults]
-    # Only change the value of "key": "value".
-    # If key exists: in-place sed replacement of the value.
-    # If key does not exist: append a new row before the closing '}'.
-    local key="$1"
-    local value="$2"
-    local file="${3:-$SETTINGS_FILE}"
-    local defaults="${4:-}"
-    local json_value sed_value script tmp
-
-    [ -n "$key" ] || return 1
-
-    ensure_json_store "$file" "$defaults" || return 1
-
-    json_value=$(json_escape_string "$value")
-    sed_value=$(printf '%s' "$json_value" | sed 's/\\/\\\\/g; s/&/\\&/g')
-
-    if grep -q "\"$key\""[[:space:]]*: "$file" 2>/dev/null; then
-        script="${file}.sed.$$"
-        printf 's/"%s"[[:space:]]*:[[:space:]]*"[^"]*"/"%s": "%s"/\n' "$key" "$key" "$sed_value" > "$script" || {
-            rm -f "$script"
-            return 1
-        }
-        if ! sed -i -f "$script" "$file" 2>/dev/null; then
-            rm -f "$script"
-            return 1
-        fi
-        rm -f "$script"
-        return 0
-    fi
-
-    if grep -q '"[^"]\+"' "$file" 2>/dev/null; then
-        tmp="${file}.tmp.$$"
-        JSON_SET_FLAG_VALUE="$json_value" \
-        awk -v key="$key" '
-            BEGIN {
-                value = ENVIRON["JSON_SET_FLAG_VALUE"]
-                last_prop = -1
-            }
-            {
-                lines[NR] = $0
-                if ($0 ~ /"[^"]+"[[:space:]]*:[[:space:]]*"[^"]*"[[:space:]]*(,)?[[:space:]]*$/) {
-                    last_prop = NR
-                }
-            }
-            END {
-                if (last_prop == -1) {
-                    printf "{\n  \"%s\": \"%s\"\n}\n", key, value
-                    exit
-                }
-
-                for (i = 1; i < last_prop; i++) {
-                    print lines[i]
-                }
-
-                line = lines[last_prop]
-                sub(/[[:space:]]*$/, "", line)
-                if (line !~ /,$/) {
-                    line = line ","
-                }
-                print line
-
-                printf "  \"%s\": \"%s\"\n", key, value
-
-                for (i = last_prop + 1; i <= NR; i++) {
-                    print lines[i]
-                }
-            }
-        ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
-
-        mv "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
-        return 0
-    fi
-
-    printf '{\n  "%s": "%s"\n}\n' "$key" "$json_value" > "$file" || return 1
-    return 0
-}
-
-json_get_flag() {
-    # json_get_flag <key> [default] [file]
+# The detached wizard can preview existing values before a package is staged.
+install_preview_flag() {
+    # install_preview_flag <key> [default] [file]
     local key="$1"
     local default_value="${2:-}"
     local file="${3:-$SETTINGS_FILE}"
@@ -811,67 +706,10 @@ json_get_flag() {
 
 
 
-json_get_int() {
-    # json_get_int <key> <default> [file]
-    # Returns: sanitized integer or <default> if missing/invalid.
-    local key="$1"
-    local default_value="$2"
-    local file="${3:-$SETTINGS_FILE}"
-    local raw num
-
-    # Reuse json_get_flag to extract the raw string
-    raw="$(json_get_flag "$key" "$default_value" "$file")"
-
-    # Strip whitespace and quotes (handles "1", " 1 ", etc.)
-    num="$(printf '%s' "$raw" | tr -d '[:space:]"')"
-
-    case "$num" in
-        ''|*[!0-9]*)
-            printf '%s\n' "$default_value"
-            return 1
-            ;;
-        *)
-            printf '%s\n' "$num"
-            return 0
-            ;;
-    esac
+install_set_flag() {
+    [ "$(json_get_flag "$1" "" "$SETTINGS_FILE")" = "$2" ] ||
+        json_set_flag "$1" "$2" "$SETTINGS_FILE"
 }
-
-
-json_ensure_flag() {
-    # json_ensure_flag <key> <default> [file]
-    local key="$1"
-    local default_value="$2"
-    local file="${3:-$SETTINGS_FILE}"
-
-    if [ "$(json_get_flag "$key" "__MISSING__" "$file")" != "__MISSING__" ]; then
-        return 0
-    fi
-
-    json_set_flag "$key" "$default_value" "$file"
-}
-
-json_apply_kv_file() {
-    # json_apply_kv_file <kv_file> [json_file] [defaults]
-    # Merge key\tvalue lines into the target JSON file without disturbing other keys.
-    local kv_file="$1"
-    local file="${2:-$SETTINGS_FILE}"
-    local defaults="${3:-}"
-
-    [ -n "$kv_file" ] || return 0
-    [ -f "$kv_file" ] || return 0
-
-    ensure_json_store "$file" "$defaults" || return 1
-
-    # shellcheck disable=SC2162
-    while IFS="$(printf '\t')" read -r key value || [ -n "$key" ]; do
-        [ -n "$key" ] || continue
-        json_set_flag "$key" "${value:-}" "$file" "$defaults" || return 1
-    done < "$kv_file"
-
-    return 0
-}
-
 
 auto_detect_nodes() {
     # Requires: /proc/net/arp, wget, json_set_flag, SETTINGS_FILE
@@ -1057,7 +895,6 @@ auto_detect_nodes() {
         key_ip="AUTO_NODE${idx}_IP"
         key_mac="AUTO_NODE${idx}_MAC"
 
-        # Use your sed-based json_set_flag helper
         if ! json_set_flag "$key_ip" "$ip" "$SETTINGS_FILE" >/dev/null 2>&1; then
             echo "[install] WARNING: Failed to store $key_ip in $SETTINGS_FILE"
         fi
@@ -1083,15 +920,15 @@ get_node_ip_from_mac() {
 # ========================================================================== #
 prompt_ssh_port_override() {
     # Configure SSH port for node connections, stored in settings.json.
-    local current_port reply port
+    local current_port reply port settings="${1:-$SETTINGS_FILE}"
 
     echo ""
     echo "[install] Configure SSH port for node connections."
 
     # Read current port from settings.json; default to 22 if missing/empty
-    current_port=$(json_get_flag "NODE_SSH_PORT" "__MISSING__" "$SETTINGS_FILE" 2>/dev/null)
+    current_port=$(json_get_flag "NODE_SSH_PORT" "__MISSING__" "$settings" 2>/dev/null)
     if [ "$current_port" = "__MISSING__" ] || [ -z "$current_port" ]; then
-        current_port=$(json_get_flag "SSH_PORT" "22" "$SETTINGS_FILE" 2>/dev/null)
+        current_port=$(json_get_flag "SSH_PORT" "22" "$settings" 2>/dev/null)
     fi
     [ -n "$current_port" ] || current_port="22"
 
@@ -1101,9 +938,7 @@ prompt_ssh_port_override() {
         case "$reply" in
             ""|Y|y|YES|yes|Yes)
                 echo "[install] Keeping SSH port $current_port."
-                # Persist the selection in both new and legacy keys for compatibility
-                json_set_flag "NODE_SSH_PORT" "$current_port" "$SETTINGS_FILE" >/dev/null 2>&1
-                json_set_flag "SSH_PORT" "$current_port" "$SETTINGS_FILE" >/dev/null 2>&1
+                INSTALL_SSH_PORT="$current_port"
                 return 0
                 ;;
             N|n|NO|no|No)
@@ -1117,13 +952,7 @@ prompt_ssh_port_override() {
                             ;;
                     esac
                     if [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; then
-                        # Write to settings.json using central JSON helper
-                        if json_set_flag "NODE_SSH_PORT" "$port" "$SETTINGS_FILE" >/dev/null 2>&1; then
-                            json_set_flag "SSH_PORT" "$port" "$SETTINGS_FILE" >/dev/null 2>&1
-                            echo "[install] SSH port updated to $port in settings.json."
-                        else
-                            echo "[install] Failed to update SSH port in settings.json."
-                        fi
+                        INSTALL_SSH_PORT="$port"
                         return 0
                     else
                         echo "[install] Port out of range (1-65535)."
@@ -1139,15 +968,15 @@ prompt_ssh_port_override() {
 
 prompt_ssh_user_override() {
     # Configure default SSH admin username for node connections, stored in settings.json.
-    local current_user reply new_user
+    local current_user reply new_user settings="${1:-$SETTINGS_FILE}"
 
     echo ""
     echo "[install] Configure default SSH admin username for node connections."
 
     # Read current username from settings.json; default to 'admin' if missing/empty
-    current_user=$(json_get_flag "NODE_SSH_USER" "__MISSING__" "$SETTINGS_FILE" 2>/dev/null)
+    current_user=$(json_get_flag "NODE_SSH_USER" "__MISSING__" "$settings" 2>/dev/null)
     if [ "$current_user" = "__MISSING__" ] || [ -z "$current_user" ]; then
-        current_user=$(json_get_flag "SSH_USER" "admin" "$SETTINGS_FILE" 2>/dev/null)
+        current_user=$(json_get_flag "SSH_USER" "admin" "$settings" 2>/dev/null)
     fi
     [ -n "$current_user" ] || current_user="admin"
 
@@ -1157,9 +986,7 @@ prompt_ssh_user_override() {
         case "$reply" in
             ""|Y|y|YES|yes|Yes)
                 echo "[install] Keeping SSH username \"$current_user\"."
-                # Persist under both new and legacy keys so callers stay in sync
-                json_set_flag "NODE_SSH_USER" "$current_user" "$SETTINGS_FILE" >/dev/null 2>&1
-                json_set_flag "SSH_USER" "$current_user" "$SETTINGS_FILE" >/dev/null 2>&1
+                INSTALL_SSH_USER="$current_user"
                 return 0
                 ;;
             N|n|NO|no|No)
@@ -1178,20 +1005,7 @@ prompt_ssh_user_override() {
                             ;;
                     esac
 
-                    # You can tighten this if you want (e.g. restrict to [-a-zA-Z0-9_])
-                    # case "$new_user" in
-                    #     *[!a-zA-Z0-9_-]* )
-                    #         echo "[install] Use only letters, digits, '_' or '-'."
-                    #         continue
-                    #         ;;
-                    # esac
-
-                    if json_set_flag "NODE_SSH_USER" "$new_user" "$SETTINGS_FILE" >/dev/null 2>&1; then
-                        json_set_flag "SSH_USER" "$new_user" "$SETTINGS_FILE" >/dev/null 2>&1
-                        echo "[install] SSH username updated to \"$new_user\" in settings.json."
-                    else
-                        echo "[install] Failed to update SSH username in settings.json."
-                    fi
+                    INSTALL_SSH_USER="$new_user"
                     return 0
                 done
                 ;;
@@ -1356,16 +1170,13 @@ prompt_yes_no() {
 }
 
 settings_file_looks_valid() {
-    local file="$1" opens closes
+    local file="$1"
     [ -s "$file" ] || return 1
-    grep -q '"General"[[:space:]]*:' "$file" 2>/dev/null || return 1
-    grep -q '"SSH"[[:space:]]*:' "$file" 2>/dev/null || return 1
-    grep -q '"Nodes"[[:space:]]*:' "$file" 2>/dev/null || return 1
-    grep -q '"SSH_USER"[[:space:]]*:' "$file" 2>/dev/null || return 1
-    grep -q '"SSH_PORT"[[:space:]]*:' "$file" 2>/dev/null || return 1
-    opens=$(tr -cd '{' < "$file" 2>/dev/null | wc -c | tr -d ' ')
-    closes=$(tr -cd '}' < "$file" 2>/dev/null | wc -c | tr -d ' ')
-    [ -n "$opens" ] && [ "$opens" = "$closes" ]
+    grep -q '"General"[[:space:]]*:' "$file" 2>/dev/null &&
+        grep -q '"SSH"[[:space:]]*:' "$file" 2>/dev/null &&
+        grep -q '"Nodes"[[:space:]]*:' "$file" 2>/dev/null &&
+        grep -q '"SSH_USER"[[:space:]]*:' "$file" 2>/dev/null &&
+        grep -q '"SSH_PORT"[[:space:]]*:' "$file" 2>/dev/null
 }
 
 detect_existing_installation() {
@@ -1586,8 +1397,10 @@ collect_interactive_settings() {
     INSTALL_SSH_USER="admin"
     INSTALL_SSH_PORT="22"
     if [ "$INSTALL_POLICY" = "preserve" ] && settings_file_looks_valid "$source_settings"; then
-        INSTALL_SSH_USER=$(json_get_flag "NODE_SSH_USER" "admin" "$source_settings" 2>/dev/null)
-        INSTALL_SSH_PORT=$(json_get_flag "NODE_SSH_PORT" "22" "$source_settings" 2>/dev/null)
+        INSTALL_SSH_USER=$(install_preview_flag NODE_SSH_USER "" "$source_settings")
+        INSTALL_SSH_PORT=$(install_preview_flag NODE_SSH_PORT "" "$source_settings")
+        [ -n "$INSTALL_SSH_USER" ] || INSTALL_SSH_USER=$(install_preview_flag SSH_USER admin "$source_settings")
+        [ -n "$INSTALL_SSH_PORT" ] || INSTALL_SSH_PORT=$(install_preview_flag SSH_PORT 22 "$source_settings")
     fi
     [ -n "$INSTALL_SSH_USER" ] || INSTALL_SSH_USER="admin"
     case "$INSTALL_SSH_PORT" in ""|*[!0-9]*) INSTALL_SSH_PORT="22" ;; esac
@@ -1748,6 +1561,7 @@ prepare_preserved_files() {
         tmp/client_name_override.db .ssh/vlan_manager .ssh/vlan_manager.pub
     do
         src="$ACTIVE_MERV_BASE/$rel"
+        [ "$rel" != settings/settings.json ] || [ ! -L "$src" ] || return 1
         dest="$INSTALL_PRESERVE_DIR/$rel"
         if [ -f "$src" ]; then
             mkdir -p "$(dirname "$dest")" 2>/dev/null || return 1
@@ -2375,104 +2189,68 @@ install_tree_valid_against_contract() {
     return 0
 }
 
-merge_preserved_settings() {
-    local old_file="$1" new_file="$2" kv_file merged_file count_file extracted merged
-    [ -f "$old_file" ] || return 0
-    [ -f "$new_file" ] || return 1
-    kv_file="$TMP_DIR/settings-merge.$$"
-    merged_file="$TMP_DIR/settings-merged.$$"
-    count_file="$TMP_DIR/settings-merged-count.$$"
-    : > "$kv_file" || return 1
-    awk -v out="$kv_file" '
-        function braces(s,t,o,c){t=s;o=gsub(/\{/,"",t);c=gsub(/\}/,"",t);return o-c}
-        function pname(s,t){t=s;sub(/^[[:space:]]*"/,"",t);sub(/".*$/,"",t);return t}
-        BEGIN{depth=-1;sec="";subsec="";secdepth=0;subdepth=0;inhw=0;hwdepth=0}
-        {
-            line=$0
-            if(depth==0 && line ~ /^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*\{/){sec=pname(line);secdepth=depth+braces(line);inhw=(sec=="Hardware");hwdepth=secdepth;subsec=""}
-            if(!inhw && sec!="" && depth==1 && line ~ /^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*\{/){subsec=pname(line);subdepth=depth+braces(line)}
-            if(!inhw && sec!="" && line ~ /^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"[^"]*"[[:space:]]*,?[[:space:]]*$/){
-                k=pname(line);v=line;sub(/^[^:]*:[[:space:]]*"/,"",v);sub(/"[[:space:]]*,?[[:space:]]*$/,"",v)
-                if(k !~ /^_/ && k !~ /^BACKUP_[123]$/){if(depth==1)printf "%s|%s|%s|%s\n",sec,"",k,v >> out;else if(subsec!="")printf "%s|%s|%s|%s\n",sec,subsec,k,v >> out}
-            }
-            depth+=braces(line)
-            if(inhw && depth<hwdepth){inhw=0;sec="";subsec=""}
-            if(subsec!="" && depth<subdepth)subsec=""
-            if(sec!="" && depth<secdepth){sec="";subsec=""}
-        }
-    ' "$old_file" || { rm -f "$kv_file"; return 1; }
-
-    extracted=$(wc -l < "$kv_file" 2>/dev/null | tr -d '[:space:]')
-    [ -n "$extracted" ] || extracted=0
-    echo "[install] Settings migration: merging $extracted preserved values in one pass"
-    installer_record INFO "Settings migration extracted $extracted preserved scalar values"
-    if [ "$extracted" = "0" ]; then
-        rm -f "$kv_file" "$merged_file" "$count_file" 2>/dev/null || :
-        installer_warning "No compatible scalar settings were found in the preserved settings file."
-        return 0
-    fi
-
-    if ! awk -F '|' -v count_out="$count_file" '
-        function braces(s,t,o,c){t=s;o=gsub(/\{/,"",t);c=gsub(/\}/,"",t);return o-c}
-        function pname(s,t){t=s;sub(/^[[:space:]]*"/,"",t);sub(/".*$/,"",t);return t}
-        NR==FNR {
-            if (NF >= 4) {
-                path=$1 SUBSEP $2 SUBSEP $3
-                value=substr($0, length($1)+length($2)+length($3)+4)
-                saved[path]=value
-            }
-            next
-        }
-        FNR==1 {depth=-1;sec="";subsec="";secdepth=0;subdepth=0;inhw=0;hwdepth=0;merged=0}
-        {
-            line=$0
-            if(depth==0 && line ~ /^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*\{/){sec=pname(line);secdepth=depth+braces(line);inhw=(sec=="Hardware");hwdepth=secdepth;subsec=""}
-            if(!inhw && sec!="" && depth==1 && line ~ /^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*\{/){subsec=pname(line);subdepth=depth+braces(line)}
-            if(!inhw && sec!="" && line ~ /^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"[^"]*"[[:space:]]*,?[[:space:]]*$/){
-                k=pname(line);path=""
-                if(k !~ /^_/ && k !~ /^BACKUP_[123]$/){if(depth==1)path=sec SUBSEP "" SUBSEP k;else if(subsec!="")path=sec SUBSEP subsec SUBSEP k}
-                if(path!="" && path in saved){
-                    match(line,/^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"/)
-                    comma=(line ~ /,[[:space:]]*$/ ? "," : "")
-                    line=substr(line,1,RLENGTH) saved[path] "\"" comma
-                    merged++
-                }
-            }
-            print line
-            depth+=braces($0)
-            if(inhw && depth<hwdepth){inhw=0;sec="";subsec=""}
-            if(subsec!="" && depth<subdepth)subsec=""
-            if(sec!="" && depth<secdepth){sec="";subsec=""}
-        }
-        END { print merged+0 > count_out }
-    ' "$kv_file" "$new_file" > "$merged_file"; then
-        rm -f "$kv_file" "$merged_file" "$count_file" 2>/dev/null || :
-        return 1
-    fi
-
-    merged=$(tr -d '[:space:]' < "$count_file" 2>/dev/null)
-    [ -n "$merged" ] || merged=0
-    if [ "$extracted" != "0" ] && [ "$merged" = "0" ]; then
-        rm -f "$kv_file" "$merged_file" "$count_file" 2>/dev/null || :
-        return 1
-    fi
-    mv "$merged_file" "$new_file" 2>/dev/null || {
-        rm -f "$kv_file" "$merged_file" "$count_file" 2>/dev/null || :
-        return 1
-    }
-    chmod 644 "$new_file" 2>/dev/null || :
-    rm -f "$kv_file" "$count_file" 2>/dev/null || :
-    echo "[install] Settings migration: merged $merged preserved values"
-    installer_record INFO "Settings migration merged $merged preserved scalar values"
+install_apply_ssh_settings() {
+    install_set_flag NODE_SSH_USER "$INSTALL_SSH_USER" &&
+        install_set_flag SSH_USER "$INSTALL_SSH_USER" &&
+        install_set_flag NODE_SSH_PORT "$INSTALL_SSH_PORT" &&
+        install_set_flag SSH_PORT "$INSTALL_SSH_PORT"
 }
+
+install_prepare_staged_settings() (
+    local source="$INSTALL_STAGED_ROOT/settings/settings.json" prompt_file
+    local saved="$INSTALL_PRESERVE_DIR/settings/settings.json"
+    local SETTINGS_FILE="$INSTALL_STAGED_ROOT/settings/.install-candidate"
+
+    [ -f "$source" ] && [ ! -L "$source" ] && ! install_path_present "$SETTINGS_FILE" || return 1
+    prompt_file="$source"
+    if [ "$INSTALL_POLICY" = preserve ]; then
+        [ -n "$INSTALL_PRESERVE_DIR" ] && [ ! -L "$saved" ] || return 1
+    fi
+    if [ "$INSTALL_POLICY" = preserve ] && [ -f "$saved" ]; then
+        local merged="$INSTALL_STAGED_WORK/settings.merged"
+        prompt_file="$saved"
+        # Merge compatible settings into the package schema. Hardware detection
+        # still runs after activation. Keep the helper's 0644 output private
+        # and transfer its bytes into a candidate with the saved metadata.
+        [ -n "$INSTALL_STAGED_WORK" ] && ! install_path_present "$merged" &&
+            json_validate_file "$saved" && cp "$source" "$merged" &&
+            merv_settings_merge_preserved "$saved" "$merged" "$INSTALL_STAGED_WORK" &&
+            cp -p "$saved" "$SETTINGS_FILE" && cat "$merged" > "$SETTINGS_FILE" &&
+            rm -f "$merged" || return 1
+    else
+        cp -p "$source" "$SETTINGS_FILE" || return 1
+    fi
+    if [ "$MODE" = tarball ]; then
+        prompt_ssh_user_override "$prompt_file" && prompt_ssh_port_override "$prompt_file" || return 1
+    fi
+    install_apply_ssh_settings &&
+        settings_file_looks_valid "$SETTINGS_FILE" && json_validate_file "$SETTINGS_FILE"
+)
+
+install_configure_credentials() (
+    local target="$SETTINGS_FILE" work="${SETTINGS_FILE%/*}/.install-credentials.$$"
+
+    [ -f "$target" ] && [ ! -L "$target" ] || return 1
+    prompt_ssh_user_override && prompt_ssh_port_override || return 1
+    if [ "$(json_get_flag NODE_SSH_USER "" "$target")" = "$INSTALL_SSH_USER" ] &&
+       [ "$(json_get_flag SSH_USER "" "$target")" = "$INSTALL_SSH_USER" ] &&
+       [ "$(json_get_flag NODE_SSH_PORT "" "$target")" = "$INSTALL_SSH_PORT" ] &&
+       [ "$(json_get_flag SSH_PORT "" "$target")" = "$INSTALL_SSH_PORT" ]; then
+        json_validate_file "$target"
+        return $?
+    fi
+    local SETTINGS_FILE="$work/settings.json"
+    (umask 077; mkdir "$work") || return 1
+    trap 'rm -rf "$work"' 0
+    trap 'exit 1' HUP INT TERM
+    cp -p "$target" "$SETTINGS_FILE" && install_apply_ssh_settings &&
+        json_validate_file "$SETTINGS_FILE" || return 1
+    [ -f "$target" ] && [ ! -L "$target" ] && mv -f "$SETTINGS_FILE" "$target"
+)
 
 restore_preserved_files() {
     local rel src dest
     if [ "$INSTALL_POLICY" = "preserve" ]; then
-        if ! merge_preserved_settings "$INSTALL_PRESERVE_DIR/settings/settings.json" "$SETTINGS_FILE"; then
-            RESULT_SETTINGS="FAIL - settings merge"
-            return 1
-        fi
         for rel in tmp/mac_shield.db tmp/mac_shield_override.db tmp/client_name_override.db .ssh/vlan_manager .ssh/vlan_manager.pub; do
             src="$INSTALL_PRESERVE_DIR/$rel"
             dest="$MERV_BASE/$rel"
@@ -2482,15 +2260,8 @@ restore_preserved_files() {
         done
         [ -f "$MERV_BASE/.ssh/vlan_manager" ] && chmod 600 "$MERV_BASE/.ssh/vlan_manager" 2>/dev/null || :
         [ -f "$MERV_BASE/.ssh/vlan_manager.pub" ] && chmod 644 "$MERV_BASE/.ssh/vlan_manager.pub" 2>/dev/null || :
-        RESULT_SETTINGS="PASS - preserved values merged"
-    else
-        RESULT_SETTINGS="PASS - package defaults"
     fi
-    json_set_flag "NODE_SSH_USER" "$INSTALL_SSH_USER" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
-    json_set_flag "SSH_USER" "$INSTALL_SSH_USER" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
-    json_set_flag "NODE_SSH_PORT" "$INSTALL_SSH_PORT" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
-    json_set_flag "SSH_PORT" "$INSTALL_SSH_PORT" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
-    settings_file_looks_valid "$SETTINGS_FILE"
+    return 0
 }
 
 rollback_active_installation() {
@@ -3050,6 +2821,16 @@ install_activate_staged_package() {
     install_activation_failure 'staged activation: active target path chain is unsafe'
     return 1
   fi
+  local staged_settings="$INSTALL_STAGED_ROOT/settings/.install-candidate"
+  local active_settings="$MERV_BASE/settings/.install-candidate" active_file="$MERV_BASE/settings/settings.json"
+  local staged_meta active_meta
+  if [ ! -f "$staged_settings" ] || [ -L "$staged_settings" ] || [ -L "$MERV_BASE/settings" ] ||
+     install_path_present "$INSTALL_STAGED_WORK/settings.defaults" ||
+     install_path_present "$active_file" || install_path_present "$active_settings" ||
+     ! mv "$INSTALL_STAGED_ROOT/settings/settings.json" "$INSTALL_STAGED_WORK/settings.defaults"; then
+    install_activation_failure 'staged activation: settings publication preparation failed'
+    return 1
+  fi
   if ! cp -a "$INSTALL_STAGED_ROOT"/. "$MERV_BASE"/ 2>/dev/null; then
     installer_record WARNING 'staged activation: cp -a failed; attempting tar fallback'
     if ! ( cd "$INSTALL_STAGED_ROOT" && tar -cf - . ) |
@@ -3057,6 +2838,14 @@ install_activate_staged_package() {
       install_activation_failure 'staged activation: cp -a and tar fallback activation failed'
       return 1
     fi
+  fi
+  staged_meta=$(LC_ALL=C ls -lnd "$staged_settings" | awk 'NR==1 {print $1, $3, $4}')
+  active_meta=$(LC_ALL=C ls -lnd "$active_settings" | awk 'NR==1 {print $1, $3, $4}')
+  if [ ! -f "$active_settings" ] || [ -L "$active_settings" ] || [ -z "$staged_meta" ] ||
+     [ "$staged_meta" != "$active_meta" ] || ! cmp -s "$staged_settings" "$active_settings" ||
+     install_path_present "$active_file" || ! mv -f "$active_settings" "$active_file"; then
+    install_activation_failure 'staged activation: settings publication failed'
+    return 1
   fi
   normalize_install_script_permissions
   if ! install_tree_valid "$MERV_BASE"; then
@@ -3268,14 +3057,8 @@ download_mervlan() {
     return 1
   fi
   
-  # Stage-only acquisition runs before maintenance admission.  It must not
-  # create, follow, or otherwise touch the active addon tree; activation owns
-  # the directory preparation after the staged cohort has been revalidated.
-  if [ "$INSTALL_STAGE_ONLY" != "1" ]; then
-    echo "[download_mervlan] MERV_BASE=$MERV_BASE"
-    mkdir -p "$MERV_BASE" || return 1
-    echo "[download_mervlan] ensured MERV_BASE exists"
-  fi
+  # Acquisition only extracts into the installer-owned staging workspace.
+  [ "$INSTALL_STAGE_ONLY" = "1" ] || return 1
 
   # Extract: prefer tar -xzf; fallback to gzip -dc | tar -x for BusyBox without -z
   echo "[download_mervlan] Extracting $(basename "$SELECTED_TARBALL")"
@@ -3347,30 +3130,11 @@ download_mervlan() {
             echo "[download_mervlan] package staged privately; active tree was not modified"
             return 0
         fi
-        RESULT_ARCHIVE="PASS"
-        echo "[download_mervlan] copying contents from $topdir -> $MERV_BASE"
-        if ! cp -a "$topdir"/. "$MERV_BASE"/ 2>/dev/null; then
-            echo "[download_mervlan] cp -a failed; using tar pipe fallback"
-      ( cd "$topdir" && tar -cf - . ) | ( cd "$MERV_BASE" && tar -xpf - ) || return 1
-    fi
-        echo "[download_mervlan] copy step complete"
-  else
-    echo "ERROR: Unexpected archive layout (no top directory)" >&2
-    return 1
+        echo "[download_mervlan] ERROR: package activation requires an admitted staged cohort" >&2
+        return 1
   fi
-
-        # Permissions: BusyBox-safe glob (no find). Default 755 for runtime
-        # scripts; every settings library is explicitly normalized to 644.
-        echo "[download_mervlan] adjusting file permissions (.sh)"
-        normalize_install_script_permissions
-        echo "[download_mervlan] permission step complete"
-    RESULT_FILES="PASS"
-
-  if [ "$owned_work" -eq 1 ]; then
-    echo "[download_mervlan] cleaning installer-owned workspace: $work_dir"
-    cleanup_install_download_work
-  fi
-    echo "[download_mervlan] done"
+  echo "ERROR: Unexpected archive layout (no top directory)" >&2
+  return 1
 }
 
 
@@ -3672,8 +3436,37 @@ install_stage_target_before_admission || {
     echo "[install] ERROR: target package could not be staged and validated before admission" >&2
     exit 1
 }
+if [ "$MODE" != download ]; then
+    _install_json_lib="$MERV_SUPPORT_ROOT/settings/lib_json.sh"
+    [ -n "$MERV_SUPPORT_ROOT" ] && [ -r "$_install_json_lib" ] && [ ! -L "$_install_json_lib" ] || {
+        RESULT_DETAIL="trusted JSON settings support is unavailable"
+        echo "[install] ERROR: $RESULT_DETAIL" >&2
+        exit 1
+    }
+    unset LIB_JSON_LOADED
+    . "$_install_json_lib" || exit 1
+    case "$MODE" in
+        full|tarball|credentials)
+            type _json_update_store >/dev/null 2>&1 || {
+                echo "[install] ERROR: trusted JSON settings writer is out of date" >&2
+                exit 1
+            }
+            ;;
+    esac
+fi
 install_maintenance_admit || exit 1
 trap 'install_maintenance_exit_handler' EXIT
+
+case "$MODE" in
+    ""|reinstall)
+        [ ! -L "$SETTINGS_FILE" ] && settings_file_looks_valid "$SETTINGS_FILE" &&
+            json_validate_file "$SETTINGS_FILE" || {
+                RESULT_DETAIL="installed settings are invalid"
+                echo "[install] ERROR: $RESULT_DETAIL" >&2
+                exit 1
+            }
+        ;;
+esac
 
 # Check external projection paths before publication. Standalone installer
 # modes also capture their rollback snapshot while the canonical owner is held.
@@ -3736,6 +3529,7 @@ if [ "$MODE" = "full" ]; then
     mkdir -p "$TMP_DIR" 2>/dev/null || { RESULT_DETAIL="cannot create runtime staging"; exit 1; }
     ensure_durable_state_root || { RESULT_DETAIL="cannot preserve durable state root"; exit 1; }
     prepare_preserved_files || { RESULT_EXISTING="FAIL - could not preserve user data"; exit 1; }
+    install_prepare_staged_settings || { RESULT_SETTINGS="FAIL - invalid staged settings"; exit 1; }
     prepare_install_target || { RESULT_FILES="FAIL - could not prepare target"; exit 1; }
     installer_phase_end
 fi
@@ -3745,8 +3539,7 @@ case "$MODE" in
     credentials)
         # Only configure SSH credentials and exit
         echo "[install] Credentials-only mode: configuring SSH username and port."
-        prompt_ssh_user_override
-        prompt_ssh_port_override
+        install_configure_credentials || exit 1
         echo "[install] Credentials updated. Exiting."
         exit 0
         ;;
@@ -3763,11 +3556,17 @@ case "$MODE" in
         trap 'exit 130' INT
         trap 'exit 143' TERM
         logger -t "$ADDON" "Tarball mode: installing from previously downloaded package"
+        if [ "$INSTALL_POLICY" = fresh ]; then
+            detect_existing_installation
+            [ "$INSTALL_STATE" = absent ] || INSTALL_POLICY=preserve
+        fi
         prepare_preserved_files || { logger -t "$ADDON" "ERROR: could not preserve existing data"; exit 1; }
+        install_prepare_staged_settings || { RESULT_SETTINGS="FAIL - invalid staged settings"; exit 1; }
         prepare_install_target || { logger -t "$ADDON" "ERROR: could not prepare target"; exit 1; }
         create_dirs_first_install || { logger -t "$ADDON" "ERROR: create_dirs_first_install failed"; exit 1; }
         download_mervlan || { logger -t "$ADDON" "ERROR: download_mervlan failed"; exit 1; }
         install_bootstrap_transition || { logger -t "$ADDON" "ERROR: fresh bootstrap ownership transition failed"; exit 1; }
+        restore_preserved_files || { RESULT_SETTINGS="FAIL - restore/configuration"; exit 1; }
         ;;
     full)
         # Full install: create dirs + download + setup
@@ -3898,13 +3697,6 @@ else
     exit 1
 fi
 
-# Full mode collected and applied these settings before provisioning. Preserve
-# the historical tarball-mode prompts.
-if [ "$MODE" = "tarball" ]; then
-    prompt_ssh_user_override
-    prompt_ssh_port_override
-fi
-
 # 3b. Copy Static assets to Public Dir
 if [ "$WEBUI_ENABLED" = "1" ]; then
 cp -p "$ADDON_DIR/$ADDON/www/index.html"            "$PUBLIC_DIR/index.html" 2>/dev/null || :
@@ -3929,9 +3721,10 @@ if [ "$TEST_RUN" = "1" ]; then
     }
 fi
 # settings.json is a symlink to the persistent JFFS copy — one source of truth,
-# no sync needed. Any write via the public path (save_settings.sh step 5, etc.)
-# goes directly to the JFFS file. Recreated here on every boot since /www is tmpfs.
-create_link "$MERV_BASE/settings/settings.json" "$PUBLIC_DIR/settings/settings.json" || :
+# recreated here when the volatile WebUI projection is missing.
+if [ "$(readlink "$PUBLIC_DIR/settings/settings.json" 2>/dev/null)" != "$SETTINGS_FILE" ]; then
+    create_link "$MERV_BASE/settings/settings.json" "$PUBLIC_DIR/settings/settings.json" || :
+fi
 # Note: hw_settings.json has been consolidated into settings/settings.json.
 # The SPA now reads the Hardware block from settings/settings.json directly;
 # keep the consolidated settings.json published for the UI.
@@ -4162,7 +3955,8 @@ do
         *) [ -f "$MERV_BASE/$_req" ] || { RESULT_DETAIL="final verification missing $MERV_BASE/$_req"; FINAL_STATUS=1; } ;;
     esac
 done
-settings_file_looks_valid "$SETTINGS_FILE" || { RESULT_DETAIL="final settings validation failed"; FINAL_STATUS=1; }
+settings_file_looks_valid "$SETTINGS_FILE" && json_validate_file "$SETTINGS_FILE" ||
+    { RESULT_DETAIL="final settings validation failed"; FINAL_STATUS=1; }
     [ -d "$MERV_STATE_ROOT/ssh_trust" ] || { RESULT_DETAIL="durable SSH trust state root missing"; FINAL_STATUS=1; }
 [ -f "$TMP_DIR/logs/cli_output.log" ] || { RESULT_DETAIL="runtime cli log missing"; FINAL_STATUS=1; }
 [ -f "$TMP_DIR/logs/vlan_manager.log" ] || { RESULT_DETAIL="runtime manager log missing"; FINAL_STATUS=1; }

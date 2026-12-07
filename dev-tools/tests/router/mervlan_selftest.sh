@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#            - File: mervlan_selftest.sh || version="0.72.9"                #
+#            - File: mervlan_selftest.sh || version="0.72.10"                #
 # ============================================================================ #
 # Isolated MerVLAN protocol tests. Mutating tests use a fake-ebtables backend
 # and a state root beneath /tmp/mervlan_tmp/selftest.<run-id>.
@@ -3727,7 +3727,7 @@ test_node_worker_timeout() {
 
 test_execute_node_runner_contract() {
   _tener_file="$MERV_BASE/functions/execute_nodes.sh"
-  _tener_verify=$(sed -n '/^verify_settings_conf_on_node() {/,/^sync_settings_conf_for_node() {/p' "$_tener_file" 2>/dev/null)
+  _tener_verify=$(sed -n '/^execute_stream_settings() {/,/^}/p' "$_tener_file" 2>/dev/null)
   grep -q 'MERV_EXEC_NODES_LOCK_STALE_SEC' "$_tener_file" &&
     grep -q 'mervlan_node_runner.sh' "$_tener_file" &&
     grep -q 'execute_status_valid' "$_tener_file" &&
@@ -3745,12 +3745,13 @@ test_execute_node_runner_contract() {
     ! grep -q '/tmp/mervlan_tmp/results/node_complete' "$_tener_file" &&
     pass "execute uses run-specific detached runner status" ||
     fail "execute uses run-specific detached runner status"
-  if printf '%s\n' "$_tener_verify" | grep -Fq 'type sha256sum >/dev/null 2>&1' &&
-     printf '%s\n' "$_tener_verify" | grep -Fq 'type md5sum >/dev/null 2>&1' &&
+  if printf '%s\n' "$_tener_verify" | grep -Fq 'type \"\${algo}sum\" >/dev/null 2>&1' &&
+     printf '%s\n' "$_tener_verify" | grep -Fq 'openssl dgst' &&
+     printf '%s\n' "$_tener_verify" | grep -Fq 'merv_ssh_stream_stdin' &&
      ! printf '%s\n' "$_tener_verify" | grep -Fq 'command -v'; then
-    pass "node Apply exact settings verification avoids the unavailable command builtin"
+    pass "node Apply verifies the settings receiver within the SSH stream"
   else
-    fail "node Apply exact settings verification avoids the unavailable command builtin"
+    fail "node Apply verifies the settings receiver within the SSH stream"
   fi
 }
 

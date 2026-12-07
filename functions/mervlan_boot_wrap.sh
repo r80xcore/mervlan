@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: mervlan_boot_wrap.sh || version="0.72.12"                 #
+#          - File: mervlan_boot_wrap.sh || version="0.72.13"                 #
 # ============================================================================ #
 # - Purpose:    Boot-time wrapper that gates install/manager/cron execution.   #
 #               All ordering and flag logic lives here — core scripts are      #
@@ -1720,12 +1720,15 @@ _mode_manager() {
     _ms_sf="${SETTINGS_FILE:-$MERV_BASE/settings/settings.json}"
     case "$(json_get_flag PAUSE off "$_ms_sf" 2>/dev/null)" in
       on|1|yes)
-        json_set_flag PAUSE off "$_ms_sf" 2>/dev/null && \
-          info -c boot "Cleared stale PAUSE flag (session ended by reboot)" || \
+        if json_set_flag PAUSE off "$_ms_sf" 2>/dev/null; then
+          info -c boot "Cleared stale PAUSE flag (session ended by reboot)"
+          if [ -s "${PUBLIC_SETTINGS_FILE:-}" ] && [ ! -L "$PUBLIC_SETTINGS_FILE" ]; then
+            json_set_flag PAUSE off "$PUBLIC_SETTINGS_FILE" 2>/dev/null ||
+              warn -c boot "Could not clear PAUSE in the legacy public settings copy"
+          fi
+        else
           warn -c boot "Could not clear PAUSE flag — continuing"
-        # Mirror to public web path so the UI reads the cleared state
-        [ -s "${PUBLIC_SETTINGS_FILE:-}" ] && \
-          json_set_flag PAUSE off "$PUBLIC_SETTINGS_FILE" 2>/dev/null || true
+        fi
         ;;
     esac
   fi

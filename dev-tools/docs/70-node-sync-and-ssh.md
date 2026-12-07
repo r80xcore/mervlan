@@ -9,21 +9,31 @@ edits on a node.
 ## Sync flow
 
 1. Validate configured node IDs, IPs, duplicates, and SSH reachability.
-2. Verify the main-router source and settings before touching a node.
+2. Check MAIN source presence and SSH prerequisites before touching a node.
 3. Create a node-local staging directory below the approved addon root.
-4. Copy explicit files using the supported legacy SCP protocol when required.
-5. Check file presence, mode/owner, and BusyBox `sh -n` in staging.
+4. Project the MAIN settings for the target slot, retain its detected Hardware,
+   and validate the completed JSON before transfer. Verify the exact staged
+   bytes against the size and digest recorded before transfer.
+5. For Full Sync, finish staged permissions and identity, then validate the
+   completed staged settings before activation. Verify staged runtime files.
 6. Activate with an exact same-filesystem move and retain rollback information.
 7. After the node baseline is installed, staged activation reads the
    synchronized `BOOT_ENABLED` value and runs the node-local `enable` or
    `disable` action under node context. It verifies the resulting manager
-   boot marker, addon/event markers, and health cron before publishing success;
-   this does not recursively propagate back to other nodes.
-8. After the hardware probe, set the active node settings file to mode 0644
-   before discarding rollback and publishing the per-node terminal result.
-   Settings-only activation stages its replacement at mode 0600 and keeps
-   the existing mode-0644 public projection.
+   boot marker, addon/event markers, and health cron before publishing success.
+8. After the hardware probe, set the active Full Sync node settings file to
+   mode 0644 before discarding rollback and publishing the per-node terminal
+   result. Settings-only Sync publishes canonical settings at mode 0600. A
+   public symlink that resolves to the canonical file needs no refresh. A
+   legacy regular public copy is refreshed atomically at mode 0644.
 9. Verify node hashes, versions, observation state, and idle workers afterward.
+
+Execute Nodes uses the same local projection. In the existing transfer
+session, the receiver writes to a sibling temporary file and compares its size
+and digest before replacing the canonical node settings. The receiver reports
+publication after the rename. A missing receipt fails the prepare job. If the
+session is lost after the rename, the reported failure leaves the outcome
+unconfirmed and the file may already contain the complete new settings.
 
 Restore uses this same Sync flow as the only NODE builder.  A normal Restore
 keeps the currently installed executable cohort and overlays validated
@@ -129,6 +139,26 @@ shell; it does not put `merv_ssh_exec` in command substitution, so its
 caller-visible reason/detail state survives.  A potentially mutating remote
 command remains single-shot unless an explicitly idempotent caller enables
 the existing safe retry contract; authentication ambiguity never replays it.
+
+## R3 performance baseline
+
+R2C local measurements used the 16,727-byte repository settings template with
+a trunk and two VLANs enabled. Each value is the median of three runs of 12
+operations on Ubuntu 26.04, with SSH replaced by local receiver shells. The
+Execute timing includes projection, the hardware read, and publication.
+
+| Workload | Dash before → after | BusyBox ash 1.37.0 before → after |
+| --- | ---: | ---: |
+| Projection | 510.7 → 520.9 ms | 423.5 → 443.4 ms |
+| Execute settings handoff | 677.6 → 580.3 ms | 521.6 → 475.9 ms |
+
+R2C adds one final JSON syntax pass per projection and one per Full Sync stage.
+The handoff keeps one source digest and one receiver digest. Execute removes
+the separate verification and identity SSH calls, taking the measured handoff
+from four sessions to two with setup checks stubbed. Sync uses the same session
+count as before. Settings-only Sync skips the public copy and chmod for a
+correct symlink. Measure real Dropbear, CPU, and JFFS costs on the XT8 during
+native qualification.
 
 ## SSH limits
 

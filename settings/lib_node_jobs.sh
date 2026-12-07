@@ -1,4 +1,4 @@
-# File: lib_node_jobs.sh || version="0.72.6"
+# File: lib_node_jobs.sh || version="0.72.7"
 # Bounded POSIX/BusyBox node-job helper.  Parents own locks and aggregation;
 # workers own only their job directories and one atomic terminal result.
 [ -n "${LIB_NODE_JOBS_LOADED:-}" ] && return 0 2>/dev/null
@@ -602,25 +602,17 @@ mnj_prepare_node_settings() {
     rm -f "$_mpns_tmp" 2>/dev/null
     return 1
   fi
-  if grep -q '"General"[[:space:]]*:' "$_mpns_tmp" 2>/dev/null; then
-    json_set_section_value "General" "IS_NODE" "1" "$_mpns_tmp" 2>/dev/null || :
-    json_set_section_value "General" "NODE_ID" "$_mpns_node" "$_mpns_tmp" 2>/dev/null || :
+  if grep -q '"General"[[:space:]]*:' "$_mpns_tmp" 2>/dev/null &&
+     ! { json_set_section_value General IS_NODE 1 "$_mpns_tmp" &&
+         json_set_section_value General NODE_ID "$_mpns_node" "$_mpns_tmp"; }; then
+    rm -f "$_mpns_tmp" 2>/dev/null
+    return 1
   fi
 
   # 2. Preserve node-owned Hardware section if source file provided
-  if [ -n "$_mpns_hw_src" ] && [ -f "$_mpns_hw_src" ]; then
-    _mpns_node_hw=$(json_extract_hardware_section "$_mpns_hw_src" 2>/dev/null || printf '')
-    if [ -n "$_mpns_node_hw" ] && echo "$_mpns_node_hw" | grep -q '"Hardware"'; then
-      _mpns_hw_file="${_mpns_tmp}.hw.$$"
-      printf '%s\n' "$_mpns_node_hw" > "$_mpns_hw_file" 2>/dev/null
-      if json_replace_hardware_section "$_mpns_hw_file" "$_mpns_tmp"; then
-        rm -f "$_mpns_hw_file" 2>/dev/null
-      else
-        rm -f "$_mpns_hw_file" 2>/dev/null
-        rm -f "$_mpns_tmp" 2>/dev/null
-        return 1
-      fi
-    fi
+  if [ -n "$_mpns_hw_src" ] && ! json_replace_hardware_section "$_mpns_hw_src" "$_mpns_tmp"; then
+    rm -f "$_mpns_tmp" 2>/dev/null
+    return 1
   fi
 
   # 3. Apply trunk rules (unify trunk configuration for node backhaul)
@@ -634,7 +626,11 @@ mnj_prepare_node_settings() {
     _mpns_ti=$((_mpns_ti + 1))
   done
 
-  if [ "$_mpns_main_has_trunk" = "yes" ] && json_reset_trunks_section "$_mpns_tmp"; then
+  if ! json_reset_trunks_section "$_mpns_tmp"; then
+    rm -f "$_mpns_tmp" 2>/dev/null
+    return 1
+  fi
+  if [ "$_mpns_main_has_trunk" = "yes" ]; then
     _mpns_vlan_scan_max=$(json_get_section_value "Hardware" "MAX_SSIDS" "$_mpns_tmp" 2>/dev/null)
     case "$_mpns_vlan_scan_max" in
       ''|0|*[!0-9]*)
@@ -653,15 +649,44 @@ mnj_prepare_node_settings() {
       _mpns_vi=$((_mpns_vi + 1))
     done
     if [ -n "$_mpns_vlan_list" ]; then
-      json_set_flag "TRUNK1" "1" "$_mpns_tmp"
-      json_set_flag "TAGGED_TRUNK1" "$_mpns_vlan_list" "$_mpns_tmp"
+      if ! json_set_flag "TRUNK1" "1" "$_mpns_tmp" ||
+         ! json_set_flag "TAGGED_TRUNK1" "$_mpns_vlan_list" "$_mpns_tmp"; then
+        rm -f "$_mpns_tmp" 2>/dev/null
+        return 1
+      fi
     fi
-  else
-    json_reset_trunks_section "$_mpns_tmp" 2>/dev/null || :
   fi
 
-  mv "$_mpns_tmp" "$_mpns_out" 2>/dev/null || { rm -f "$_mpns_tmp" 2>/dev/null; return 1; }
+  if ! json_validate_file "$_mpns_tmp" || ! mv "$_mpns_tmp" "$_mpns_out" 2>/dev/null; then
+    rm -f "$_mpns_tmp" 2>/dev/null
+    return 1
+  fi
   return 0
+}
+
+# Capture the exact byte contract before opening a settings transfer.
+mnj_settings_file_contract() {
+  local file="$1" size line digest length
+  size=$(wc -c < "$file") || return 1
+  MNJ_SETTINGS_SIZE="${size##* }"
+  case "$MNJ_SETTINGS_SIZE" in ''|0|*[!0-9]*) return 1 ;; esac
+
+  if type sha256sum >/dev/null 2>&1; then
+    MNJ_SETTINGS_ALGO=sha256; length=64
+    line=$(sha256sum < "$file") || return 1
+    digest=${line%% *}
+  elif type md5sum >/dev/null 2>&1; then
+    MNJ_SETTINGS_ALGO=md5; length=32
+    line=$(md5sum < "$file") || return 1
+    digest=${line%% *}
+  else
+    MNJ_SETTINGS_ALGO=sha256; length=64
+    line=$(openssl dgst -sha256 < "$file") || return 1
+    digest=${line##* }
+  fi
+  case "$digest" in ''|*[!0-9A-Fa-f]*) return 1 ;; esac
+  [ "${#digest}" -eq "$length" ] || return 1
+  MNJ_SETTINGS_DIGEST="$digest"
 }
 
 LIB_NODE_JOBS_LOADED=1

@@ -30,6 +30,18 @@ Run both after changing action tokens, polling, terminal state, button locks,
 or loading text. If a harness needs production paths, set an explicit
 `MERV_BASE`; do not rely on the current directory.
 
+For boot and installer settings publication, run
+`dash dev-tools/tests/local/boot_installer_settings_test.sh` and
+`busybox ash dev-tools/tests/local/boot_installer_settings_test.sh`.
+Pass a local MAIN `settings/settings.json` path to either test invocation to
+exercise migration from MAIN to the checkout package defaults. A preserve
+install uses the shared scalar merge in the private package stage, retains
+the saved file's ownership and mode, and applies the selected SSH values.
+Hardware detection runs after activation. Tarball mode selects preservation
+when an existing installation is detected. Activation copies the completed
+candidate under a temporary name and publishes it through the existing
+installer lifecycle.
+
 For owner mutation changes, run
 `sh dev-tools/tests/local/owner_mutation_concurrency_test.sh`.
 It starts concurrent ordinary, cached Recovery, and standalone Repair workers

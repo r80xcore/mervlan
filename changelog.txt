@@ -5,6 +5,13 @@ Merged Pull Requests:
 - #61: Fix /tmp NVRAM inventory temp-file leak and prune stale orphans.
   Big thanks to agnithin for the testing and contribution.
 
+Documented: Existing hardware support (#53, #54, #58)
+- Listed the GT-AXE11000 in HELP.md with five LAN ports (#53). Its existing
+  profile and the four-port RT-AX68U profile match the submitted mappings (#54).
+- The verified DSL-AX82U profile uses three VLAN-capable LAN interfaces
+  (`eth2 eth1 eth0`) and WAN `eth3`. The alternative mapping in #58 is pending
+  reporter confirmation.
+
 Fixed: Disabled guest network handling and AP Isolation (#59)
 - Fixed Apply failures when a guest SSID is configured across multiple wireless bands but disabled on one or more bands.
 - Explicitly disabled guest interfaces no longer trigger unnecessary interface appearance timeouts or failed AP Isolation operations.
@@ -51,6 +58,17 @@ Fixed: Node boot, synchronization, and SSH handling
 - Corrected SSH key detection on nodes so locally detected key availability no longer modifies the synchronized MAIN SSH configuration flag.
 - Corrected NODE settings file permissions during full and settings-only synchronization.
 - Boot-state reconciliation now avoids unnecessary settings file rewrites when the saved boot state already matches the requested state, reducing unnecessary writes to JFFS.
+
+Improved: Settings integrity and configuration reliability
+- Consolidated JSON settings writers to validate complete configuration documents before atomic publication.
+- Prevented incomplete or invalid settings writes from replacing existing configurations.
+- Improved property insertion, special-character handling, and preservation of unrelated settings, file ownership, and permissions.
+- Unchanged settings values no longer trigger unnecessary file replacement.
+- Improved installer settings staging while preserving existing migration and hardware detection behavior.
+- Fixed public settings symlink handling during boot and node synchronization.
+- Execute Nodes now verifies the complete received settings before publication, eliminating redundant SSH verification sessions.
+- Full Sync now validates the completed settings and confirms the actual node identity before activation.
+- Reduced duplicated configuration-management code and unnecessary filesystem operations.
 
 Improved: Logging, diagnostics, and progress reporting
 - Increased VLAN Manager log retention from 2,000 to 10,000 lines and from 1 MiB to 2 MiB, preserving more diagnostic history for troubleshooting.

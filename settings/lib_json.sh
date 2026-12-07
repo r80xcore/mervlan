@@ -12,10 +12,10 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: lib_json.sh || version="0.58"                         #
+#                - File: lib_json.sh || version="0.59"                         #
 # ============================================================================ #
 # - Purpose:    Provide shared JSON helpers for MerVLAN settings files.        #
-#               Only touch values, never key names or other structure.         #
+#               Keep unrelated settings and structure intact.                 #
 # ============================================================================ #
 
 [ -n "${LIB_JSON_LOADED:-}" ] && return 0 2>/dev/null
@@ -26,21 +26,7 @@
 
 ensure_json_store() {
     # ensure_json_store [file] [defaults]
-    # Create the containing directory and seed the JSON file if missing/empty.
-    local file="${1:-$SETTINGS_FILE}" defaults="${2:-}" dir
-
-    dir=$(dirname "$file")
-    mkdir -p "$dir" 2>/dev/null || return 1
-
-    if [ ! -s "$file" ]; then
-        if [ -n "$defaults" ]; then
-            printf '%s\n' "$defaults" > "$file" || return 1
-        else
-            printf '{\n}\n' > "$file" || return 1
-        fi
-    fi
-
-    return 0
+    _json_update_store "${1:-$SETTINGS_FILE}" "${2:-}" seed "" "" "" "" || return 1
 }
 
 json_escape_string() {
@@ -53,81 +39,7 @@ json_escape_string() {
 
 json_set_flag() {
     # json_set_flag <key> <value> [file] [defaults]
-    # Only change the value of "key": "value".
-    # If key exists: in-place sed replacement of the value.
-    # If key does not exist: append a new row before the closing '}'.
-    local key="$1"
-    local value="$2"
-    local file="${3:-$SETTINGS_FILE}"
-    local defaults="${4:-}"
-    local json_value sed_value script tmp
-
-    [ -n "$key" ] || return 1
-
-    ensure_json_store "$file" "$defaults" || return 1
-
-    json_value=$(json_escape_string "$value")
-    sed_value=$(printf '%s' "$json_value" | sed 's/\\/\\\\/g; s/&/\\&/g')
-
-    if grep -q "\"$key\""[[:space:]]*: "$file" 2>/dev/null; then
-        script="${file}.sed.$$"
-        printf 's/"%s"[[:space:]]*:[[:space:]]*"[^"]*"/"%s": "%s"/\n' "$key" "$key" "$sed_value" > "$script" || {
-            rm -f "$script"
-            return 1
-        }
-        if ! sed -i -f "$script" "$file" 2>/dev/null; then
-            rm -f "$script"
-            return 1
-        fi
-        rm -f "$script"
-        return 0
-    fi
-
-    if grep -q '"[^"]\+"' "$file" 2>/dev/null; then
-        tmp="${file}.tmp.$$"
-        JSON_SET_FLAG_VALUE="$json_value" \
-        awk -v key="$key" '
-            BEGIN {
-                value = ENVIRON["JSON_SET_FLAG_VALUE"]
-                last_prop = -1
-            }
-            {
-                lines[NR] = $0
-                if ($0 ~ /"[^"]+"[[:space:]]*:[[:space:]]*"[^"]*"[[:space:]]*(,)?[[:space:]]*$/) {
-                    last_prop = NR
-                }
-            }
-            END {
-                if (last_prop == -1) {
-                    printf "{\n  \"%s\": \"%s\"\n}\n", key, value
-                    exit
-                }
-
-                for (i = 1; i < last_prop; i++) {
-                    print lines[i]
-                }
-
-                line = lines[last_prop]
-                sub(/[[:space:]]*$/, "", line)
-                if (line !~ /,$/) {
-                    line = line ","
-                }
-                print line
-
-                printf "  \"%s\": \"%s\"\n", key, value
-
-                for (i = last_prop + 1; i <= NR; i++) {
-                    print lines[i]
-                }
-            }
-        ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
-
-        mv "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
-        return 0
-    fi
-
-    printf '{\n  "%s": "%s"\n}\n' "$key" "$json_value" > "$file" || return 1
-    return 0
+    [ -n "$1" ] && _json_update_store "${3:-$SETTINGS_FILE}" "${4:-}" scalar "" "" "$1" "$2" || return 1
 }
 
 json_get_flag() {
@@ -288,107 +200,9 @@ json_get_section_value() {
 
 json_set_section_value() {
     # json_set_section_value <section> <key> <value> [file]
-    # Update or insert a key inside a one-level nested section (upsert behavior).
-    section="$1"
-    key="$2"
-    value="$3"
-    file="${4:-$SETTINGS_FILE}"
-    tmp="${file}.tmp.$$"
-    esc_value=""
-
-    [ -n "$section" ] || return 1
-    [ -n "$key" ] || return 1
-    ensure_json_store "$file" || return 1
-
-    esc_value=$(json_escape_string "$value")
-
-    awk -v sec="$section" -v key="$key" -v val="$esc_value" '
-        function count_braces(s,   t){
-            t=s
-            gsub(/[^{}]/, "", t)
-            return gsub(/\{/, "&", t) - gsub(/\}/, "&", t)
-        }
-        BEGIN { in_sec=0; depth=0; sec_depth=0; replaced=0; pending_line=""; has_content=0 }
-        {
-            line=$0
-
-            if (!in_sec && line ~ ("\""sec"\"[[:space:]]*:[[:space:]]*\\{")) {
-                in_sec=1
-                sec_depth=depth + count_braces(line)
-                print line
-                depth = depth + count_braces(line)
-                next
-            }
-
-            if (in_sec && !replaced) {
-                # Match string values: "KEY": "VALUE"
-                if (line ~ ("\""key"\"[[:space:]]*:[[:space:]]*\"")) {
-                    gsub("\""key"\"[[:space:]]*:[[:space:]]*\"[^\"]*\"", "\""key"\": \""val"\"", line)
-                    replaced=1
-                }
-                # Also match numeric values: "KEY": 123
-                else if (line ~ ("\""key"\"[[:space:]]*:[[:space:]]*[0-9]")) {
-                    gsub("\""key"\"[[:space:]]*:[[:space:]]*[0-9]+", "\""key"\": \""val"\"", line)
-                    replaced=1
-                }
-            }
-
-            # Detect section closing: depth drops below sec_depth
-            new_depth = depth + count_braces(line)
-            if (in_sec && new_depth < sec_depth) {
-                # Insert key before the closing brace if not replaced
-                if (!replaced) {
-                    # Print pending line with comma added if it has content
-                    if (pending_line != "") {
-                        # Add comma if the pending line doesnt already end with one
-                        if (pending_line !~ /,[[:space:]]*$/) {
-                            sub(/[[:space:]]*$/, ",", pending_line)
-                        }
-                        print pending_line
-                    }
-                    # Insert new key-value (no trailing comma as its the last entry)
-                    printf "    \"%s\": \"%s\"\n", key, val
-                    replaced=1
-                    pending_line=""
-                } else if (pending_line != "") {
-                    print pending_line
-                    pending_line=""
-                }
-                in_sec=0
-                print line
-                depth = new_depth
-                next
-            }
-
-            # Buffer lines within section to handle comma insertion
-            if (in_sec) {
-                if (pending_line != "") {
-                    print pending_line
-                }
-                # Track if this line has actual key-value content
-                if (line ~ /"[^"]+":/) {
-                    has_content=1
-                }
-                pending_line=line
-            } else {
-                if (pending_line != "") {
-                    print pending_line
-                    pending_line=""
-                }
-                print line
-            }
-
-            depth = new_depth
-        }
-        END {
-            if (pending_line != "") print pending_line
-        }
-    ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
-
-    mv "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
-    return 0
+    [ -n "$1" ] && [ -n "$2" ] &&
+        _json_update_store "${4:-$SETTINGS_FILE}" "" scalar "$1" "" "$2" "$3" || return 1
 }
-
 
 json_get_section_int() {
     # json_get_section_int <section> <key> <file>
@@ -466,94 +280,9 @@ json_get_section2_value() {
 
 json_set_section2_value() {
     # json_set_section2_value <section1> <section2> <key> <value> [file]
-    # Update or insert a key inside an existing two-level nested section
-    # without touching unrelated keys. A missing section is a caller error;
-    # silently returning success would make settings migrations unreliable.
-    section1="$1"
-    section2="$2"
-    key="$3"
-    value="$4"
-    file="${5:-$SETTINGS_FILE}"
-    tmp="${file}.tmp.$$"
-    esc_value=""
-
-    [ -n "$section1" ] || return 1
-    [ -n "$section2" ] || return 1
-    [ -n "$key" ] || return 1
-    ensure_json_store "$file" || return 1
-
-    esc_value=$(json_escape_string "$value")
-
-    awk -v sec1="$section1" -v sec2="$section2" -v key="$key" -v val="$esc_value" '
-        function count_braces(s,   t){
-            t=s
-            gsub(/[^{}]/, "", t)
-            return gsub(/\{/, "&", t) - gsub(/\}/, "&", t)
-        }
-        BEGIN { in1=0; in2=0; depth=0; depth1=0; depth2=0; replaced=0; pending="" }
-        {
-            line=$0
-
-            if (!in1 && line ~ ("\""sec1"\"[[:space:]]*:[[:space:]]*\{")) {
-                in1=1
-                depth1=depth + count_braces(line)
-            }
-
-            if (in1 && !in2 && line ~ ("\""sec2"\"[[:space:]]*:[[:space:]]*\{")) {
-                in2=1
-                depth2=depth + count_braces(line)
-                print line
-                depth += count_braces($0)
-                next
-            }
-
-            if (in2) {
-                new_depth=depth + count_braces($0)
-                if (!replaced && line ~ ("\""key"\"[[:space:]]*:[[:space:]]*\"")) {
-                    gsub("\""key"\"[[:space:]]*:[[:space:]]*\"[^\"]*\"", "\""key"\": \""val"\"", line)
-                    replaced=1
-                }
-                if (new_depth < depth2) {
-                    if (!replaced) {
-                        if (pending != "") {
-                            if (pending !~ /,[[:space:]]*$/) sub(/[[:space:]]*$/, ",", pending)
-                            print pending
-                            pending=""
-                        }
-                        printf "      \"%s\": \"%s\"\n", key, val
-                        replaced=1
-                    } else if (pending != "") {
-                        print pending
-                        pending=""
-                    }
-                    print line
-                    depth=new_depth
-                    in2=0
-                    if (in1 && depth < depth1) in1=0
-                    next
-                }
-                if (replaced) {
-                    if (pending != "") { print pending; pending="" }
-                    print line
-                } else {
-                    if (pending != "") print pending
-                    pending=line
-                }
-                depth=new_depth
-                next
-            }
-
-            print line
-            depth += count_braces($0)
-            if (in1 && depth < depth1) in1=0
-        }
-        END { if (pending != "") print pending; if (!replaced) exit 1 }
-    ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
-
-    mv "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
-    return 0
+    [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] &&
+        _json_update_store "${5:-$SETTINGS_FILE}" "" scalar "$1" "$2" "$3" "$4" || return 1
 }
-
 
 json_get_section2_int() {
     # json_get_section2_int <section1> <section2> <key> <file>
@@ -663,70 +392,9 @@ json_get_section_array() {
     ' "$file" | head -1 | sed 's/[[:space:]]//g; s/"//g; s/,/ /g'
 }
 
-_json_build_array_literal() {
-    # _json_build_array_literal <items...>
-    # Emit a JSON array literal ["a","b",...] with proper escaping.
-    local first=1 out="[" v esc
-    for v in "$@"; do
-        esc=$(printf '%s' "$v" | sed 's/\\/\\\\/g; s/"/\\"/g')
-        if [ "$first" -eq 1 ]; then
-            out="$out\"$esc\""
-            first=0
-        else
-            out="$out, \"$esc\""
-        fi
-    done
-    out="$out]"
-    printf '%s' "$out"
-}
-
-
 json_set_array() {
     # json_set_array <key> <space-separated-values> [file] [defaults]
-    # Write "KEY": [ "v1", "v2", ... ] non-destructively.
-    local key="$1"
-    local vals="$2"
-    local file="${3:-$SETTINGS_FILE}"
-    local defaults="${4:-}"
-    local array_json script tmp
-
-    [ -n "$key" ] || return 1
-
-    ensure_json_store "$file" "$defaults" || return 1
-
-    # Build array literal from whitespace-separated values.
-    # shellcheck disable=SC2086
-    array_json=$(_json_build_array_literal $vals)
-
-    # If key exists in any form (string/number/array/object), replace its value
-    if grep -q "\"$key\"" "$file" 2>/dev/null; then
-        script="${file}.sed.$$"
-        # Replace any value after the colon for this key (covers arrays, strings, numbers)
-        # Pattern matches: [ ... ] or "..." or unquoted token until comma or closing brace
-        printf 's@"%s"[[:space:]]*:[[:space:]]*\(\[[^]]*\]\|"[^"]*"\|[^,}]*\)@"%s": %s@g\n' "$key" "$key" "$array_json" >"$script" || { rm -f "$script"; return 1; }
-        if ! sed -i -f "$script" "$file" 2>/dev/null; then
-            rm -f "$script"
-            return 1
-        fi
-        rm -f "$script"
-        return 0
-    fi
-
-    # Fallback: append a new "key": [ ... ] property near the end of the file.
-    tmp="${file}.tmp.$$"
-    awk -v k="$key" -v v="$array_json" '
-        BEGIN { inserted = 0 }
-        /\}/ {
-            if (!inserted) {
-                print "  \"" k "\": " v
-                inserted = 1
-            }
-        }
-        { print }
-    ' "$file" >"$tmp" || { rm -f "$tmp"; return 1; }
-
-    mv "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
-    return 0
+    [ -n "$1" ] && _json_update_store "${3:-$SETTINGS_FILE}" "${4:-}" array "" "" "$1" "$2" || return 1
 }
 
 
@@ -790,38 +458,28 @@ json_replace_hardware_section() {
     _jrh_hw_block=$(json_extract_hardware_section "$_jrh_src") || return 1
     [ -n "$_jrh_hw_block" ] || return 1
 
-    # Replace Hardware section in target
-    awk -v hw_block="$_jrh_hw_block" '
-        BEGIN { in_hw=0; depth=0; hw_depth=0; printed_hw=0 }
+    # Keep the destination delimiter. The source Hardware block may have
+    # been the last property, while the destination can have following keys.
+    JSON_HARDWARE_BLOCK="$_jrh_hw_block" awk '
+        BEGIN {
+            hw_block=ENVIRON["JSON_HARDWARE_BLOCK"]
+            sub(/,[[:space:]]*$/, "", hw_block)
+        }
         {
-            line = $0
+            line=$0
 
-            # Detect start of Hardware section in target
-            if (!in_hw && line ~ /"Hardware"[[:space:]]*:[[:space:]]*\{/) {
-                in_hw = 1
-                t = line; gsub(/[^{}]/, "", t)
-                hw_depth = gsub(/\{/, "&", t) - gsub(/\}/, "&", t)
-                depth = hw_depth
-                # Print the new Hardware block instead
-                if (!printed_hw) {
-                    print hw_block
-                    printed_hw = 1
-                }
-                next
-            }
-
+            if (!in_hw && line ~ /"Hardware"[[:space:]]*:[[:space:]]*\{/) in_hw=1
             if (in_hw) {
-                # Update depth
-                t = line; gsub(/[^{}]/, "", t)
+                t=line
+                gsub(/[^{}]/, "", t)
                 depth += gsub(/\{/, "&", t) - gsub(/\}/, "&", t)
-                # Skip lines until we exit Hardware section
                 if (depth <= 0) {
-                    in_hw = 0
+                    print hw_block (line ~ /}[[:space:]]*,[[:space:]]*$/ ? "," : "")
+                    in_hw=0
                 }
                 next
             }
 
-            # Print all non-Hardware lines
             print line
         }
     ' "$_jrh_tgt" > "$_jrh_tmp" || { rm -f "$_jrh_tmp"; return 1; }
@@ -1193,100 +851,337 @@ _json_contract_key_valid() {
 
 _json_contract_value_valid() {
     [ "${#1}" -le 4096 ] 2>/dev/null || return 1
+    case "$1" in *'
+'*) return 1 ;; esac
     printf '%s' "${1:-}" | LC_ALL=C grep -q '[[:cntrl:]]' 2>/dev/null && return 1
     return 0
 }
 
+_json_contract_path_valid() {
+    case "$1" in ''|*..*|*[!A-Za-z0-9_./-]*) return 2 ;; esac
+}
+
+_json_update_store() (
+    local file="$1" defaults="$2" edit="$3" dir source candidate work attempt rc
+    local metadata mode owner group actual actual_mode actual_owner actual_group ignored
+    local perms bits special digit bit
+    shift 3
+
+    case "$file" in /*|./*|../*) ;; *) file="./$file" ;; esac
+    # Decline both live and dangling leaf symlinks before reading or writing.
+    [ ! -L "$file" ] || return 3
+    source=""
+    if [ -f "$file" ]; then
+        if [ -s "$file" ]; then
+            [ "$edit" != seed ] || return 0
+            source="$file"
+        elif [ "$edit" = existing ]; then
+            return 2
+        fi
+    elif [ "$edit" = existing ]; then
+        return 1
+    elif [ -e "$file" ]; then
+        return 3
+    fi
+
+    # The parser checks the entire input, then renders only a validated edit.
+    # Require the final marker so a partial render cannot be published.
+    rc=0
+    candidate=$(_json_store_parse "$source" "$edit" "$defaults" "$@") || rc=$?
+    case "$rc" in
+        0) ;;
+        2) [ -n "$source" ] && return 2; return 3 ;;
+        4) return 0 ;;
+        *) return "$rc" ;;
+    esac
+    case "$candidate" in
+        *'
+MERV_JSON_COMPLETE') candidate=${candidate%'
+MERV_JSON_COMPLETE'} ;;
+        *) return 3 ;;
+    esac
+
+    dir=${file%/*}
+    [ -d "${dir:-/}" ] || mkdir -p "$dir" 2>/dev/null || return 3
+    # Use bounded exclusive creation. Subshells can have the same PID.
+    attempt=0
+    while :; do
+        work="$dir/.json.$$.$attempt"
+        if (umask 077; mkdir "$work") 2>/dev/null; then break; fi
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 10 ] || return 3
+    done
+    trap 'rm -rf "$work"' 0
+    trap 'exit 3' HUP INT TERM
+    printf '%s' "$candidate" > "$work/candidate" || return 3
+
+    if [ -f "$file" ]; then
+        # Read numeric ownership and mode with the existing portable ls form.
+        # Apply metadata in this private directory before the single rename.
+        metadata=$(LC_ALL=C ls -lnd "$file") || return 3
+        IFS=' ' read -r mode ignored owner group ignored <<EOF_META
+$metadata
+EOF_META
+        case "$mode" in -?????????) ;; *) return 3 ;; esac
+        case "$owner:$group" in :*|*:|*[!0-9:]*) return 3 ;; esac
+        actual=$(LC_ALL=C ls -lnd "$work/candidate") || return 3
+        IFS=' ' read -r actual_mode ignored actual_owner actual_group ignored <<EOF_META
+$actual
+EOF_META
+        if [ "$actual_mode $actual_owner $actual_group" != "$mode $owner $group" ]; then
+            if [ "$actual_owner $actual_group" != "$owner $group" ]; then
+                chown "$owner:$group" "$work/candidate" || return 3
+            fi
+            bits=${mode#-}
+            perms=
+            special=0
+            for bit in 4 2 1; do
+                digit=0
+                case "$bits" in r*) digit=4 ;; esac
+                case "$bits" in ?w*) digit=$((digit + 2)) ;; esac
+                case "$bits" in ??[xst]*) digit=$((digit + 1)) ;; esac
+                case "$bits" in ??[sStT]*) special=$((special + bit)) ;; esac
+                perms="$perms$digit"
+                bits=${bits#???}
+            done
+            chmod "$special$perms" "$work/candidate" || return 3
+            actual=$(LC_ALL=C ls -lnd "$work/candidate") || return 3
+            IFS=' ' read -r actual_mode ignored actual_owner actual_group ignored <<EOF_META
+$actual
+EOF_META
+            [ "$actual_mode $actual_owner $actual_group" = "$mode $owner $group" ] || return 3
+        fi
+    fi
+    [ ! -L "$file" ] && [ ! -d "$file" ] && mv -f "$work/candidate" "$file" || return 3
+)
+
 _json_contract_validate_file() {
-    _jcv_file="$1"
-    [ -f "$_jcv_file" ] && [ -s "$_jcv_file" ] || return 1
-    awk '
-        function add(t, v) { tok[++nt]=t; val[nt]=v }
-        function parse_value( t ) {
-            t=tok[pos]
-            if (t=="{") return parse_object()
-            if (t=="[") return parse_array()
-            if (t=="S") { pos++; return 1 }
-            if (t=="W") {
-                if (val[pos] ~ /^(true|false|null)$/ || val[pos] ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) { pos++; return 1 }
-            }
-            bad=1; return 0
+    [ -f "$1" ] && [ -s "$1" ] || return 1
+    _json_store_parse "$1" "" "" "" "" "" "" >/dev/null 2>&1 || return 1
+}
+
+_json_store_parse() {
+    # BusyBox awk can split records at NUL bytes. Map those bytes to invalid
+    # JSON and append a distinct EOF marker only after a successful full read.
+    {
+        if [ -n "$1" ]; then
+            tr '\000\002' '\001\001' < "$1" && printf '\002\n'
+        fi
+    } | JSON_STORE_SOURCE="$1" JSON_STORE_EDIT="$2" JSON_STORE_DEFAULTS="$3" \
+    JSON_STORE_SECTION="$4" JSON_STORE_SUBSECTION="$5" JSON_STORE_KEY="$6" \
+    JSON_STORE_VALUE="$7" LC_ALL=C awk '
+        function add(t, v, start, stop) {
+            tok[++nt]=t
+            val[nt]=v
+            if (edit!="") { first[nt]=start; last[nt]=stop }
         }
-        function parse_object( ok ) {
-            if (tok[pos]!="{") { bad=1; return 0 }
+        function parse_value( t, start, ok ) {
+            start=pos
+            t=tok[pos]
+            if (t=="{") ok=parse_object()
+            else if (t=="[") ok=parse_array()
+            else if (t=="S" || (t=="W" && (val[pos] ~ /^(true|false|null)$/ ||
+                     val[pos] ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/))) {
+                pos++
+                ok=1
+            }
+            if (edit!="") end[start]=pos-1
+            return ok
+        }
+        function parse_object() {
             pos++
             if (tok[pos]=="}") { pos++; return 1 }
             while (1) {
-                if (tok[pos]!="S") { bad=1; return 0 }
-                pos++
-                if (tok[pos] != ":") { bad=1; return 0 }
-                pos++
+                if (tok[pos]!="S" || tok[pos+1]!=":") return 0
+                pos+=2
                 if (!parse_value()) return 0
-                if (tok[pos]==",") {
-                    pos++
-                    if (tok[pos]=="}") { bad=1; return 0 }
-                    continue
-                }
                 if (tok[pos]=="}") { pos++; return 1 }
-                bad=1; return 0
+                if (tok[pos++]!=",") return 0
             }
         }
         function parse_array() {
-            if (tok[pos]!="[") { bad=1; return 0 }
             pos++
             if (tok[pos]=="]") { pos++; return 1 }
             while (1) {
                 if (!parse_value()) return 0
-                if (tok[pos]==",") {
-                    pos++
-                    if (tok[pos]=="]") { bad=1; return 0 }
-                    continue
-                }
                 if (tok[pos]=="]") { pos++; return 1 }
-                bad=1; return 0
+                if (tok[pos++]!=",") return 0
             }
         }
-        {
+        function tokenize(line, offset,    rest,n,c,i) {
             i=1
-            while (i<=length($0)) {
-                c=substr($0,i,1)
-                if (in_string) {
-                    if (unicode_left>0) {
-                        if (c !~ /^[0-9A-Fa-f]$/) bad=1
-                        unicode_left--
-                    } else if (escaped) {
-                        if (c=="u") unicode_left=4
-                        else if (c !~ /["\\\/bfnrt]/) bad=1
-                        escaped=0
-                    } else if (c=="\\") escaped=1
-                    else if (c=="\"") { in_string=0; add("S", "") }
-                    else if (c ~ /[[:cntrl:]]/) bad=1
-                    i++; continue
+            while (i<=length(line)) {
+                rest=substr(line,i)
+                c=substr(rest,1,1)
+                if (match(rest,/^[ \t\r]+/)) { i+=RLENGTH; continue }
+                if (c=="\"") {
+                    if (!match(rest,/^"([^"\\[:cntrl:]]|\\(["\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*"/)) return 0
+                    n=RLENGTH
+                    add("S", (edit!="" ? substr(rest,1,n) : ""), offset+i, offset+i+n-1)
+                } else if (index("{}[],:",c)) {
+                    n=1
+                    add(c,c,offset+i,offset+i)
+                } else {
+                    if (!match(rest,/^[-+0-9.eEtruefalsn]+/)) return 0
+                    n=RLENGTH
+                    add("W",substr(rest,1,n),offset+i,offset+i+n-1)
                 }
-                if (c ~ /[[:space:]]/) { i++; continue }
-                if (c=="\"") { in_string=1; i++; continue }
-                # BusyBox awk does not interpret the escaped bracket class
-                # consistently, so keep JSON punctuation as explicit tests.
-                if (c=="{" || c=="}" || c=="[" || c=="]" || c=="," || c==":") { add(c, c); i++; continue }
-                if (c ~ /[[:cntrl:]]/) { bad=1; i++; continue }
-                j=i
-                while (j<=length($0)) {
-                    d=substr($0,j,1)
-                    if (d ~ /[[:space:]]/ || d=="{" || d=="}" || d=="[" || d=="]" || d=="," || d==":" || d=="\"") break
-                    if (d ~ /[[:cntrl:]]/) bad=1
-                    j++
-                }
-                if (j==i) { bad=1; i++; continue }
-                add("W", substr($0,i,j-i)); i=j
+                i+=n
             }
+            return 1
         }
-        END {
-            if (in_string || escaped || unicode_left>0 || bad || nt<1 || tok[1]!="{") exit 1
+        function quote(s,    out,c) {
+            out="\""
+            while (match(s,/["\\[:cntrl:]]/)) {
+                out=out substr(s,1,RSTART-1)
+                c=substr(s,RSTART,1)
+                s=substr(s,RSTART+1)
+                if (c=="\"" || c=="\\") out=out "\\" c
+                else if (c=="\n") out=out "\\n"
+                else if (c=="\r") out=out "\\r"
+                else if (c=="\t") out=out "\\t"
+                else if (c=="\b") out=out "\\b"
+                else if (c=="\f") out=out "\\f"
+                else exit 2
+            }
+            return out s "\""
+        }
+        function hex4(s,    i,n) {
+            for (i=1; i<=4; i++) n=n*16+index("0123456789abcdef",substr(s,i,1))-1
+            return n
+        }
+        function utf8(n) {
+            if (n<128) return sprintf("%c",n)
+            if (n<2048) return sprintf("%c%c",192+int(n/64),128+n%64)
+            if (n<65536) return sprintf("%c%c%c",224+int(n/4096),128+int(n/64)%64,128+n%64)
+            return sprintf("%c%c%c%c",240+int(n/262144),128+int(n/4096)%64,128+int(n/64)%64,128+n%64)
+        }
+        # Compare escaped and literal spellings of a member name.
+        function key_name(s,    i,c,h,n,low,out) {
+            if (!index(s,"\\")) return s
+            for (i=2; i<length(s); i++) {
+                c=substr(s,i,1)
+                if (c=="\\") {
+                    c=substr(s,++i,1)
+                    if (c=="u") {
+                        h=tolower(substr(s,i+1,4))
+                        n=hex4(h)
+                        i+=4
+                        if (n>=55296 && n<=56319 && substr(s,i+1,2)=="\\u") {
+                            low=hex4(tolower(substr(s,i+3,4)))
+                            if (low>=56320 && low<=57343) {
+                                n=65536+(n-55296)*1024+low-56320
+                                i+=6
+                            }
+                        }
+                        if (n==8 || n==9 || n==10 || n==12 || n==13) {
+                            out=out substr(quote(sprintf("%c",n)),2,2)
+                            continue
+                        }
+                        if (n<32 || n==127 || (n>=55296 && n<=57343)) {
+                            out=out "\\u" h
+                            continue
+                        }
+                        c=utf8(n)
+                        if (c=="\"" || c=="\\") c="\\" c
+                    } else if (c!="/") c="\\" c
+                }
+                out=out c
+            }
+            return "\"" out "\""
+        }
+        function member(obj, name,    k, found) {
+            if (tok[obj]!="{") return 0
+            for (k=obj+1; k<end[obj]; k=end[k+2]+2) {
+                if (val[k]!=name && (!index(val[k],"\\") || key_name(val[k])!=name)) continue
+                if (found) exit 2
+                found=k+2
+            }
+            return found
+        }
+        function render(    obj,target,k,section,subsection,name,depth,literal,s,n,i,from,to,closing,indent) {
+            obj=1
+            section=ENVIRON["JSON_STORE_SECTION"]
+            subsection=ENVIRON["JSON_STORE_SUBSECTION"]
+            name=quote(ENVIRON["JSON_STORE_KEY"])
+            if (section!="") {
+                depth=1
+                obj=member(obj,quote(section))
+                if (subsection!="") { depth=2; obj=member(obj,quote(subsection)) }
+                if (tok[obj]!="{") exit 1
+            }
+            target=member(obj,name)
+            if (section=="" && !target) {
+                # Flat callers also edit existing keys in consolidated settings.
+                # Ignore nested containers with the same name (e.g. Nodes.NODE1).
+                for (k=2; k<=nt; k++) {
+                    if (tok[k]!="S" || tok[k+1]!=":" ||
+                        tok[k+2]=="{" || (tok[k+2]=="[" && edit!="array")) continue
+                    if (val[k]!=name && (!index(val[k],"\\") || key_name(val[k])!=name)) continue
+                    if (target) exit 2
+                    target=k+2
+                }
+            }
+            if (edit=="existing" && !target) exit 1
+            s=ENVIRON["JSON_STORE_VALUE"]
+            if (edit=="array") {
+                n=split(s,items,/[ \t\r\n]+/)
+                literal="["
+                for (i=1; i<=n; i++) {
+                    if (items[i]=="") continue
+                    if (literal!="[") literal=literal ", "
+                    literal=literal quote(items[i])
+                }
+                literal=literal "]"
+            } else {
+                if (tok[target]=="{" || tok[target]=="[") exit 2
+                literal=quote(s)
+            }
+            if (target) {
+                from=first[target]
+                to=last[end[target]]+1
+                if (source!="" && substr(doc,from,to-from)==literal) exit 4
+            } else {
+                closing=end[obj]
+                from=to=last[closing-1]+1
+                indent=substr("    ",1,2*depth)
+                literal=(closing==obj+1 ? "" : ",") "\n" indent "  " name ": " literal
+                if (!index(substr(doc,to,first[closing]-to),"\n")) literal=literal "\n" indent
+            }
+            # Keep all text outside the selected span. The replacement is a
+            # grammar production built from the requested value, including any
+            # required separator, so no second document parse is needed.
+            doc=substr(doc,1,from-1) literal substr(doc,to)
+        }
+        BEGIN {
+            source=ENVIRON["JSON_STORE_SOURCE"]
+            edit=ENVIRON["JSON_STORE_EDIT"]
+            if (source!="") {
+                while ((status=(getline line))>0) {
+                    eof=sub(/\002$/, "", line)
+                    if (line!="" || !eof) {
+                        if (!bad && !tokenize(line,length(doc))) bad=1
+                        if (!bad && edit!="") doc=doc line "\n"
+                    }
+                    if (eof) break
+                }
+                if (!eof || (getline line)!=0) exit 3
+            } else {
+                doc=ENVIRON["JSON_STORE_DEFAULTS"] "\n"
+                if (doc=="\n") doc="{}\n"
+                count=split(doc,lines,"\n")
+                offset=0
+                for (i=1; i<=count; i++) {
+                    if (!tokenize(lines[i],offset)) exit 2
+                    offset+=length(lines[i])+1
+                }
+            }
             pos=1
-            if (!parse_value() || bad || pos!=nt+1) exit 1
-            exit 0
+            if (bad || tok[1]!="{" || !parse_value() || pos!=nt+1) exit 2
+            if (edit!="" && edit!="seed") render()
+            if (edit!="") printf "%s\nMERV_JSON_COMPLETE\n",doc
         }
-    ' "$_jcv_file" >/dev/null 2>&1
+    '
 }
 
 # Public validation entry point for generated JSON artifacts.  Keep the
@@ -1330,35 +1225,6 @@ _json_contract_section2_key_present() {
     ' "$_jc2p_file" >/dev/null 2>&1
 }
 
-_json_contract_prepare() {
-    _jcp_file="$1"; _jcp_defaults="${2:-}"
-    case "$_jcp_file" in ''|*..*|*[!A-Za-z0-9_./-]*) return 2 ;; esac
-    _jcp_dir=${_jcp_file%/*}; [ "$_jcp_dir" = "$_jcp_file" ] && _jcp_dir=.
-    mkdir -p "$_jcp_dir" 2>/dev/null || return 3
-    _jcp_tmp="$_jcp_file.contract.$$"
-    rm -f "$_jcp_tmp" 2>/dev/null || return 3
-    if [ -e "$_jcp_file" ]; then
-        [ -f "$_jcp_file" ] || return 3
-        _json_contract_validate_file "$_jcp_file" || { _jcp_rc=$?; return 2; }
-        cp -p "$_jcp_file" "$_jcp_tmp" 2>/dev/null || return 3
-    else
-        : > "$_jcp_tmp" || return 3
-    fi
-    ensure_json_store "$_jcp_tmp" "$_jcp_defaults" || { rm -f "$_jcp_tmp"; return 3; }
-    _json_contract_validate_file "$_jcp_tmp" || { rm -f "$_jcp_tmp"; return 3; }
-    return 0
-}
-
-_json_contract_commit() {
-    _jcc_file="$1"; _jcc_tmp="$2"
-    [ -s "$_jcc_tmp" ] || { rm -f "$_jcc_tmp"; return 3; }
-    _json_contract_validate_file "$_jcc_tmp" || { rm -f "$_jcc_tmp"; return 3; }
-    chmod 644 "$_jcc_tmp" 2>/dev/null || { rm -f "$_jcc_tmp"; return 3; }
-    mv -f "$_jcc_tmp" "$_jcc_file" 2>/dev/null || { rm -f "$_jcc_tmp"; return 3; }
-    _json_contract_validate_file "$_jcc_file" || return 3
-    return 0
-}
-
 json_get_scalar_ext() {
     _jge_key="$1"; _jge_file="$2"
     _json_contract_key_valid "$_jge_key" || return 2
@@ -1393,48 +1259,26 @@ json_get_section2_value_ext() {
 }
 
 json_set_flag_ext() {
-    _jsfe_key="$1"; _jsfe_value="$2"; _jsfe_file="${3:-$SETTINGS_FILE}"; _jsfe_defaults="${4:-}"
-    _json_contract_key_valid "$_jsfe_key" || return 2
-    _json_contract_value_valid "$_jsfe_value" || return 2
-    _json_contract_prepare "$_jsfe_file" "$_jsfe_defaults" || return $?
-    json_set_flag "$_jsfe_key" "$_jsfe_value" "$_jcp_tmp" "$_jsfe_defaults" || { rm -f "$_jcp_tmp"; return 3; }
-    grep -Eq "\"$_jsfe_key\"[[:space:]]*:" "$_jcp_tmp" 2>/dev/null || { rm -f "$_jcp_tmp"; return 3; }
-    _jsfe_observed=$(json_get_scalar "$_jsfe_key" "$_jcp_tmp" 2>/dev/null) || { rm -f "$_jcp_tmp"; return 3; }
-    [ "$_jsfe_observed" = "$_jsfe_value" ] || { rm -f "$_jcp_tmp"; return 3; }
-    _json_contract_commit "$_jsfe_file" "$_jcp_tmp"
+    local file="${3:-$SETTINGS_FILE}"
+    _json_contract_key_valid "$1" && _json_contract_value_valid "$2" &&
+        _json_contract_path_valid "$file" || return 2
+    if [ -f "$file" ] && [ ! -s "$file" ]; then return 2; fi
+    _json_update_store "$file" "${4:-}" scalar "" "" "$1" "$2"
 }
 
 json_set_section_value_ext() {
-    _jsse_section="$1"; _jsse_key="$2"; _jsse_value="$3"; _jsse_file="${4:-$SETTINGS_FILE}"
-    _json_contract_key_valid "$_jsse_section" || return 2
-    _json_contract_key_valid "$_jsse_key" || return 2
-    _json_contract_value_valid "$_jsse_value" || return 2
-    [ -f "$_jsse_file" ] || return 1
-    _json_contract_validate_file "$_jsse_file" || return 2
-    _json_contract_section_key_present "$_jsse_section" "$_jsse_key" "$_jsse_file" || return 1
-    _json_contract_prepare "$_jsse_file" || return $?
-    json_set_section_value "$_jsse_section" "$_jsse_key" "$_jsse_value" "$_jcp_tmp" || { rm -f "$_jcp_tmp"; return 3; }
-    _json_contract_section_key_present "$_jsse_section" "$_jsse_key" "$_jcp_tmp" || { rm -f "$_jcp_tmp"; return 3; }
-    _jsse_observed=$(json_get_section_value "$_jsse_section" "$_jsse_key" "$_jcp_tmp" 2>/dev/null) || { rm -f "$_jcp_tmp"; return 3; }
-    [ "$_jsse_observed" = "$_jsse_value" ] || { rm -f "$_jcp_tmp"; return 3; }
-    _json_contract_commit "$_jsse_file" "$_jcp_tmp"
+    local file="${4:-$SETTINGS_FILE}"
+    _json_contract_key_valid "$1" && _json_contract_key_valid "$2" &&
+        _json_contract_value_valid "$3" && _json_contract_path_valid "$file" || return 2
+    _json_update_store "$file" "" existing "$1" "" "$2" "$3"
 }
 
 json_set_section2_value_ext() {
-    _js2_section="$1"; _js2_subsection="$2"; _js2_key="$3"; _js2_value="$4"; _js2_file="${5:-$SETTINGS_FILE}"
-    _json_contract_key_valid "$_js2_section" || return 2
-    _json_contract_key_valid "$_js2_subsection" || return 2
-    _json_contract_key_valid "$_js2_key" || return 2
-    _json_contract_value_valid "$_js2_value" || return 2
-    [ -f "$_js2_file" ] || return 1
-    _json_contract_validate_file "$_js2_file" || return 2
-    _json_contract_section2_key_present "$_js2_section" "$_js2_subsection" "$_js2_key" "$_js2_file" || return 1
-    _json_contract_prepare "$_js2_file" || return $?
-    json_set_section2_value "$_js2_section" "$_js2_subsection" "$_js2_key" "$_js2_value" "$_jcp_tmp" || { rm -f "$_jcp_tmp"; return 3; }
-    _json_contract_section2_key_present "$_js2_section" "$_js2_subsection" "$_js2_key" "$_jcp_tmp" || { rm -f "$_jcp_tmp"; return 3; }
-    _js2_observed=$(json_get_section2_value "$_js2_section" "$_js2_subsection" "$_js2_key" "$_jcp_tmp" 2>/dev/null) || { rm -f "$_jcp_tmp"; return 3; }
-    [ "$_js2_observed" = "$_js2_value" ] || { rm -f "$_jcp_tmp"; return 3; }
-    _json_contract_commit "$_js2_file" "$_jcp_tmp"
+    local file="${5:-$SETTINGS_FILE}"
+    _json_contract_key_valid "$1" && _json_contract_key_valid "$2" &&
+        _json_contract_key_valid "$3" && _json_contract_value_valid "$4" &&
+        _json_contract_path_valid "$file" || return 2
+    _json_update_store "$file" "" existing "$1" "$2" "$3" "$4"
 }
 
 # merv_settings_merge_preserved — Merge scalar user settings into current

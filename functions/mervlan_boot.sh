@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: mervlan_boot.sh || version="0.72.10"                 #
+#              - File: mervlan_boot.sh || version="0.72.11"                 #
 # ============================================================================ #
 # - Purpose:    Manage MerVLAN Manager auto-start, service-event helper, and   #
 #               SSH propagation to nodes for fully automated VLAN management.  #
@@ -223,14 +223,14 @@ boot_settings_flag_count() {
 persist_boot_enabled_state() {
   local _pbes_value="$1" _pbes_count=0 _pbes_current=""
   if [ -s "$SETTINGS_FILE" ]; then
-    json_validate_file "$SETTINGS_FILE" || return 1
     _pbes_count=$(boot_settings_flag_count BOOT_ENABLED) || return 1
     [ "$_pbes_count" -le 1 ] || return 1
     _pbes_current=$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null) || return 1
   fi
   if [ "$_pbes_current" != "$_pbes_value" ]; then
     json_set_flag BOOT_ENABLED "$_pbes_value" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
-    [ "$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null)" = "$_pbes_value" ] || return 1
+  else
+    json_validate_file "$SETTINGS_FILE" || return 1
   fi
 
   # Current installs expose SETTINGS_FILE through a public symlink. Preserve
@@ -238,12 +238,18 @@ persist_boot_enabled_state() {
   # otherwise the Settings modal keeps reading a stale BOOT_ENABLED value.
   if [ -f "${PUBLIC_SETTINGS_FILE:-}" ] && [ ! -L "$PUBLIC_SETTINGS_FILE" ] && \
      ! cmp -s "$SETTINGS_FILE" "$PUBLIC_SETTINGS_FILE" 2>/dev/null; then
-    if cp "$SETTINGS_FILE" "$PUBLIC_SETTINGS_FILE" 2>/dev/null; then
-      chmod 644 "$PUBLIC_SETTINGS_FILE" 2>/dev/null || {
-        warn -c vlan,cli "Failed to set permissions on the public settings copy"
-        return 1
-      }
-    else
+    if ! (
+      _pbes_work="${PUBLIC_SETTINGS_FILE%/*}/.boot-settings.$$"
+      (umask 077; mkdir "$_pbes_work") || exit 1
+      trap 'rm -rf "$_pbes_work"' 0
+      trap 'exit 1' HUP INT TERM
+      # Keep the regular copy's own metadata while staging the canonical bytes.
+      cp -p "$PUBLIC_SETTINGS_FILE" "$_pbes_work/settings" &&
+        cat "$SETTINGS_FILE" > "$_pbes_work/settings" &&
+        cmp -s "$SETTINGS_FILE" "$_pbes_work/settings" &&
+        [ -f "$PUBLIC_SETTINGS_FILE" ] && [ ! -L "$PUBLIC_SETTINGS_FILE" ] &&
+        mv -f "$_pbes_work/settings" "$PUBLIC_SETTINGS_FILE"
+    ) 2>/dev/null; then
       warn -c vlan,cli "Failed to refresh the public settings copy after changing BOOT_ENABLED"
     fi
   fi

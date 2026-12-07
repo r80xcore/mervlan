@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: execute_nodes.sh || version="0.72.5"                  #
+#              - File: execute_nodes.sh || version="0.72.6"                  #
 # ============================================================================ #
 # - Purpose:    Execute the MerVLAN Manager on configured nodes via SSH using  #
 #               the settings defined in settings.json.                         #
@@ -585,261 +585,72 @@ ensure_remote_settings_dir() {
     fi
 }
 
-# ============================================================================ #
-# copy_settings_conf_to_node                                                   #
-# Transfer local settings.json to remote node's settings directory via SSH.    #
-# Uses atomic rename to avoid partial file reads. Preserves node's Hardware    #
-# section to avoid overwriting device-specific hardware detection values.      #
-# IS_NODE and NODE_ID are set separately by set_node_flags_remote().           #
-# ============================================================================ #
-execute_record_settings_expected() {
-    _erse_file="$1"
-    [ -f "$_erse_file" ] || return 1
-    _erse_size=$(wc -c < "$_erse_file" 2>/dev/null | tr -cd '0-9')
-    _erse_algo=""; _erse_digest=""
-    if merv_has sha256sum; then
-        _erse_algo=sha256
-        _erse_digest=$(sha256sum "$_erse_file" 2>/dev/null | awk '{print $1}')
-    elif merv_has md5sum; then
-        _erse_algo=md5
-        _erse_digest=$(md5sum "$_erse_file" 2>/dev/null | awk '{print $1}')
-    else
-        return 1
-    fi
-    case "$_erse_size:$_erse_digest" in *[!0-9A-Fa-f:]*|:*|*::*) return 1 ;; esac
-    _erse_expected="${MERV_NODE_JOB_DIR:-$TMPDIR}/settings.expected"
-    printf '%s\n%s\n%s\n' "$_erse_algo" "$_erse_size" "$_erse_digest" > "$_erse_expected" 2>/dev/null || return 1
-    chmod 600 "$_erse_expected" 2>/dev/null || return 1
-    EXEC_SETTINGS_EXPECTED_FILE="$_erse_expected"
-    return 0
-}
+# Verify the existing receiver temporary before publishing it on the node.
+execute_stream_settings() {
+    local node="$1" ip="$2" source="$3" target="$4" cmd receipt
+    case "$target" in /*) ;; *) return 1 ;; esac
+    case "$target" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+    mnj_settings_file_contract "$source" || return 1
 
-copy_settings_conf_to_node() {
-    node_id="$1"
-    node_ip="$2"
-    file_rel="settings/settings.json"
-    remote_path="$MERV_BASE/$file_rel"
-
-    info -c cli,vlan "Copying $file_rel to $node_ip"
-
-    # Ensure remote directory exists before copying
-    if ! ensure_remote_settings_dir "$node_id" "$node_ip"; then
-        return 1
-    fi
-
-    _cstn_tmp="$TMPDIR/settings_prepared_node${node_id}.$$"
-    _cstn_node_hw=""
-    _cstn_hw_file=""
-
-    _cstn_node_hw=$(merv_ssh_exec "$node_id" "$node_ip" "
-        if [ -f '$remote_path' ]; then
-            . '$MERV_BASE/settings/lib_json.sh' 2>/dev/null
-            json_extract_hardware_section '$remote_path' 2>/dev/null
-        fi
-    " 2>/dev/null)
-
-    if [ -n "$_cstn_node_hw" ] && echo "$_cstn_node_hw" | grep -q '"Hardware"'; then
-        _cstn_hw_file="$TMPDIR/node_hw_${node_id}.$$"
-        printf '%s\n' "$_cstn_node_hw" > "$_cstn_hw_file"
-    fi
-
-    if ! mnj_prepare_node_settings "$SETTINGS_FILE" "$node_id" "$_cstn_tmp" "$_cstn_hw_file"; then
-        error -c cli,vlan "✗ Failed to prepare node settings for NODE${node_id}"
-        rm -f "$_cstn_tmp" "$_cstn_hw_file" 2>/dev/null
-        return 1
-    fi
-
-    if merv_ssh_stream_file "$node_id" "$node_ip" "$_cstn_tmp" "$remote_path"; then
-        execute_record_settings_expected "$_cstn_tmp" || { rm -f "$_cstn_tmp" "$_cstn_hw_file" 2>/dev/null; return 1; }
-        info -c cli,vlan "✓ Copied $file_rel to $node_ip:$remote_path"
-        rm -f "$_cstn_tmp" "$_cstn_hw_file" 2>/dev/null
-        return 0
-    else
-        error -c cli,vlan "✗ Failed to copy $file_rel to $node_ip:$remote_path"
-        rm -f "$_cstn_tmp" "$_cstn_hw_file" 2>/dev/null
-        return 1
-    fi
-}
-
-# ============================================================================ #
-# verify_settings_conf_on_node                                                 #
-# Verify that settings.json was copied correctly to node. Check file exists,   #
-# is non-empty, and contains valid JSON structure. Since we preserve node-     #
-# specific values (Hardware, IS_NODE, NODE_ID) during copy, byte-level         #
-# comparison is not appropriate - just verify basic integrity.                 #
-# ============================================================================ #
-verify_settings_conf_on_node() {
-    node_id="$1"
-    node_ip="$2"
-    remote_file="$MERV_BASE/settings/settings.json"
-
-    # Verify file exists on remote node
-    if ! merv_ssh_exec "$node_id" "$node_ip" "test -f '$remote_file' && echo 'exists'" | grep -q "exists"; then
-        error -c cli,vlan "✗ settings.json not found on $node_ip at $remote_file"
-        return 1
-    fi
-
-    # Check file is non-empty and contains basic JSON structure
-    _vscon_check=$(merv_ssh_exec "$node_id" "$node_ip" "
-        if [ ! -s '$remote_file' ]; then
-            echo 'EMPTY'
-            exit 1
-        fi
-        
-        # Basic JSON validity: must have opening/closing braces and at least one key
-        if ! grep -q '^{' '$remote_file' 2>/dev/null; then
-            echo 'NO_OPENING_BRACE'
-            exit 1
-        fi
-        if ! grep -q '^}' '$remote_file' 2>/dev/null; then
-            echo 'NO_CLOSING_BRACE'
-            exit 1
-        fi
-        
-        # Count keys (should have multiple sections: General, SSH, Nodes, WiFi, VLAN, Hardware)
-        key_count=\$(grep -c '\"[^\"]*\"[[:space:]]*:' '$remote_file' 2>/dev/null || echo 0)
-        if [ \"\$key_count\" -lt 10 ]; then
-            echo \"TOO_FEW_KEYS \$key_count\"
-            exit 1
-        fi
-        
-        # Verify critical sections exist
-        if ! grep -q '\"General\"' '$remote_file' 2>/dev/null; then
-            echo 'MISSING_GENERAL'
-            exit 1
-        fi
-        if ! grep -q '\"VLAN\"' '$remote_file' 2>/dev/null; then
-            echo 'MISSING_VLAN'
-            exit 1
-        fi
-        
-        echo 'OK'
-    " 2>&1)
-
-    _vscon_result=$(echo "$_vscon_check" | tail -n 1 | tr -d '\r\n')
-    
-    if [ "$_vscon_result" = "OK" ]; then
-        info -c cli,vlan "✓ Verified settings.json on $node_ip (structure valid)"
-        return 0
-    elif echo "$_vscon_result" | grep -q "EMPTY"; then
-        error -c cli,vlan "✗ settings.json is empty on $node_ip"
-        return 1
-    elif echo "$_vscon_result" | grep -q "TOO_FEW_KEYS"; then
-        key_count=$(echo "$_vscon_result" | awk '{print $2}')
-        error -c cli,vlan "✗ settings.json appears incomplete on $node_ip (only $key_count keys found)"
-        return 1
-    elif echo "$_vscon_result" | grep -q "MISSING"; then
-        error -c cli,vlan "✗ settings.json missing critical sections on $node_ip: $_vscon_result"
-        return 1
-    else
-        warn -c cli,vlan "⚠️ Unable to verify settings.json on $node_ip (check: $_vscon_result)"
-        # Don't fail - file exists and was copied, verification just couldn't complete
-        return 0
-    fi
-}
-
-# ============================================================================ #
-# sync_settings_conf_for_node                                                  #
-# Orchestrate settings synchronization for a single node. Check JFFS status,   #
-# copy settings.json, and verify successful transfer.                          #
-# ============================================================================ #
-verify_settings_conf_on_node() {
-    _vsc_id="$1"; _vsc_ip="$2"; _vsc_remote="$MERV_BASE/settings/settings.json"
-    _vsc_expected="${EXEC_SETTINGS_EXPECTED_FILE:-${MERV_NODE_JOB_DIR:-$TMPDIR}/settings.expected}"
-    [ -s "$_vsc_expected" ] || { error -c cli,vlan "✗ No exact settings digest recorded for NODE${_vsc_id}"; return 1; }
-    _vsc_algo=$(sed -n '1p' "$_vsc_expected" 2>/dev/null)
-    _vsc_size=$(sed -n '2p' "$_vsc_expected" 2>/dev/null)
-    _vsc_digest=$(sed -n '3p' "$_vsc_expected" 2>/dev/null)
-    case "$_vsc_algo:$_vsc_size:$_vsc_digest" in sha256:[0-9]*:[0-9A-Fa-f]*|md5:[0-9]*:[0-9A-Fa-f]*) ;; *) return 1 ;; esac
-    _vsc_remote_result=$(merv_ssh_exec "$_vsc_id" "$_vsc_ip" "
-        f='$_vsc_remote'; a='$_vsc_algo';
-        test -s \"\$f\" || { echo 'MISSING'; exit 1; };
-        s=\$(wc -c < \"\$f\" 2>/dev/null | tr -cd '0-9');
-        if [ \"\$a\" = sha256 ] && type sha256sum >/dev/null 2>&1; then d=\$(sha256sum \"\$f\" 2>/dev/null | awk '{print \$1}');
-        elif [ \"\$a\" = md5 ] && type md5sum >/dev/null 2>&1; then d=\$(md5sum \"\$f\" 2>/dev/null | awk '{print \$1}');
-        else echo 'NO_DIGEST'; exit 1; fi;
-        case \"\$s:\$d\" in *[!0-9A-Fa-f:]*|:*|*::*) echo 'BAD_DIGEST'; exit 1 ;; esac;
-        printf 'OK|%s|%s|%s\\n' \"\$a\" \"\$s\" \"\$d\"
-    " 2>/dev/null | tail -n 1 | tr -d '\r\n')
-    _vsc_expected_result="OK|$_vsc_algo|$_vsc_size|$_vsc_digest"
-    [ "$_vsc_remote_result" = "$_vsc_expected_result" ] || { error -c cli,vlan "✗ Exact settings verification failed on NODE${_vsc_id}"; return 1; }
-    info -c cli,vlan "✓ Exact settings digest verified on NODE${_vsc_id}"
-    return 0
+    cmd="
+        target='$target'; temp=\"\$target.tmp.\$\$\";
+        trap 'rm -f \"\$temp\"' 0;
+        trap 'exit 1' 1 2 15;
+        cat > \"\$temp\" || exit 1;
+        size=\$(wc -c < \"\$temp\") || exit 1;
+        [ \"\${size##* }\" = '$MNJ_SETTINGS_SIZE' ] || exit 1;
+        algo='$MNJ_SETTINGS_ALGO';
+        if type \"\${algo}sum\" >/dev/null 2>&1; then
+            line=\$(\"\${algo}sum\" < \"\$temp\") || exit 1;
+            digest=\${line%% *};
+        else
+            line=\$(openssl dgst \"-\$algo\" < \"\$temp\") || exit 1;
+            digest=\${line##* };
+        fi;
+        [ \"\$digest\" = '$MNJ_SETTINGS_DIGEST' ] || exit 1;
+        [ ! -d \"\$target\" ] && mv -f \"\$temp\" \"\$target\" || exit 1;
+        printf 'SETTINGS_PUBLISHED\n'
+    "
+    # Let the SSH client read the file directly. The receiver rejects short
+    # streams even if a transport presents the incomplete input as clean EOF.
+    receipt=$(merv_ssh_stream_stdin "$node" "$ip" "$cmd" 2>/dev/null < "$source") || return 1
+    [ "$receipt" = SETTINGS_PUBLISHED ]
 }
 
 sync_settings_conf_for_node() {
-    node_id="$1"
-    node_ip="$2"
+    local node_id="$1" node_ip="$2"
+    local remote_path="$MERV_BASE/settings/settings.json"
+    local work="$MERV_NODE_JOB_DIR" prepared hardware node_hw rc=1
+    prepared="$work/settings.prepared"
+    hardware=""
 
-    # Verify JFFS is enabled on node (abort if not)
-    if ! ensure_jffs_ready "$node_id" "$node_ip"; then
+    ensure_jffs_ready "$node_id" "$node_ip" || return 1
+    ensure_remote_settings_dir "$node_id" "$node_ip" || return 1
+
+    node_hw=$(merv_ssh_exec "$node_id" "$node_ip" "
+        if [ -f '$remote_path' ]; then
+            . '$MERV_BASE/settings/lib_json.sh' 2>/dev/null || exit 1
+            json_extract_hardware_section '$remote_path' 2>/dev/null || {
+                grep -q '\"Hardware\"[[:space:]]*:' '$remote_path'
+                [ \"\$?\" -eq 1 ]
+            }
+        fi
+    " 2>/dev/null) || {
+        error -c cli,vlan "✗ Failed to read existing hardware on NODE${node_id}"
         return 1
+    }
+
+    [ -z "$node_hw" ] || hardware="$work/settings.hardware"
+    if { [ -z "$hardware" ] || printf '%s\n' "$node_hw" > "$hardware"; } &&
+       mnj_prepare_node_settings "$SETTINGS_FILE" "$node_id" "$prepared" "$hardware" &&
+       execute_stream_settings "$node_id" "$node_ip" "$prepared" "$remote_path"; then
+        info -c cli,vlan "✓ Published verified settings.json on NODE${node_id} ($node_ip)"
+        rc=0
+    else
+        error -c cli,vlan "✗ Failed to publish verified settings.json on NODE${node_id} ($node_ip)"
     fi
-
-    # Copy local settings.json to remote node
-    if ! copy_settings_conf_to_node "$node_id" "$node_ip"; then
-        return 1
-    fi
-
-    # Verify that settings.json transferred correctly
-    if ! verify_settings_conf_on_node "$node_id" "$node_ip"; then
-        return 1
-    fi
-
-    return 0
-}
-
-# set_node_flags_remote — Ensure IS_NODE=1 and NODE_ID are set on remote settings.json
-# Only writes if values are missing or incorrect (to avoid unnecessary file modifications)
-set_node_flags_remote() {
-    node_id="$1"
-    node_ip="$2"
-    node_flags=""
-    node_flag_value=""
-    node_id_value=""
-    remote_cmd="
-        SETTINGS_FILE='$MERV_BASE/settings/settings.json';
-        if [ ! -f \"\$SETTINGS_FILE\" ]; then
-            echo 'settings-missing' >&2
-            exit 1
-        fi
-        if [ ! -f '$MERV_BASE/settings/lib_json.sh' ]; then
-            echo 'lib-json-missing' >&2
-            exit 1
-        fi
-        . '$MERV_BASE/settings/lib_json.sh' 2>/dev/null || {
-            echo 'lib-json-load-failed' >&2
-            exit 1
-        }
-        
-        # Read current values
-        current_is_node=\$(json_get_flag IS_NODE '' \"\$SETTINGS_FILE\" 2>/dev/null)
-        current_node_id=\$(json_get_flag NODE_ID '' \"\$SETTINGS_FILE\" 2>/dev/null)
-        
-        # Only write if values are missing or incorrect
-        if [ \"\$current_is_node\" != \"1\" ]; then
-            json_set_flag IS_NODE 1 \"\$SETTINGS_FILE\" || exit 1
-        fi
-        if [ \"\$current_node_id\" != \"$node_id\" ]; then
-            json_set_flag NODE_ID \"$node_id\" \"\$SETTINGS_FILE\" || exit 1
-        fi
-        
-        # Return final values for verification
-        json_get_flag IS_NODE 0 \"\$SETTINGS_FILE\"
-        json_get_flag NODE_ID \"none\" \"\$SETTINGS_FILE\"
-    "
-
-    node_flags=$(merv_ssh_exec "$node_id" "$node_ip" "$remote_cmd")
-    node_flag_value=$(echo "$node_flags" | tail -n 2 | head -n 1 | tr -d '\r\n')
-    node_id_value=$(echo "$node_flags" | tail -n 1 | tr -d '\r\n')
-
-    if [ "$node_flag_value" = "1" ] && [ "$node_id_value" = "$node_id" ]; then
-        info -c cli,vlan "✓ Verified IS_NODE=1 and NODE_ID=$node_id on $node_ip"
-        return 0
-    fi
-
-    error -c cli,vlan "✗ Failed to verify IS_NODE/NODE_ID on $node_ip (IS_NODE='$node_flag_value', NODE_ID='$node_id_value')"
-    return 1
+    rm -f "$prepared" "$hardware" 2>/dev/null
+    return "$rc"
 }
 
 # Verify local settings.json exists before proceeding with any node operations
@@ -954,8 +765,7 @@ execute_prepare_job() {
     _epj_ip=$(merv_node_resolve_endpoint "$_epj_id" "$_epj_ip") || return 1
     merv_ssh_precheck "$_epj_id" "$_epj_ip" || return 1
     test_ssh_connection "$_epj_id" "$_epj_ip" || return 1
-    sync_settings_conf_for_node "$_epj_id" "$_epj_ip" || return 1
-    set_node_flags_remote "$_epj_id" "$_epj_ip" || return 1
+    sync_settings_conf_for_node "$_epj_id" "$_epj_ip"
 }
 execute_launch_job() { execute_vlan_manager_on_node "$1" "$2"; }
 execute_status_job() { verify_node_completion "$1" "$2"; }
@@ -1046,7 +856,7 @@ execute_supervise_local_manager() {
 
 # ============================================================================ #
 #                      MAIN NODE EXECUTION LOOP                                #
-# Phase 1: Prepare nodes (connectivity, sync settings, set flags)              #
+# Phase 1: Prepare nodes (connectivity and verified settings publication)      #
 # Phase 2: Execute VLAN manager on all nodes in parallel                       #
 # Phase 3: Verify completion of all nodes before proceeding                    #
 # ============================================================================ #

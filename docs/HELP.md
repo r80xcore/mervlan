@@ -1377,6 +1377,7 @@ MerVLAN includes built-in hardware profiles for a growing range of Asuswrt-Merli
 | GT-AX6000 | 5 | |
 | GT-AX11000 | 5 | |
 | GT-AX11000 Pro | 5 | |
+| GT-AXE11000 | 5 | |
 | GT-AXE16000 | 6 | |
 | GT-BE98 | 3 | LAN1–LAN4 share the 2.5G LAN1 interface; LAN5 and LAN6 are separate |
 | RT-AC86U | 4 | |

@@ -45,7 +45,7 @@ grep -Fq 'pre-admission staging workspace cleanup failed' "$INSTALL" ||
 HELPERS="$WORK/helpers.sh"
 : >"$HELPERS"
 for helper in \
-  cleanup_install_download_work install_pre_admission_stage_failure \
+  install_path_present cleanup_install_download_work install_pre_admission_stage_failure \
   install_pre_admission_exit_handler install_activation_failure \
   install_activate_staged_package install_stage_target_before_admission; do
     extract_function "$INSTALL" "$helper" "$WORK/$helper.sh" || fail "extract $helper"
@@ -106,8 +106,15 @@ if HELPERS="$HELPERS" sh -c '
 '; then :; else fail 'cohort diagnostic fixture failed'; fi
 printf 'PASS: staged cohort revalidation failure is attributable\n'
 
+seed_settings_fixture() {
+  mkdir -p "$1/stage/settings" "$1/active"
+  printf '%s\n' '{}' > "$1/stage/settings/settings.json"
+  printf '%s\n' '{"candidate":true}' > "$1/stage/settings/.install-candidate"
+}
+
 # Both activation copy mechanisms failing is distinct from validation failure.
-TEST_ROOT="$WORK/copy-failure"; mkdir -p "$TEST_ROOT/stage" "$TEST_ROOT/active"
+TEST_ROOT="$WORK/copy-failure"; seed_settings_fixture "$TEST_ROOT"
+mkdir "$TEST_ROOT/install.2"
 if TEST_ROOT="$TEST_ROOT" HELPERS="$HELPERS" sh -c '
   . "$HELPERS" || exit 1
   MODE=full; INSTALL_STAGED_READY=1
@@ -126,7 +133,8 @@ printf 'PASS: activation copy failure identifies both copy paths\n'
 
 # A complete copy followed by active-tree validation failure is reported
 # separately, and no cleanup is mistaken for validation success.
-TEST_ROOT="$WORK/validation-failure"; mkdir -p "$TEST_ROOT/stage" "$TEST_ROOT/active"
+TEST_ROOT="$WORK/validation-failure"; seed_settings_fixture "$TEST_ROOT"
+mkdir "$TEST_ROOT/install.3"
 printf package >"$TEST_ROOT/stage/install.sh"
 if TEST_ROOT="$TEST_ROOT" HELPERS="$HELPERS" sh -c '
   . "$HELPERS" || exit 1
@@ -144,7 +152,8 @@ if TEST_ROOT="$TEST_ROOT" HELPERS="$HELPERS" sh -c '
 printf 'PASS: activated-tree validation failure is attributable\n'
 
 # Cleanup failure remains a hard failure after a valid activation.
-TEST_ROOT="$WORK/cleanup-failure"; mkdir -p "$TEST_ROOT/stage" "$TEST_ROOT/active"
+TEST_ROOT="$WORK/cleanup-failure"; seed_settings_fixture "$TEST_ROOT"
+mkdir "$TEST_ROOT/install.4"
 printf package >"$TEST_ROOT/stage/install.sh"
 if TEST_ROOT="$TEST_ROOT" HELPERS="$HELPERS" sh -c '
   . "$HELPERS" || exit 1

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.12"                     #
+#             - File: sync_nodes.sh || version="0.72.14"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -1077,47 +1077,38 @@ copy_file_to_node() {
         _cfn_remote_settings="$REMOTE_ACTIVE_MERV_BASE/settings/settings.json"
         _cfn_remote_lib="$REMOTE_ACTIVE_MERV_BASE/settings/lib_json.sh"
         _cfn_remote_hw=$(merv_ssh_exec "$node_id" "$node_ip" "
-            if [ -f '$_cfn_remote_settings' ] && [ -f '$_cfn_remote_lib' ]; then
-                . '$_cfn_remote_lib' 2>/dev/null
-                json_extract_hardware_section '$_cfn_remote_settings' 2>/dev/null
+            if [ -f '$_cfn_remote_settings' ]; then
+                . '$_cfn_remote_lib' 2>/dev/null || exit 1
+                json_extract_hardware_section '$_cfn_remote_settings' 2>/dev/null || {
+                    grep -q '\"Hardware\"[[:space:]]*:' '$_cfn_remote_settings'
+                    [ \"\$?\" -eq 1 ]
+                }
             fi
-        " 2>/dev/null || printf '')
-        if [ -n "$_cfn_remote_hw" ] && echo "$_cfn_remote_hw" | grep -q '"Hardware"'; then
-            _cfn_node_hw_src=$(sync_job_tmp_path "remote_hw_node${node_id}")
-            printf '%s\n' "$_cfn_remote_hw" > "$_cfn_node_hw_src" 2>/dev/null
-        fi
-
-        if ! mnj_prepare_node_settings "$MERV_BASE/$file" "$node_id" "$_cfn_tmp" "$_cfn_node_hw_src"; then
-            error -c cli,vlan "✗ Failed to prepare node settings for NODE${node_id}"
-            rm -f "$_cfn_tmp" "$_cfn_node_hw_src" 2>/dev/null
+        " 2>/dev/null) || {
+            error -c cli,vlan "✗ Failed to read existing hardware on NODE${node_id}"
             return 1
-        fi
-        rm -f "$_cfn_node_hw_src" 2>/dev/null
-
-        # Stream prepared file via SSH
-        if merv_ssh_stream_file "$node_id" "$node_ip" "$_cfn_tmp" "$remote_path"; then
-            _cfn_exp_size=$(wc -c < "$_cfn_tmp" 2>/dev/null | tr -cd '0-9')
-            _cfn_exp_algo=""; _cfn_exp_digest=""
-            if merv_has sha256sum; then
-                _cfn_exp_algo=sha256; _cfn_exp_digest=$(sha256sum "$_cfn_tmp" 2>/dev/null | awk '{print $1}')
-            elif merv_has md5sum; then
-                _cfn_exp_algo=md5; _cfn_exp_digest=$(md5sum "$_cfn_tmp" 2>/dev/null | awk '{print $1}')
-            else
-                error -c cli,vlan "✗ No local digest utility is available for settings verification"
-                rm -f "$_cfn_tmp" 2>/dev/null
+        }
+        if [ -n "$_cfn_remote_hw" ]; then
+            _cfn_node_hw_src=$(sync_job_tmp_path "remote_hw_node${node_id}")
+            if ! printf '%s\n' "$_cfn_remote_hw" > "$_cfn_node_hw_src"; then
+                rm -f "$_cfn_node_hw_src"
                 return 1
             fi
-            printf '%s\n%s\n%s\n' "$_cfn_exp_algo" "$_cfn_exp_size" "$_cfn_exp_digest" \
-                > "$(sync_expected_path "$node_id")" 2>/dev/null || return 1
-            chmod 600 "$(sync_expected_path "$node_id")" 2>/dev/null || return 1
-            info -c vlan "✓ Copied $file (prepared) to NODE${node_id} ($node_ip):$remote_path"
-            rm -f "$_cfn_tmp" 2>/dev/null
-            return 0
-        else
-            error -c cli,vlan "✗ Failed to copy $file to NODE${node_id} ($node_ip):$remote_path"
-            rm -f "$_cfn_tmp" 2>/dev/null
-            return 1
         fi
+
+        _cfn_expected=$(sync_expected_path "$node_id")
+        if mnj_prepare_node_settings "$MERV_BASE/$file" "$node_id" "$_cfn_tmp" "$_cfn_node_hw_src" &&
+           mnj_settings_file_contract "$_cfn_tmp" &&
+           (umask 077; printf '%s\n' "$MNJ_SETTINGS_ALGO" "$MNJ_SETTINGS_SIZE" "$MNJ_SETTINGS_DIGEST" > "$_cfn_expected") &&
+           merv_ssh_stream_file "$node_id" "$node_ip" "$_cfn_tmp" "$remote_path"; then
+            info -c vlan "✓ Copied $file (prepared) to NODE${node_id} ($node_ip):$remote_path"
+            rm -f "$_cfn_tmp" "$_cfn_node_hw_src"
+            return 0
+        fi
+
+        error -c cli,vlan "✗ Failed to prepare or copy $file to NODE${node_id} ($node_ip):$remote_path"
+        rm -f "$_cfn_tmp" "$_cfn_node_hw_src" "$_cfn_expected"
+        return 1
     fi
 
     # For all other files, copy as-is
@@ -1686,7 +1677,7 @@ set_remote_permissions_644() {
     merv_ssh_exec "$_srp_id" "$_srp_ip" "chmod 644 '$REMOTE_MERV_BASE/$_srp_file'" >/dev/null 2>&1
 }
 
-# set_node_flag_remote — Mark remote device as MerVLAN node via settings.json
+# set_node_flag_remote — Finish staged permissions and node identity, then validate settings
 set_node_flag_remote() {
     node_ip="$1"
     node_id="$2"
@@ -1717,10 +1708,29 @@ set_node_flag_remote() {
             echo 'lib-json-load-failed' >&2
             exit 1
         }
-        json_set_flag IS_NODE 1 \"\$SETTINGS_FILE\" || exit 1
-        json_set_flag NODE_ID \"$node_id\" \"\$SETTINGS_FILE\" || exit 1
-        json_get_flag IS_NODE 0 \"\$SETTINGS_FILE\"
-        json_get_flag NODE_ID \"none\" \"\$SETTINGS_FILE\"
+        general=0
+        if grep -q '\"General\"[[:space:]]*:' \"\$SETTINGS_FILE\"; then general=1; fi
+        ensure_node_flag() {
+            if [ \"\$general\" = 1 ]; then
+                [ \"\$(json_get_section_value General \"\$1\" \"\$SETTINGS_FILE\")\" = \"\$2\" ] ||
+                    json_set_section_value General \"\$1\" \"\$2\" \"\$SETTINGS_FILE\"
+            else
+                [ \"\$(json_get_flag \"\$1\" '' \"\$SETTINGS_FILE\")\" = \"\$2\" ] ||
+                    json_set_flag \"\$1\" \"\$2\" \"\$SETTINGS_FILE\"
+            fi
+        }
+        ensure_node_flag IS_NODE 1 || exit 1
+        ensure_node_flag NODE_ID '$node_id' || exit 1
+        json_validate_file \"\$SETTINGS_FILE\" || exit 1
+        if [ \"\$general\" = 1 ]; then
+            observed_is_node=\$(json_get_section_value General IS_NODE \"\$SETTINGS_FILE\") || exit 1
+            observed_node_id=\$(json_get_section_value General NODE_ID \"\$SETTINGS_FILE\") || exit 1
+        else
+            observed_is_node=\$(json_get_flag IS_NODE '' \"\$SETTINGS_FILE\") || exit 1
+            observed_node_id=\$(json_get_flag NODE_ID '' \"\$SETTINGS_FILE\") || exit 1
+        fi
+        [ \"\$observed_is_node\" = 1 ] && [ \"\$observed_node_id\" = '$node_id' ] || exit 1
+        printf '%s\n' \"\$observed_is_node\" \"\$observed_node_id\"
     "
 
     dbg_log "Setting IS_NODE flag remotely"
@@ -1736,7 +1746,7 @@ set_node_flag_remote() {
     node_id_value=$(echo "$node_flags" | tail -n 1 | tr -d '\r\n')
 
     if [ "$node_flag_value" = "1" ] && [ "$node_id_value" = "$node_id" ]; then
-        info -c vlan "✓ Set staged permissions, IS_NODE=1, and NODE_ID=$node_id on NODE${node_id} ($node_ip)"
+        info -c vlan "✓ Set staged permissions and verified IS_NODE=1 and NODE_ID=$node_id on NODE${node_id} ($node_ip)"
         return 0
     fi
 
@@ -2122,18 +2132,21 @@ activate_staged_node_settings_only() {
         pub_target=\"\$pub_dir/settings.json\";
         staged=\"$_asns_stage/settings/settings.json\";
         temp=\"\$target.sync.${_asns_id}.\$\$\";
+        pub_temp=\"\$pub_target.sync.${_asns_id}.\$\$\";
+        trap 'rm -f \"\$temp\" \"\$pub_temp\"' 0;
+        trap 'exit 1' 1 2 15;
+        umask 077;
         test -f \"\$staged\" || exit 21;
         mkdir -p \"\$base/settings\" 2>/dev/null || exit 23;
-        rm -f \"\$temp\" 2>/dev/null || :;
-        cp \"\$staged\" \"\$temp\" || exit 25;
-        chmod 600 \"\$temp\" 2>/dev/null || { rm -f \"\$temp\" 2>/dev/null || :; exit 25; };
-        test -s \"\$temp\" || { rm -f \"\$temp\" 2>/dev/null || :; exit 26; };
-        cmp -s \"\$staged\" \"\$temp\" || { rm -f \"\$temp\" 2>/dev/null || :; exit 27; };
-        mv \"\$temp\" \"\$target\" || { rm -f \"\$temp\" 2>/dev/null || :; exit 28; };
+        cp \"\$staged\" \"\$temp\" && chmod 600 \"\$temp\" || exit 25;
+        test -s \"\$temp\" || exit 26;
+        cmp -s \"\$staged\" \"\$temp\" || exit 27;
+        [ ! -d \"\$target\" ] && mv -f \"\$temp\" \"\$target\" || exit 28;
         cmp -s \"\$staged\" \"\$target\" || exit 29;
-        if [ -d \"\$pub_dir\" ]; then
-            cp \"\$target\" \"\$pub_target\" 2>/dev/null;
-            chmod 644 \"\$pub_target\" 2>/dev/null || :;
+        if [ -d \"\$pub_dir\" ] &&
+           ! { [ -L \"\$pub_target\" ] && [ \"\$pub_target\" -ef \"\$target\" ]; }; then
+            [ ! -d \"\$pub_target\" ] && cp \"\$target\" \"\$pub_temp\" &&
+                chmod 644 \"\$pub_temp\" && mv -f \"\$pub_temp\" \"\$pub_target\" || exit 30;
         fi;
         rm -rf \"$_asns_stage\" 2>/dev/null || :;
         echo STAGED_SETTINGS_OK;
@@ -2141,7 +2154,7 @@ activate_staged_node_settings_only() {
     "
     _asns_result=$(merv_ssh_exec "$_asns_id" "$_asns_ip" "$_asns_cmd" 2>/dev/null)
     _asns_rc=$?
-    if echo "$_asns_result" | grep -q STAGED_SETTINGS_OK; then
+    if [ "$_asns_rc" -eq 0 ] && printf '%s\n' "$_asns_result" | grep -qx STAGED_SETTINGS_OK; then
         return 0
     fi
     MERV_SSH_LAST_REASON="settings-activation-failed"
@@ -2314,8 +2327,8 @@ sync_node_worker() {
                     return 1
                 fi
             else
-                # Full sync marks the staged settings after all curated
-                # runtime files have been verified, then activates the tree.
+                # Full sync normalizes staged permissions and verifies the
+                # finished settings before activating the verified tree.
                 if ! set_node_flag_remote "$node_ip" "$node_id"; then
                     if ! cleanup_remote_stage "$node_ip" "$node_id" "$REMOTE_MERV_BASE" "$REMOTE_MERV_OLD"; then
                         error -c cli,vlan "Could not clean the failed NODE${node_id} staging tree"
