@@ -98,6 +98,11 @@ Fixed: Boot-time wireless and topology readiness
 - These protections apply only at boot; normal Apply, Sync, Heal, and the
   existing post-restart RC watcher are unchanged.
 
+Fixed: Boot Manager admission and cron registration
+- Fixed a startup race where concurrent cron registration could prevent the VLAN Manager from applying the configuration during boot.
+- Boot Manager now waits briefly for a legitimate competing action to complete while retaining existing maintenance and ownership checks.
+- Improved action-lock acquisition when a competing owner releases its lock during admission.
+
 Added: Development-only MAC Shield troubleshooting control
 - Developer Tools can temporarily disable or immediately restore MAIN MAC
   Shield enforcement without changing saved settings, node state, or the

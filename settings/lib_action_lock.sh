@@ -89,34 +89,48 @@ merv_action_lock_enter() {
   # The generic owner library performs atomic publication, dead/reused-owner
   # quarantine, and exact owner cleanup.  A zero retry budget keeps this
   # action mutex non-blocking, matching the historical dispatch contract.
-  merv_owner_lock_acquire "$_mal_lock" 0 0 mervlan_action >/dev/null 2>&1
-  _mal_rc=$?
-  if [ "$_mal_rc" -eq 0 ]; then
-    MERV_ACTION_LOCK_MODE=self
-    MERV_ACTION_LOCK_NONCE="${MERV_LOCK_NONCE:-}"
-    MERV_ACTION_LOCK_START="${MERV_LOCK_START:-}"
-    [ -n "$MERV_ACTION_LOCK_NONCE" ] && [ -n "$MERV_ACTION_LOCK_START" ] || {
-      MERV_ACTION_LOCK_MODE=none
-      MERV_ACTION_LOCK_LAST_FAILURE=action-lock-owner-unknown
-      return 4
-    }
-    MERV_ACTION_LOCK_OWNED=1
-    return 0
-  fi
+  _mal_try=0
+  while :; do
+    _mal_rc=0
+    merv_owner_lock_acquire "$_mal_lock" 0 0 mervlan_action >/dev/null 2>&1 || _mal_rc=$?
+    if [ "$_mal_rc" -eq 0 ]; then
+      MERV_ACTION_LOCK_MODE=self
+      MERV_ACTION_LOCK_NONCE="${MERV_LOCK_NONCE:-}"
+      MERV_ACTION_LOCK_START="${MERV_LOCK_START:-}"
+      [ -n "$MERV_ACTION_LOCK_NONCE" ] && [ -n "$MERV_ACTION_LOCK_START" ] || {
+        MERV_ACTION_LOCK_MODE=none
+        MERV_ACTION_LOCK_LAST_FAILURE=action-lock-owner-unknown
+        return 4
+      }
+      MERV_ACTION_LOCK_OWNED=1
+      return 0
+    fi
 
-  # Distinguish a known live/in-progress owner from malformed or inaccessible
-  # metadata.  Unknown owners fail closed and are never reclaimed here.
-  _mal_state=$(merv_owner_lock_state "$_mal_lock" 2>/dev/null || printf 'unknown')
-  case "$_mal_state" in
-    live|incomplete-grace)
-      MERV_ACTION_LOCK_LAST_FAILURE=action-lock-busy
-      return 3
-      ;;
-    *)
-      MERV_ACTION_LOCK_LAST_FAILURE=action-lock-owner-unknown
-      return 4
-      ;;
-  esac
+    # Distinguish a known live/in-progress owner from malformed or inaccessible
+    # metadata.  Unknown owners fail closed and are never reclaimed here.
+    _mal_state=$(merv_owner_lock_state "$_mal_lock" 2>/dev/null || printf 'unknown')
+    case "$_mal_state" in
+      live|incomplete-grace)
+        MERV_ACTION_LOCK_LAST_FAILURE=action-lock-busy
+        return 3
+        ;;
+      absent)
+        # A live owner may release between acquire and state inspection; retry
+        # once without sleeping so a clean release is not misclassified as an
+        # unknown owner while real acquire errors still fail closed.
+        if [ "$_mal_try" -eq 0 ]; then
+          _mal_try=1
+          continue
+        fi
+        MERV_ACTION_LOCK_LAST_FAILURE=action-lock-owner-unknown
+        return 4
+        ;;
+      *)
+        MERV_ACTION_LOCK_LAST_FAILURE=action-lock-owner-unknown
+        return 4
+        ;;
+    esac
+  done
 }
 
 # Export the authenticated owner for a child process.  In self mode the

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.12"                #
+#             - File: mervlan_manager.sh || version="0.72.13"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -503,10 +503,42 @@ acquire_script_lock() {
   [ -n "$LOCK_PATH" ] || return 0
 
   ACTION_LOCK_PATH="${MERV_ACTION_LOCK_PATH:-$LOCKDIR/mervlan_action.lock}"
-  if ! merv_action_lock_enter "$ACTION_LOCK_PATH"; then
+  local _action_rc=0 _action_elapsed=0 _action_logged=0 _action_max=0 _action_poll=1
+  if [ "${MERV_MANAGER_MODE:-normal}" = "boot" ]; then
+    _action_max="${MERV_BOOT_ACTION_WAIT_SEC:-30}"
+    _action_poll="${MERV_BOOT_ACTION_POLL_SEC:-1}"
+    case "$_action_max" in ''|*[!0-9]*|0[0-9]*) _action_max=30 ;; esac
+    case "$_action_poll" in ''|*[!0-9]*|0*) _action_poll=1 ;; esac
+  fi
+  while :; do
+    _action_rc=0
+    merv_action_lock_enter "$ACTION_LOCK_PATH" || _action_rc=$?
+    [ "$_action_rc" -eq 0 ] && break
+    if [ "${MERV_MANAGER_MODE:-normal}" = "boot" ] &&
+       [ "$_action_rc" -eq 3 ] &&
+       [ "${MERV_ACTION_LOCK_LAST_FAILURE:-}" = "action-lock-busy" ] &&
+       [ "$_action_elapsed" -lt "$_action_max" ]; then
+      if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
+         merv_update_mutation_blocked; then
+        error -c cli,vlan "Manager refused during action admission wait: maintenance active or unverifiable"
+        exit 75
+      fi
+      if [ "$_action_logged" -eq 0 ]; then
+        info -c cli,vlan "Boot manager waiting for global action lock (timeout=${_action_max}s)"
+        _action_logged=1
+      fi
+      sleep "$_action_poll" || exit 75
+      _action_elapsed=$((_action_elapsed + _action_poll))
+      if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
+         merv_update_mutation_blocked; then
+        error -c cli,vlan "Manager refused during action admission wait: maintenance active or unverifiable"
+        exit 75
+      fi
+      continue
+    fi
     error -c cli,vlan "Could not acquire global action lock; aborting"
     exit 75
-  fi
+  done
   ACTION_LOCK_MODE="${MERV_ACTION_LOCK_MODE:-none}"
   [ "$ACTION_LOCK_MODE" = self ] && ACTION_LOCK_ACQUIRED=1
   ACTION_LOCK_NONCE="$MERV_ACTION_LOCK_NONCE"
