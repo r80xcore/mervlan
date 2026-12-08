@@ -197,6 +197,210 @@ mkdir "$root/init/.json.$$.0"
 json_set_flag k again "$file"
 [ -d "$root/init/.json.$$.0" ] || fail 'existing reservation was removed'
 rmdir "$root/init/.json.$$.0"
+
+# Full reservation exhaustion (0..9 occupied) must fail without removing any
+# pre-existing colliding directories.
+i=0
+while [ "$i" -lt 10 ]; do
+    mkdir "$root/init/.json.$$.$i"
+    printf 'keep-%s\n' "$i" > "$root/init/.json.$$.$i/marker"
+    i=$((i + 1))
+done
+cp "$file" "$original"
+reject json_set_flag k exhausted "$file"
+unchanged
+i=0
+while [ "$i" -lt 10 ]; do
+    [ -f "$root/init/.json.$$.$i/marker" ] || fail "colliding reservation $i was removed"
+    rm -rf "$root/init/.json.$$.$i"
+    i=$((i + 1))
+done
+
+# Caller global and function-local `work` (and `_json_cleanup_work`) sentinel
+# directories must remain intact across success, no-op, malformed-input, and
+# write/permission/rename failures, while private `.json.*` dirs are cleaned.
+# Note: modern host Dash and BusyBox ash 1.37.0 do not reproduce the BusyBox
+# 1.25.1 local-unwinding-before-EXIT-trap defect; native XT8 qualification is
+# still required for that scoping behavior.
+sentinel_g="$root/sentinel-global"
+sentinel_l="$root/sentinel-local"
+sentinel_c="$root/sentinel-cleanup-var"
+mkdir -p "$sentinel_g" "$sentinel_l" "$sentinel_c"
+printf 'keep-global\n' > "$sentinel_g/keep"
+printf 'keep-local\n' > "$sentinel_l/keep"
+printf 'keep-cleanup\n' > "$sentinel_c/keep"
+
+work="$sentinel_g"
+_json_cleanup_work="$sentinel_c"
+printf '%s\n' '{"k":"start"}' > "$file"
+chmod 640 "$file"
+json_set_flag k updated "$file"
+check '.k == "updated"'
+[ "$work" = "$sentinel_g" ] && [ -f "$sentinel_g/keep" ] || fail 'caller global work sentinel lost after success'
+[ "$_json_cleanup_work" = "$sentinel_c" ] && [ -f "$sentinel_c/keep" ] || fail 'caller cleanup-var sentinel lost after success'
+[ -z "$(find "$root" -name '.json.*')" ] || fail 'private dir remained after global-work success'
+
+# No-op with caller global work set
+json_set_flag k updated "$file"
+[ -f "$sentinel_g/keep" ] || fail 'caller global work sentinel lost after no-op'
+
+# Malformed input with caller global work set
+cp "$file" "$original"
+printf '%s' '{"k":' > "$file"
+reject json_set_flag k bad "$file"
+[ -f "$sentinel_g/keep" ] || fail 'caller global work sentinel lost after malformed input'
+cp "$original" "$file"
+
+# Write, chmod, and mv failures with caller global work set
+(
+    printf() {
+        if [ "$1" = '%s' ]; then return 1; fi
+        command printf "$@"
+    }
+    reject json_set_flag k fail_write "$file"
+)
+(
+    chmod() { return 1; }
+    reject json_set_flag k fail_chmod "$file"
+)
+(
+    mv() { return 1; }
+    reject json_set_flag k fail_mv "$file"
+)
+unchanged
+[ -f "$sentinel_g/keep" ] || fail 'caller global work sentinel lost after failure'
+[ -z "$(find "$root" -name '.json.*')" ] || fail 'private dir remained after failure'
+
+# Caller function-local `work` sentinel preservation
+run_with_local_work() {
+    local work="$sentinel_l"
+    local _json_cleanup_work="$sentinel_c"
+    json_set_flag k from_local "$file"
+    [ "$work" = "$sentinel_l" ] && [ -f "$sentinel_l/keep" ] || fail 'caller local work sentinel lost after success'
+    [ "$_json_cleanup_work" = "$sentinel_c" ] && [ -f "$sentinel_c/keep" ] || fail 'caller local cleanup-var sentinel lost'
+    (
+        mv() { return 1; }
+        reject json_set_flag k from_local_fail "$file"
+    )
+    [ "$work" = "$sentinel_l" ] && [ -f "$sentinel_l/keep" ] || fail 'caller local work sentinel lost after failure'
+}
+run_with_local_work
+check '.k == "from_local"'
+[ -f "$sentinel_g/keep" ] && [ -f "$sentinel_l/keep" ] && [ -f "$sentinel_c/keep" ] || fail 'sentinel lost after local-work helper'
+unset work _json_cleanup_work
+
+# Paths with spaces, apostrophes, dollar signs, and shell metacharacters must
+# be handled literally without executing syntax and must clean up `.json.*`.
+pwn_marker="$root/pwned"
+meta_dir="$root/dir with 'quote' \$HOME \$(touch $pwn_marker); semi"
+meta_file="$meta_dir/sub 'file' \$x.json"
+mkdir -p "$meta_dir"
+printf '%s\n' '{"k":"before"}' > "$meta_file"
+chmod 600 "$meta_file"
+meta_mode=$(mode_of "$meta_file")
+json_set_flag k "after" "$meta_file"
+[ ! -e "$pwn_marker" ] || fail 'shell metacharacter in path was executed'
+jq -e '.k == "after"' "$meta_file" >/dev/null || fail 'metacharacter path update failed'
+[ "$(mode_of "$meta_file")" = "$meta_mode" ] || fail 'metacharacter path mode changed'
+[ -z "$(find "$meta_dir" -name '.json.*')" ] || fail 'private dir remained in metacharacter path'
+(
+    mv() { return 1; }
+    reject json_set_flag k "fail_meta" "$meta_file"
+)
+[ ! -e "$pwn_marker" ] || fail 'shell metacharacter in path was executed on failure'
+jq -e '.k == "after"' "$meta_file" >/dev/null || fail 'metacharacter path changed on failure'
+[ -z "$(find "$meta_dir" -name '.json.*')" ] || fail 'private dir remained in metacharacter path after failure'
+
+# R3: verify EXIT trap binds the exact literal private directory path with no
+# deferred variable references, survives mutating all cleanup variables before
+# exit, and preserves nested function-local and colliding scratch variables on
+# both relative and absolute target paths.
+trap_log="$root/trap.log"
+sentinel_n1="$root/sentinel-nested-outer"
+sentinel_n2="$root/sentinel-nested-inner"
+sentinel_q="$root/sentinel-quoted"
+sentinel_r="$root/sentinel-rest"
+mkdir -p "$sentinel_n1" "$sentinel_n2" "$sentinel_q" "$sentinel_r"
+printf 'outer\n' > "$sentinel_n1/keep"
+printf 'inner\n' > "$sentinel_n2/keep"
+printf 'quoted\n' > "$sentinel_q/keep"
+printf 'rest\n' > "$sentinel_r/keep"
+
+# Structural + runtime assertion: inspect the live EXIT trap inside mv() and
+# clobber every candidate cleanup variable to point at disposable sentinels
+# before the subshell exits.
+(
+    work="$sentinel_g"
+    cleanup_quoted="'$sentinel_q'"
+    cleanup_rest="$sentinel_r"
+    _json_cleanup_work="$sentinel_c"
+    mv() {
+        trap > "$trap_log"
+        # Simulate BusyBox 1.25.1 unwinding / clobbering every variable name
+        work="$sentinel_g"
+        cleanup_quoted="'$sentinel_q'"
+        cleanup_rest="$sentinel_r"
+        _json_cleanup_work="$sentinel_c"
+        command mv "$@"
+    }
+    json_set_flag k "trap_checked" "$file"
+)
+check '.k == "trap_checked"'
+grep -Eq 'rm -rf -- .*\.json\.[0-9]+\.[0-9]+' "$trap_log" || fail 'EXIT trap did not bind literal private .json dir'
+! grep -Eq '\$(work|cleanup_quoted|cleanup_rest|_json_cleanup_work|\{)' "$trap_log" || fail 'EXIT trap still contains deferred variable reference'
+[ -f "$sentinel_g/keep" ] && [ -f "$sentinel_q/keep" ] && [ -f "$sentinel_r/keep" ] && [ -f "$sentinel_c/keep" ] || fail 'clobbered cleanup variable sentinel deleted'
+[ -z "$(find "$root" -name '.json.*')" ] || fail 'private dir remained after trap inspection'
+
+# Nested function-local + colliding scratch variables on relative and absolute paths
+r3_rel_dir="$root/r3-rel"
+mkdir -p "$r3_rel_dir"
+printf '%s\n' '{"k":"rel0"}' > "$r3_rel_dir/rel.json"
+printf '%s\n' '{"k":"abs0"}' > "$r3_rel_dir/abs.json"
+
+run_nested_inner() {
+    local work="$sentinel_n2"
+    local cleanup_quoted="'$sentinel_q'"
+    local cleanup_rest="$sentinel_r"
+    local _json_cleanup_work="$sentinel_c"
+    # Relative target (success and injected mv failure)
+    (
+        cd "$r3_rel_dir"
+        json_set_flag k "rel1" "rel.json"
+        (
+            mv() { return 1; }
+            reject json_set_flag k "rel_fail" "rel.json"
+        )
+    )
+    # Absolute target (success and injected mv failure)
+    json_set_flag k "abs1" "$r3_rel_dir/abs.json"
+    (
+        mv() { return 1; }
+        reject json_set_flag k "abs_fail" "$r3_rel_dir/abs.json"
+    )
+    [ "$work" = "$sentinel_n2" ] && [ "$cleanup_quoted" = "'$sentinel_q'" ] && [ "$cleanup_rest" = "$sentinel_r" ] || fail 'inner local vars changed'
+}
+
+run_nested_outer() {
+    local work="$sentinel_n1"
+    local cleanup_quoted="'$sentinel_q'"
+    local cleanup_rest="$sentinel_r"
+    local _json_cleanup_work="$sentinel_c"
+    run_nested_inner
+    [ "$work" = "$sentinel_n1" ] && [ "$cleanup_quoted" = "'$sentinel_q'" ] && [ "$cleanup_rest" = "$sentinel_r" ] || fail 'outer local vars changed'
+}
+
+work="$sentinel_g"
+cleanup_quoted="'$sentinel_q'"
+cleanup_rest="$sentinel_r"
+_json_cleanup_work="$sentinel_c"
+run_nested_outer
+jq -e '.k == "rel1"' "$r3_rel_dir/rel.json" >/dev/null || fail 'nested relative target update failed'
+jq -e '.k == "abs1"' "$r3_rel_dir/abs.json" >/dev/null || fail 'nested absolute target update failed'
+[ "$work" = "$sentinel_g" ] && [ "$cleanup_quoted" = "'$sentinel_q'" ] && [ "$cleanup_rest" = "$sentinel_r" ] || fail 'global vars changed'
+[ -f "$sentinel_g/keep" ] && [ -f "$sentinel_n1/keep" ] && [ -f "$sentinel_n2/keep" ] && [ -f "$sentinel_q/keep" ] && [ -f "$sentinel_r/keep" ] && [ -f "$sentinel_c/keep" ] || fail 'sentinel deleted during nested-scope test'
+[ -z "$(find "$r3_rel_dir" -name '.json.*')" ] || fail 'private dir remained in nested-scope dir'
+unset work cleanup_quoted cleanup_rest _json_cleanup_work
+
 [ -z "$(find "$root" -name '.json.*')" ] || fail 'temporary files remain'
 
 printf '%s\n' 'PASS: JSON settings reliability'

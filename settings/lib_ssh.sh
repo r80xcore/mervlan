@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: lib_ssh.sh || version="0.72.8"                       #
+#              - File: lib_ssh.sh || version="0.72.9"                       #
 # ============================================================================ #
 # - Purpose:    Define shared SSH related functions                            #
 # ============================================================================ #
@@ -1118,17 +1118,24 @@ merv_ssh_prepare_known_host() {
   case "$_mskh_base" in /*) ;; *) return 1 ;; esac
   case "$_mskh_base" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
   case "${MERV_SSH_KNOWN_HOME_SEQ:-}" in ''|*[!0-9]*) MERV_SSH_KNOWN_HOME_SEQ=0 ;; esac
+  _mskh_home=""
+  _mskh_acquired=0
   _mskh_try=0
   while [ "$_mskh_try" -lt 100 ]; do
     MERV_SSH_KNOWN_HOME_SEQ=$((MERV_SSH_KNOWN_HOME_SEQ + 1))
-    _mskh_home="$_mskh_base/ssh_op.$$.${MERV_SSH_KNOWN_HOME_SEQ}"
-    if mkdir "$_mskh_home" 2>/dev/null && mkdir "$_mskh_home/.ssh" 2>/dev/null; then
+    _mskh_cand="$_mskh_base/ssh_op.$$.${MERV_SSH_KNOWN_HOME_SEQ}"
+    if mkdir "$_mskh_cand" 2>/dev/null; then
+      _mskh_home="$_mskh_cand"
+      _mskh_acquired=1
       break
     fi
-    rm -rf "$_mskh_home" 2>/dev/null || :
     _mskh_try=$((_mskh_try + 1))
   done
-  [ -d "$_mskh_home/.ssh" ] || return 1
+  [ "$_mskh_acquired" -eq 1 ] && [ -n "$_mskh_home" ] || return 1
+  if ! mkdir "$_mskh_home/.ssh" 2>/dev/null; then
+    rmdir "$_mskh_home" 2>/dev/null || rm -rf "$_mskh_home" 2>/dev/null || :
+    return 1
+  fi
   chmod 700 "$_mskh_home" "$_mskh_home/.ssh" 2>/dev/null || { rm -rf "$_mskh_home" 2>/dev/null || :; return 1; }
   _mskh_tmp="$_mskh_home/.ssh/known_hosts.tmp.$$.$MERV_SSH_KNOWN_HOME_SEQ"
   _mskh_host_token="$_mskh_host"

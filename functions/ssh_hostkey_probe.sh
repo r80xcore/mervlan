@@ -75,13 +75,70 @@ chmod 700 "$_shkp_root" "$_shkp_root/.ssh" 2>/dev/null || exit 4
 _shkp_pid=""
 _shkp_start=""
 _shkp_identity_failure=0
+_shkp_usleep=""
+merv_has merv_cmd && _shkp_usleep=$(merv_cmd usleep 2>/dev/null || printf '')
+[ -n "$_shkp_usleep" ] || ! type usleep >/dev/null 2>&1 || _shkp_usleep="usleep"
+_shkp_uptime_now() {
+  IFS=' ' read -r _shkp_up _shkp_rest < /proc/uptime 2>/dev/null || return 1
+  _shkp_now_sec="${_shkp_up%%.*}"
+  _shkp_now_cs="${_shkp_up#*.}"
+  [ "$_shkp_now_cs" != "$_shkp_up" ] || _shkp_now_cs="00"
+  case "$_shkp_now_sec" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+  [ "${#_shkp_now_sec}" -le 9 ] || return 1
+  case "$_shkp_now_cs" in [0-9][0-9]) ;; [0-9]) _shkp_now_cs="${_shkp_now_cs}0" ;; *) return 1 ;; esac
+  _shkp_now_cs="${_shkp_now_cs#0}"
+  [ -n "$_shkp_now_cs" ] || _shkp_now_cs=0
+}
+_shkp_wait_init() {
+  _shkp_w_lim="$1"; _shkp_w_up=0; _shkp_w_sec=0; _shkp_w_ms=0; _shkp_w_id=0
+  if _shkp_uptime_now; then
+    _shkp_w_up=1; _shkp_w_t0_sec=$_shkp_now_sec; _shkp_w_t0_cs=$_shkp_now_cs
+  fi
+}
+_shkp_wait_expired() {
+  [ "$_shkp_w_sec" -ge "$_shkp_w_lim" ] && return 0
+  [ "$_shkp_w_up" -eq 1 ] || return 1
+  if ! _shkp_uptime_now; then _shkp_w_up=0; return 1; fi
+  _shkp_dsec=$((_shkp_now_sec - _shkp_w_t0_sec))
+  if [ "$_shkp_dsec" -lt 0 ]; then _shkp_w_up=0; return 1; fi
+  [ "$_shkp_dsec" -gt "$_shkp_w_lim" ] && return 0
+  [ "$_shkp_dsec" -eq "$_shkp_w_lim" ] && [ "$_shkp_now_cs" -ge "$_shkp_w_t0_cs" ]
+}
+_shkp_wait_step() {
+  _shkp_step_ms=1000
+  if [ -n "${_shkp_usleep:-}" ] && "$_shkp_usleep" "$1" 2>/dev/null; then
+    _shkp_step_ms="$2"
+  else
+    _shkp_usleep=""
+    sleep 1
+  fi
+  _shkp_w_ms=$((_shkp_w_ms + _shkp_step_ms))
+  if [ "$_shkp_w_ms" -ge 1000 ]; then
+    _shkp_w_sec=$((_shkp_w_sec + 1)); _shkp_w_ms=$((_shkp_w_ms - 1000))
+  fi
+  _shkp_w_id=$((_shkp_w_id + _shkp_step_ms))
+}
+_shkp_extract_display_fp() {
+  _shkp_display=$(awk '{for (i=1; i<=NF; i++) if (substr($i,1,7)=="SHA256:") {print $i; exit}}' "$_shkp_root/client.stderr" 2>/dev/null)
+  case "$_shkp_display" in *')') _shkp_display="${_shkp_display%)}" ;; esac
+  [ -n "$_shkp_display" ] && merv_ssh_trust_fingerprint_valid "$_shkp_display"
+}
 _shkp_cleanup() {
   if [ -n "${_shkp_pid:-}" ] && [ -n "${_shkp_start:-}" ] &&
+     kill -0 "$_shkp_pid" 2>/dev/null &&
      merv_identity_matches "$_shkp_pid" "$_shkp_start" 2>/dev/null; then
     kill "$_shkp_pid" 2>/dev/null || :
-    sleep 1
-    merv_identity_matches "$_shkp_pid" "$_shkp_start" 2>/dev/null &&
-      kill -9 "$_shkp_pid" 2>/dev/null || :
+    _shkp_wait_init 1
+    while kill -0 "$_shkp_pid" 2>/dev/null && ! _shkp_wait_expired; do
+      _shkp_wait_step 50000 50
+    done
+    if kill -0 "$_shkp_pid" 2>/dev/null; then
+      if merv_identity_matches "$_shkp_pid" "$_shkp_start" 2>/dev/null; then
+        kill -9 "$_shkp_pid" 2>/dev/null || :
+      else
+        _shkp_identity_failure=1
+      fi
+    fi
   elif [ -n "${_shkp_pid:-}" ] && kill -0 "$_shkp_pid" 2>/dev/null; then
     # A live child whose start identity no longer matches might be a reused
     # PID.  Never signal or wait on it: preserve the workspace for recovery
@@ -148,12 +205,15 @@ esac
 _shkp_wait="${MERV_SSH_CONNECT_TIMEOUT:-10}"
 case "$_shkp_wait" in ''|*[!0-9]*) _shkp_wait=10 ;; esac
 [ "$_shkp_wait" -ge 1 ] 2>/dev/null || _shkp_wait=10
-_shkp_tick=0
-while [ "$_shkp_tick" -lt "$_shkp_wait" ]; do
-  [ -s "$_shkp_root/.ssh/known_hosts" ] && break
-  merv_identity_matches "$_shkp_pid" "$_shkp_start" 2>/dev/null || break
-  sleep 1
-  _shkp_tick=$((_shkp_tick + 1))
+_shkp_wait_init "$_shkp_wait"
+while :; do
+  if [ -s "$_shkp_root/.ssh/known_hosts" ] && [ -s "$_shkp_root/client.stderr" ] && _shkp_extract_display_fp; then
+    break
+  fi
+  kill -0 "$_shkp_pid" 2>/dev/null || break
+  _shkp_wait_expired && break
+  [ "$_shkp_w_id" -lt 1000 ] || { _shkp_w_id=0; merv_identity_matches "$_shkp_pid" "$_shkp_start" 2>/dev/null || break; }
+  if [ "$_shkp_w_sec" -lt 1 ]; then _shkp_wait_step 50000 50; else _shkp_wait_step 100000 100; fi
 done
 if [ ! -s "$_shkp_root/.ssh/known_hosts" ]; then
   if grep -qi "Connection refused" "$_shkp_root/client.stderr" 2>/dev/null; then
@@ -179,9 +239,7 @@ _shkp_algorithm=$(printf '%s\n' "$_shkp_record" | awk -F '\t' '{print $1}')
 _shkp_key=$(printf '%s\n' "$_shkp_record" | awk -F '\t' '{print $2}')
 merv_ssh_trust_algorithm_valid "$_shkp_algorithm" || exit 12
 merv_ssh_trust_key_valid "$_shkp_key" || exit 12
-_shkp_display=$(awk '{for (i=1; i<=NF; i++) if (substr($i,1,7)=="SHA256:") {print $i; exit}}' "$_shkp_root/client.stderr" 2>/dev/null)
-case "$_shkp_display" in *')') _shkp_display="${_shkp_display%)}" ;; esac
-merv_ssh_trust_fingerprint_valid "$_shkp_display" || exit 12
+_shkp_extract_display_fp || exit 12
 _shkp_derived=$(merv_ssh_trust_derive_fingerprint "$_shkp_algorithm" "$_shkp_key" 2>/dev/null) || exit 12
 [ "$_shkp_display" = "$_shkp_derived" ] || exit 12
 

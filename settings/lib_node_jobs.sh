@@ -1,4 +1,4 @@
-# File: lib_node_jobs.sh || version="0.72.7"
+# File: lib_node_jobs.sh || version="0.72.8"
 # Bounded POSIX/BusyBox node-job helper.  Parents own locks and aggregation;
 # workers own only their job directories and one atomic terminal result.
 [ -n "${LIB_NODE_JOBS_LOADED:-}" ] && return 0 2>/dev/null
@@ -594,24 +594,47 @@ mnj_prepare_node_settings() {
     mkdir -p "$_mpns_out_dir" 2>/dev/null || return 1
   fi
 
-  _mpns_tmp="${_mpns_out}.tmp.$$"
-  cp "$_mpns_main" "$_mpns_tmp" 2>/dev/null || { rm -f "$_mpns_tmp" 2>/dev/null; return 1; }
+  _mpns_base_dir="${_mpns_out_dir:-.}"
+  [ "$_mpns_base_dir" = "/" ] && _mpns_base_dir=""
+  _mpns_work=""
+  _mpns_attempt=0
+  while :; do
+    _mpns_try="${_mpns_base_dir}/.mpns.$$.$_mpns_attempt"
+    if (umask 077; mkdir "$_mpns_try") 2>/dev/null; then
+      _mpns_work="$_mpns_try"
+      break
+    fi
+    _mpns_attempt=$((_mpns_attempt + 1))
+    [ "$_mpns_attempt" -lt 10 ] || return 1
+  done
+  _mpns_tmp="$_mpns_work/settings.json"
+  _mpns_batch="$_mpns_work/batch"
 
-  # 1. Apply node identity flags locally
-  if ! json_set_flag "IS_NODE" "1" "$_mpns_tmp" || ! json_set_flag "NODE_ID" "$_mpns_node" "$_mpns_tmp"; then
-    rm -f "$_mpns_tmp" 2>/dev/null
+  cp "$_mpns_main" "$_mpns_tmp" 2>/dev/null || { rm -rf -- "$_mpns_work" 2>/dev/null; return 1; }
+
+  # 1. Apply node identity flags locally (flat first, then General when present)
+  # Use printf (not POSIX special builtin :) so redirection errors return cleanly.
+  printf '' > "$_mpns_batch" || { rm -rf -- "$_mpns_work" 2>/dev/null; return 1; }
+  if ! json_batch_append "$_mpns_batch" scalar "" "" "IS_NODE" "1" ||
+     ! json_batch_append "$_mpns_batch" scalar "" "" "NODE_ID" "$_mpns_node"; then
+    rm -rf -- "$_mpns_work" 2>/dev/null
     return 1
   fi
-  if grep -q '"General"[[:space:]]*:' "$_mpns_tmp" 2>/dev/null &&
-     ! { json_set_section_value General IS_NODE 1 "$_mpns_tmp" &&
-         json_set_section_value General NODE_ID "$_mpns_node" "$_mpns_tmp"; }; then
-    rm -f "$_mpns_tmp" 2>/dev/null
+  if grep -q '"General"[[:space:]]*:' "$_mpns_tmp" 2>/dev/null; then
+    if ! json_batch_append "$_mpns_batch" scalar "General" "" "IS_NODE" "1" ||
+       ! json_batch_append "$_mpns_batch" scalar "General" "" "NODE_ID" "$_mpns_node"; then
+      rm -rf -- "$_mpns_work" 2>/dev/null
+      return 1
+    fi
+  fi
+  if ! json_apply_batch "$_mpns_batch" "$_mpns_tmp"; then
+    rm -rf -- "$_mpns_work" 2>/dev/null
     return 1
   fi
 
   # 2. Preserve node-owned Hardware section if source file provided
   if [ -n "$_mpns_hw_src" ] && ! json_replace_hardware_section "$_mpns_hw_src" "$_mpns_tmp"; then
-    rm -f "$_mpns_tmp" 2>/dev/null
+    rm -rf -- "$_mpns_work" 2>/dev/null
     return 1
   fi
 
@@ -627,7 +650,7 @@ mnj_prepare_node_settings() {
   done
 
   if ! json_reset_trunks_section "$_mpns_tmp"; then
-    rm -f "$_mpns_tmp" 2>/dev/null
+    rm -rf -- "$_mpns_work" 2>/dev/null
     return 1
   fi
   if [ "$_mpns_main_has_trunk" = "yes" ]; then
@@ -649,18 +672,21 @@ mnj_prepare_node_settings() {
       _mpns_vi=$((_mpns_vi + 1))
     done
     if [ -n "$_mpns_vlan_list" ]; then
-      if ! json_set_flag "TRUNK1" "1" "$_mpns_tmp" ||
-         ! json_set_flag "TAGGED_TRUNK1" "$_mpns_vlan_list" "$_mpns_tmp"; then
-        rm -f "$_mpns_tmp" 2>/dev/null
+      printf '' > "$_mpns_batch" || { rm -rf -- "$_mpns_work" 2>/dev/null; return 1; }
+      if ! json_batch_append "$_mpns_batch" scalar "" "" "TRUNK1" "1" ||
+         ! json_batch_append "$_mpns_batch" scalar "" "" "TAGGED_TRUNK1" "$_mpns_vlan_list" ||
+         ! json_apply_batch "$_mpns_batch" "$_mpns_tmp"; then
+        rm -rf -- "$_mpns_work" 2>/dev/null
         return 1
       fi
     fi
   fi
 
-  if ! json_validate_file "$_mpns_tmp" || ! mv "$_mpns_tmp" "$_mpns_out" 2>/dev/null; then
-    rm -f "$_mpns_tmp" 2>/dev/null
+  if ! json_validate_file "$_mpns_tmp" || [ -d "$_mpns_out" ] || ! mv "$_mpns_tmp" "$_mpns_out" 2>/dev/null; then
+    rm -rf -- "$_mpns_work" 2>/dev/null
     return 1
   fi
+  rm -rf -- "$_mpns_work" 2>/dev/null || :
   return 0
 }
 

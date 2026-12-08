@@ -5882,7 +5882,7 @@ MERV_WAN_IP
      ! grep -Fq 'wan-native-input' "$MERV_BASE/www/index.html" &&
      grep -Fq 'validateAllWanNativeSettings' "$MERV_BASE/www/index.html" &&
      grep -Fq 'WAN_NATIVE_MAIN' "$MERV_BASE/settings/settings.json" &&
-     grep -Fq 'json_set_section2_value "VLAN" "WAN_Native"' "$MERV_BASE/functions/save_settings.sh"; then
+     grep -Fq 'json_batch_append "${_save_batch}" scalar "VLAN" "WAN_Native"' "$MERV_BASE/functions/save_settings.sh"; then
     pass "WAN Native UI, schema, and sectioned save path are wired"
   else fail "WAN Native UI, schema, and sectioned save path are wired"; _twn_ok=1; fi
 

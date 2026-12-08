@@ -232,7 +232,7 @@ for value in '' 1 4 -1 121 abc 45.5; do validate_boot_rc_timeout_kv BOOT_RC_TIME
 printf '%s\n' '{"General":{"BOOT_RC_TIMEOUT":"45"}}' > "$TEST_ROOT/digest-a.json"
 printf '%s\n' '{"General":{"BOOT_RC_TIMEOUT":"46"}}' > "$TEST_ROOT/digest-b.json"
 [ "$(merv_settings_node_sync_digest "$TEST_ROOT/digest-a.json")" != "$(merv_settings_node_sync_digest "$TEST_ROOT/digest-b.json")" ] || fail 'timeout did not affect node-sync digest'
-[ -n "$(awk '/^seed_general_boot_rc_timeout_default\(\)/{p=1} p && /json_set_section_value "General" "BOOT_RC_TIMEOUT" "45"/{print; exit}' "$SAVE")" ] || fail 'missing General migration does not seed the sectioned default'
+[ -n "$(awk '/^seed_general_boot_rc_timeout_default\(\)/{p=1} p && /json_batch_append "\$\{_save_batch\}" scalar "General" "" "BOOT_RC_TIMEOUT" "45"/{print; exit}' "$SAVE")" ] || fail 'missing General migration does not seed the sectioned default'
 pass 'settings/UI validation and node-sync relevance'
 
 [ "$FAILURES" -eq 0 ] || exit 1

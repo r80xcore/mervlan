@@ -486,9 +486,20 @@ _merv_ssh_trust_cleanup_fp_files() {
   return "$_mstcf_rc"
 }
 
+_merv_ssh_trust_cleanup_fp_workspace() {
+  _mstcfw_dir="$1"
+  shift
+  _mstcfw_rc=0
+  _merv_ssh_trust_cleanup_fp_files "$@" || _mstcfw_rc=1
+  if [ -n "$_mstcfw_dir" ] && [ -d "$_mstcfw_dir" ]; then
+    rmdir "$_mstcfw_dir" 2>/dev/null || _mstcfw_rc=1
+  fi
+  return "$_mstcfw_rc"
+}
+
 _merv_ssh_trust_fp_abort() {
   _mstfa_rc=0
-  _merv_ssh_trust_cleanup_fp_files "$@" >/dev/null 2>&1 || _mstfa_rc=1
+  _merv_ssh_trust_cleanup_fp_workspace "$@" >/dev/null 2>&1 || _mstfa_rc=1
   [ "$_mstfa_rc" -eq 0 ] || printf '%s\n' "[ERROR] SSH trust fingerprint staging cleanup failed; evidence retained" >&2
   return 1
 }
@@ -505,11 +516,33 @@ merv_ssh_trust_derive_fingerprint() {
   _mstfp_has_base64=0; merv_has base64 && _mstfp_has_base64=1
   _mstfp_has_openssl=0; merv_has openssl && _mstfp_has_openssl=1
   [ "$_mstfp_has_base64" -eq 1 ] || [ "$_mstfp_has_openssl" -eq 1 ] || return 1
-  _mstfp_file="$MERV_SSH_TRUST_STAGING_ROOT/fingerprint.$$"
+  # Allocate an invocation-private staging directory; atomic mkdir is the
+  # exclusive ownership point across sibling subshells, command substitutions,
+  # and separate processes.
+  case "${MERV_SSH_TRUST_FP_SEQ:-}" in ''|*[!0-9]*) MERV_SSH_TRUST_FP_SEQ=0 ;; esac
+  _mstfp_dir=""
+  _mstfp_acquired=0
+  _mstfp_try=0
+  while [ "$_mstfp_try" -lt 100 ]; do
+    MERV_SSH_TRUST_FP_SEQ=$((MERV_SSH_TRUST_FP_SEQ + 1))
+    _mstfp_cand="$MERV_SSH_TRUST_STAGING_ROOT/fp.$$.${MERV_SSH_TRUST_FP_SEQ}"
+    if mkdir "$_mstfp_cand" 2>/dev/null; then
+      _mstfp_dir="$_mstfp_cand"
+      _mstfp_acquired=1
+      break
+    fi
+    _mstfp_try=$((_mstfp_try + 1))
+  done
+  [ "$_mstfp_acquired" -eq 1 ] && [ -n "$_mstfp_dir" ] || return 1
+  chmod 700 "$_mstfp_dir" 2>/dev/null || {
+    _merv_ssh_trust_fp_abort "$_mstfp_dir"
+    return 1
+  }
+  _mstfp_file="$_mstfp_dir/fingerprint"
   if [ "$_mstfp_has_base64" -eq 1 ]; then
     printf '%s' "$_mstfp_key" | base64 -d > "$_mstfp_file" 2>/dev/null || {
       printf '%s' "$_mstfp_key" | base64 -D > "$_mstfp_file" 2>/dev/null || {
-        _merv_ssh_trust_fp_abort "$_mstfp_file"
+        _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file"
         return 1
       }
     }
@@ -517,65 +550,106 @@ merv_ssh_trust_derive_fingerprint() {
     # OpenSSL's -A prevents line wrapping and -d reads the canonical public
     # key payload without invoking a shell pipeline that can hide failures.
     printf '%s' "$_mstfp_key" | openssl base64 -d -A > "$_mstfp_file" 2>/dev/null || {
-      _merv_ssh_trust_fp_abort "$_mstfp_file"
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file"
       return 1
     }
   fi
   [ -s "$_mstfp_file" ] || {
-    _merv_ssh_trust_fp_abort "$_mstfp_file"
+    _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file"
     return 1
   }
   if [ "$_mstfp_has_base64" -eq 1 ]; then
-    _mstfp_canon=$(base64 "$_mstfp_file" 2>/dev/null | tr -d '\r\n')
+    _mstfp_canon_raw=$(base64 "$_mstfp_file" 2>/dev/null) || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file"
+      return 1
+    }
   else
-    _mstfp_canon=$(openssl base64 -A -in "$_mstfp_file" 2>/dev/null | tr -d '\r\n')
+    _mstfp_canon_raw=$(openssl base64 -A -in "$_mstfp_file" 2>/dev/null) || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file"
+      return 1
+    }
   fi
-  [ "$?" -eq 0 ] || {
-    _merv_ssh_trust_fp_abort "$_mstfp_file"
+  _mstfp_canon=$(printf '%s' "$_mstfp_canon_raw" | tr -d '\r\n') || {
+    _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file"
     return 1
   }
   [ "$_mstfp_canon" = "$_mstfp_key" ] || {
-    _merv_ssh_trust_fp_abort "$_mstfp_file"
+    _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file"
     return 1
   }
-  _mstfp_digest="$MERV_SSH_TRUST_STAGING_ROOT/digest.$$"
+  _mstfp_digest="$_mstfp_dir/digest"
   if merv_has openssl; then
     openssl dgst -sha256 -binary "$_mstfp_file" > "$_mstfp_digest" 2>/dev/null || {
-      _merv_ssh_trust_fp_abort "$_mstfp_file" "$_mstfp_digest"
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
       return 1
     }
   elif merv_has sha256sum; then
-    _mstfp_hex=$(sha256sum "$_mstfp_file" 2>/dev/null | awk '{print $1}')
-    [ "${#_mstfp_hex}" -eq 64 ] || {
-      _merv_ssh_trust_fp_abort "$_mstfp_file" "$_mstfp_digest"
+    _mstfp_sum=$(sha256sum "$_mstfp_file" 2>/dev/null) || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
       return 1
     }
-    : > "$_mstfp_digest" || {
-      _merv_ssh_trust_fp_abort "$_mstfp_file" "$_mstfp_digest"
+    _mstfp_hex=$(printf '%s\n' "$_mstfp_sum" | awk '{print $1}') || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+      return 1
+    }
+    case "$_mstfp_hex" in
+      ''|*[!0-9a-fA-F]*)
+        _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+        return 1
+        ;;
+    esac
+    [ "${#_mstfp_hex}" -eq 64 ] || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+      return 1
+    }
+    printf '' 2>/dev/null > "$_mstfp_digest" || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
       return 1
     }
     while [ -n "$_mstfp_hex" ]; do
       _mstfp_pair=${_mstfp_hex%${_mstfp_hex#??}}; _mstfp_hex=${_mstfp_hex#??}
-      printf '%b' "\\$(printf '%03o' "$((0x$_mstfp_pair))")" >> "$_mstfp_digest" || {
-        _merv_ssh_trust_fp_abort "$_mstfp_file" "$_mstfp_digest"
+      printf '%b' "\\$(printf '%03o' "$((0x$_mstfp_pair))")" 2>/dev/null >> "$_mstfp_digest" || {
+        _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
         return 1
       }
     done
   else
-    _merv_ssh_trust_cleanup_fp_files "$_mstfp_file" "$_mstfp_digest" >/dev/null 2>&1 || printf '%s\n' "[ERROR] SSH trust fingerprint staging cleanup failed; evidence retained" >&2
+    _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
     return 1
   fi
-  if [ "$_mstfp_has_base64" -eq 1 ]; then
-    _mstfp_b64=$(base64 "$_mstfp_digest" 2>/dev/null | tr -d '\r\n=')
-  else
-    _mstfp_b64=$(openssl base64 -A -in "$_mstfp_digest" 2>/dev/null | tr -d '\r\n=')
-  fi
-  [ "$?" -eq 0 ] || {
-    _merv_ssh_trust_cleanup_fp_files "$_mstfp_file" "$_mstfp_digest" >/dev/null 2>&1 || printf '%s\n' "[ERROR] SSH trust fingerprint staging cleanup failed; evidence retained" >&2
+  [ -s "$_mstfp_digest" ] || {
+    _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
     return 1
   }
-  _merv_ssh_trust_cleanup_fp_files "$_mstfp_file" "$_mstfp_digest" >/dev/null 2>&1 || return 1
-  [ -n "$_mstfp_b64" ] || return 1
+  if [ "$_mstfp_has_base64" -eq 1 ]; then
+    _mstfp_b64_raw=$(base64 "$_mstfp_digest" 2>/dev/null) || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+      return 1
+    }
+  else
+    _mstfp_b64_raw=$(openssl base64 -A -in "$_mstfp_digest" 2>/dev/null) || {
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+      return 1
+    }
+  fi
+  _mstfp_b64=$(printf '%s' "$_mstfp_b64_raw" | tr -d '\r\n=') || {
+    _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+    return 1
+  }
+  case "$_mstfp_b64" in
+    ''|*[!A-Za-z0-9+/]*)
+      _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+      return 1
+      ;;
+  esac
+  [ "${#_mstfp_b64}" -eq 43 ] || {
+    _merv_ssh_trust_fp_abort "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest"
+    return 1
+  }
+  _merv_ssh_trust_cleanup_fp_workspace "$_mstfp_dir" "$_mstfp_file" "$_mstfp_digest" >/dev/null 2>&1 || {
+    printf '%s\n' "[ERROR] SSH trust fingerprint staging cleanup failed; evidence retained" >&2
+    return 1
+  }
   printf 'SHA256:%s\n' "$_mstfp_b64"
 }
 

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.14"                     #
+#             - File: sync_nodes.sh || version="0.72.15"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -1043,6 +1043,49 @@ create_remote_dirs_for_file() {
     return 0
 }
 
+# Stream prepared settings.json into the node stage and verify its exact size
+# and digest on the receiver before renaming it into place. Used by
+# Settings-only Sync so transfer and verification share one SSH session.
+sync_stream_verified_settings() {
+    _ssvs_id="$1"
+    _ssvs_ip="$2"
+    _ssvs_source="$3"
+    _ssvs_target="$4"
+    case "$_ssvs_target" in /*) ;; *) return 1 ;; esac
+    case "$_ssvs_target" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+    type merv_ssh_stream_stdin >/dev/null 2>&1 || return 1
+    mnj_settings_file_contract "$_ssvs_source" || return 1
+    case "$MNJ_SETTINGS_ALGO" in sha256|md5) ;; *) return 1 ;; esac
+    case "$MNJ_SETTINGS_SIZE" in ''|0|*[!0-9]*) return 1 ;; esac
+    case "$MNJ_SETTINGS_DIGEST" in ''|*[!0-9A-Fa-f]*) return 1 ;; esac
+
+    _ssvs_cmd="
+        target='$_ssvs_target'; temp=\"\$target.tmp.\$\$\";
+        trap 'rm -f \"\$temp\"' 0;
+        trap 'exit 1' 1 2 15;
+        umask 077;
+        cat > \"\$temp\" || exit 1;
+        test -s \"\$temp\" || exit 1;
+        size=\$(wc -c < \"\$temp\") || exit 1;
+        [ \"\${size##* }\" = '$MNJ_SETTINGS_SIZE' ] || exit 1;
+        algo='$MNJ_SETTINGS_ALGO';
+        if type \"\${algo}sum\" >/dev/null 2>&1; then
+            line=\$(\"\${algo}sum\" < \"\$temp\") || exit 1;
+            digest=\${line%% *};
+        elif type openssl >/dev/null 2>&1; then
+            line=\$(openssl dgst \"-\$algo\" < \"\$temp\") || exit 1;
+            digest=\${line##* };
+        else
+            exit 1;
+        fi;
+        [ \"\$digest\" = '$MNJ_SETTINGS_DIGEST' ] || exit 1;
+        [ ! -d \"\$target\" ] && [ ! -L \"\$target\" ] && mv -f \"\$temp\" \"\$target\" || exit 1;
+        printf 'SYNC_SETTINGS_STAGED_OK\n'
+    "
+    _ssvs_receipt=$(merv_ssh_stream_stdin "$_ssvs_id" "$_ssvs_ip" "$_ssvs_cmd" 2>/dev/null < "$_ssvs_source") || return 1
+    [ "$_ssvs_receipt" = "SYNC_SETTINGS_STAGED_OK" ]
+}
+
 # copy_file_to_node — Stream file via SSH, using atomic temp file replacement
 copy_file_to_node() {
     node_ip="$1"
@@ -1094,6 +1137,20 @@ copy_file_to_node() {
                 rm -f "$_cfn_node_hw_src"
                 return 1
             fi
+        fi
+
+        if [ "${SETTINGS_ONLY:-0}" = "1" ]; then
+            SYNC_SETTINGS_STAGED_VERIFIED=0
+            if mnj_prepare_node_settings "$MERV_BASE/$file" "$node_id" "$_cfn_tmp" "$_cfn_node_hw_src" &&
+               sync_stream_verified_settings "$node_id" "$node_ip" "$_cfn_tmp" "$remote_path"; then
+                SYNC_SETTINGS_STAGED_VERIFIED=1
+                info -c vlan "✓ Copied and verified $file (prepared) to NODE${node_id} ($node_ip):$remote_path"
+                rm -f "$_cfn_tmp" "$_cfn_node_hw_src"
+                return 0
+            fi
+            error -c cli,vlan "✗ Failed to prepare or copy $file to NODE${node_id} ($node_ip):$remote_path"
+            rm -f "$_cfn_tmp" "$_cfn_node_hw_src"
+            return 1
         fi
 
         _cfn_expected=$(sync_expected_path "$node_id")
@@ -2188,8 +2245,9 @@ sync_node_worker() {
     # shortcuts so an alternate caller cannot inherit an earlier node's state.
     unset MERV_SSH_SKIP_PING
     SYNC_STAGE_DIRS_PREPARED=0
+    SYNC_SETTINGS_STAGED_VERIFIED=0
     SYNC_NODE_ACTIVATION_OUTPUT=""
-    export SYNC_STAGE_DIRS_PREPARED SYNC_NODE_ACTIVATION_OUTPUT
+    export SYNC_STAGE_DIRS_PREPARED SYNC_SETTINGS_STAGED_VERIFIED SYNC_NODE_ACTIVATION_OUTPUT
     info -c cli,vlan "Processing node: NODE${node_id} (canonical=$node_canonical_ip endpoint=$node_ip)"
     dbg_log "Beginning node synchronization"
     dbg_var node_ip DRY_RUN
@@ -2302,7 +2360,9 @@ sync_node_worker() {
         # same exact pass rather than opening another Dropbear connection.
         _verify_files="$_batch_files"
         if echo "$FILES_TO_COPY" | grep -q "settings/settings.json"; then
-            _verify_files="$_verify_files settings/settings.json"
+            if [ "${SETTINGS_ONLY:-0}" != "1" ] || [ "${SYNC_SETTINGS_STAGED_VERIFIED:-0}" != "1" ]; then
+                _verify_files="$_verify_files settings/settings.json"
+            fi
         fi
         if [ -n "$_verify_files" ]; then
             if ! verify_batch_on_node "$node_ip" "$node_id" "$_verify_files"; then

@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: lib_json.sh || version="0.59"                         #
+#                - File: lib_json.sh || version="0.60"                         #
 # ============================================================================ #
 # - Purpose:    Provide shared JSON helpers for MerVLAN settings files.        #
 #               Keep unrelated settings and structure intact.                 #
@@ -83,7 +83,7 @@ json_get_int() {
     raw="$(json_get_flag "$key" "$default_value" "$file")"
 
     # Strip whitespace and quotes (handles "1", " 1 ", etc.)
-    num="$(printf '%s' "$raw" | tr -d '[:space:]"')"
+    num="$(printf '%s' "$raw" | tr -d ' \t\r\n\v\f"')"
 
     case "$num" in
         ''|*[!0-9]*)
@@ -111,25 +111,116 @@ json_ensure_flag() {
     json_set_flag "$key" "$default_value" "$file"
 }
 
+_json_batch_init_chars() {
+    [ -n "${_JB_CHARS_READY:-}" ] && return 0
+    _JB_NL='
+'
+    _JB_TAB=$(printf '\t')
+    _JB_CR=$(printf '\r')
+    _JB_BS=$(printf '\b')
+    _JB_FF=$(printf '\f')
+    _JB_CHARS_READY=1
+}
+
+_json_batch_replace() {
+    _jbr_in="$1"
+    _jbr_ch="$2"
+    _jbr_rep="$3"
+    case "$_jbr_in" in *"$_jbr_ch"*) ;; *) _jbe_out="$_jbr_in"; return 0 ;; esac
+    _jbr_res=""
+    while :; do
+        case "$_jbr_in" in
+            *"$_jbr_ch"*)
+                _jbr_res="${_jbr_res}${_jbr_in%%"$_jbr_ch"*}${_jbr_rep}"
+                _jbr_in="${_jbr_in#*"$_jbr_ch"}"
+                ;;
+            *)
+                _jbe_out="${_jbr_res}${_jbr_in}"
+                return 0
+                ;;
+        esac
+    done
+}
+
+_json_batch_escape() {
+    # Sets _jbe_out to $1 with \, \t, \n, \r, \b, \f backslash-escaped (no forks).
+    _jbe_out="$1"
+    case "$_jbe_out" in
+        *\\*|*"$_JB_TAB"*|*"$_JB_NL"*|*"$_JB_CR"*|*"$_JB_BS"*|*"$_JB_FF"*) ;;
+        *) return 0 ;;
+    esac
+    case "$_jbe_out" in
+        *\\*)
+            _jbr_in="$_jbe_out"
+            _jbr_res=""
+            while :; do
+                case "$_jbr_in" in
+                    *\\*)
+                        _jbr_res="${_jbr_res}${_jbr_in%%\\*}\\\\"
+                        _jbr_in="${_jbr_in#*\\}"
+                        ;;
+                    *) _jbe_out="${_jbr_res}${_jbr_in}"; break ;;
+                esac
+            done
+            ;;
+    esac
+    _json_batch_replace "$_jbe_out" "$_JB_TAB" '\t'
+    _json_batch_replace "$_jbe_out" "$_JB_NL" '\n'
+    _json_batch_replace "$_jbe_out" "$_JB_CR" '\r'
+    _json_batch_replace "$_jbe_out" "$_JB_BS" '\b'
+    _json_batch_replace "$_jbe_out" "$_JB_FF" '\f'
+}
+
+json_batch_append() {
+    # json_batch_append <batch_file> <op> <section> <subsection> <key> <value>
+    # Append one escaped 5-field tab-delimited operation for json_apply_batch.
+    # Supported ops: scalar, array, existing.
+    [ "$#" -eq 6 ] || return 1
+    local batch_file="$1" op="$2" sec="$3" sub="$4" key="$5" val="$6"
+    local e_sec e_sub e_key e_val
+
+    [ -n "$batch_file" ] || return 1
+    case "$op" in scalar|array|existing) ;; *) return 1 ;; esac
+    [ -n "$sec" ] || [ -z "$sub" ] || return 1
+    [ -n "$key" ] || return 1
+
+    _json_batch_init_chars
+    _json_batch_escape "$sec"; e_sec="$_jbe_out"
+    _json_batch_escape "$sub"; e_sub="$_jbe_out"
+    _json_batch_escape "$key"; e_key="$_jbe_out"
+    _json_batch_escape "$val"; e_val="$_jbe_out"
+
+    printf '%s\t%s\t%s\t%s\t%s\n' "$op" "$e_sec" "$e_sub" "$e_key" "$e_val" >> "$batch_file"
+}
+
+json_apply_batch() {
+    # json_apply_batch <batch_file> [json_file] [defaults]
+    # Apply ordered operations from <batch_file> in a single parse and single
+    # atomic publication. Fails atomically on any invalid edit or malformed input.
+    # An empty batch seeds a missing/empty target from defaults (or {}); an
+    # existing-only first operation refuses a missing/empty target, while an
+    # existing operation after an initializing op operates on the staged document.
+    local batch_file="${1:-}"
+    local file="${2:-$SETTINGS_FILE}"
+    local defaults="${3:-}"
+
+    [ -n "$batch_file" ] && [ -f "$batch_file" ] && [ -r "$batch_file" ] || return 1
+    _json_update_store "$file" "$defaults" batch "" "" "$batch_file" "" || return 1
+}
+
 json_apply_kv_file() {
     # json_apply_kv_file <kv_file> [json_file] [defaults]
-    # Merge key\tvalue lines into the target JSON file without disturbing other keys.
-    local kv_file="$1"
+    # Merge key\tvalue lines into the target JSON file in a single parse and
+    # atomic publication without disturbing other keys. Fails atomically on
+    # invalid edits or malformed input.
+    local kv_file="${1:-}"
     local file="${2:-$SETTINGS_FILE}"
     local defaults="${3:-}"
 
     [ -n "$kv_file" ] || return 0
     [ -f "$kv_file" ] || return 0
 
-    ensure_json_store "$file" "$defaults" || return 1
-
-    # shellcheck disable=SC2162
-    while IFS="$(printf '\t')" read -r key value || [ -n "$key" ]; do
-        [ -n "$key" ] || continue
-        json_set_flag "$key" "${value:-}" "$file" "$defaults" || return 1
-    done < "$kv_file"
-
-    return 0
+    _json_update_store "$file" "$defaults" kv "" "" "$kv_file" "" || return 1
 }
 
 json_escape_key() {
@@ -530,7 +621,7 @@ json_get_hw_int() {
     _jghi_raw=$(json_get_hw_value "$_jghi_key" "$_jghi_default" "$_jghi_file")
 
     # Strip whitespace and quotes
-    _jghi_num=$(printf '%s' "$_jghi_raw" | tr -d '[:space:]"')
+    _jghi_num=$(printf '%s' "$_jghi_raw" | tr -d ' \t\r\n\v\f"')
 
     case "$_jghi_num" in
         ''|*[!0-9]*)
@@ -682,7 +773,7 @@ merv_effective_eth_vlan() {
     esac
 
     _meev_value="$(printf '%s' "$_meev_value" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    _meev_lower="$(printf '%s' "$_meev_value" | tr '[:upper:]' '[:lower:]')"
+    _meev_lower="$(printf '%s' "$_meev_value" | tr 'A-Z' 'a-z')"
     case "$_meev_lower" in
         ''|none|asus) printf '%s\n' none; return 0 ;;
         trunk) printf '%s\n' trunk; return 0 ;;
@@ -705,7 +796,7 @@ merv_node_role() {
     case "$_mnr_slot" in 1|2|3|4|5|6|7|8|9|10) ;; *) return 1 ;; esac
     _mnr_value=$(json_get_section_value "Nodes" "NODE${_mnr_slot}_ROLE" "$_mnr_file" 2>/dev/null)
     [ -n "$_mnr_value" ] || _mnr_value=$(json_get_scalar "NODE${_mnr_slot}_ROLE" "$_mnr_file" 2>/dev/null)
-    _mnr_value=$(printf '%s' "$_mnr_value" | tr '[:upper:]' '[:lower:]' | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    _mnr_value=$(printf '%s' "$_mnr_value" | tr 'A-Z' 'a-z' | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     case "$_mnr_value" in
         '') printf '%s\n' standalone; return 0 ;;
         aimesh|standalone) printf '%s\n' "$_mnr_value"; return 0 ;;
@@ -726,7 +817,7 @@ merv_configured_wan_native_value() {
     _mcnv_value=$(json_get_section2_value "VLAN" "WAN_Native" "$_mcnv_key" "$_mcnv_file" 2>/dev/null)
     [ -n "$_mcnv_value" ] || _mcnv_value=$(json_get_scalar "$_mcnv_key" "$_mcnv_file" 2>/dev/null)
     _mcnv_value=$(printf '%s' "$_mcnv_value" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-    case "$(printf '%s' "$_mcnv_value" | tr '[:upper:]' '[:lower:]')" in
+    case "$(printf '%s' "$_mcnv_value" | tr 'A-Z' 'a-z')" in
         ''|none|asus) printf '%s\n' none; return 0 ;;
     esac
     case "$_mcnv_value" in *[!0-9]*) return 1 ;; esac
@@ -862,21 +953,24 @@ _json_contract_path_valid() {
 }
 
 _json_update_store() (
-    local file="$1" defaults="$2" edit="$3" dir source candidate work attempt rc
+    local file="$1" defaults="$2" edit="$3" dir source candidate work attempt rc target_empty
     local metadata mode owner group actual actual_mode actual_owner actual_group ignored
-    local perms bits special digit bit
+    local perms bits special digit bit cleanup_quoted cleanup_rest
     shift 3
 
     case "$file" in /*|./*|../*) ;; *) file="./$file" ;; esac
     # Decline both live and dangling leaf symlinks before reading or writing.
     [ ! -L "$file" ] || return 3
     source=""
+    target_empty=0
     if [ -f "$file" ]; then
         if [ -s "$file" ]; then
             [ "$edit" != seed ] || return 0
             source="$file"
         elif [ "$edit" = existing ]; then
             return 2
+        else
+            target_empty=1
         fi
     elif [ "$edit" = existing ]; then
         return 1
@@ -887,11 +981,12 @@ _json_update_store() (
     # The parser checks the entire input, then renders only a validated edit.
     # Require the final marker so a partial render cannot be published.
     rc=0
-    candidate=$(_json_store_parse "$source" "$edit" "$defaults" "$@") || rc=$?
+    candidate=$(JSON_STORE_TARGET_EMPTY="$target_empty" _json_store_parse "$source" "$edit" "$defaults" "$@") || rc=$?
     case "$rc" in
         0) ;;
         2) [ -n "$source" ] && return 2; return 3 ;;
         4) return 0 ;;
+        5) return 2 ;;
         *) return "$rc" ;;
     esac
     case "$candidate" in
@@ -911,7 +1006,23 @@ MERV_JSON_COMPLETE'} ;;
         attempt=$((attempt + 1))
         [ "$attempt" -lt 10 ] || return 3
     done
-    trap 'rm -rf "$work"' 0
+    # Bind the single-quoted literal path at registration time: BusyBox ash
+    # 1.25.1 unwinds inherited and function-local scopes before subshell EXIT.
+    cleanup_quoted="'"
+    cleanup_rest="$work"
+    while :; do
+        case "$cleanup_rest" in
+            *\'*)
+                cleanup_quoted="${cleanup_quoted}${cleanup_rest%%\'*}'\\''"
+                cleanup_rest="${cleanup_rest#*\'}"
+                ;;
+            *)
+                cleanup_quoted="${cleanup_quoted}${cleanup_rest}'"
+                break
+                ;;
+        esac
+    done
+    trap "rm -rf -- $cleanup_quoted" 0
     trap 'exit 3' HUP INT TERM
     printf '%s' "$candidate" > "$work/candidate" || return 3
 
@@ -965,11 +1076,14 @@ _json_store_parse() {
     # JSON and append a distinct EOF marker only after a successful full read.
     {
         if [ -n "$1" ]; then
-            tr '\000\002' '\001\001' < "$1" && printf '\002\n'
+            tr '\000\002' '\001\001' < "$1" && printf '\002\n' || exit 1
+        fi
+        if [ "$2" = kv ] || [ "$2" = batch ]; then
+            tr '\000\002' '\001\001' < "$6" && printf '\002\n' || exit 1
         fi
     } | JSON_STORE_SOURCE="$1" JSON_STORE_EDIT="$2" JSON_STORE_DEFAULTS="$3" \
     JSON_STORE_SECTION="$4" JSON_STORE_SUBSECTION="$5" JSON_STORE_KEY="$6" \
-    JSON_STORE_VALUE="$7" LC_ALL=C awk '
+    JSON_STORE_VALUE="$7" JSON_STORE_TARGET_EMPTY="${JSON_STORE_TARGET_EMPTY:-0}" LC_ALL=C awk '
         function add(t, v, start, stop) {
             tok[++nt]=t
             val[nt]=v
@@ -978,7 +1092,7 @@ _json_store_parse() {
         function parse_value( t, start, ok ) {
             start=pos
             t=tok[pos]
-            if (t=="{") ok=parse_object()
+            if (t=="{") ok=parse_object(start)
             else if (t=="[") ok=parse_array()
             else if (t=="S" || (t=="W" && (val[pos] ~ /^(true|false|null)$/ ||
                      val[pos] ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/))) {
@@ -988,13 +1102,24 @@ _json_store_parse() {
             if (edit!="") end[start]=pos-1
             return ok
         }
-        function parse_object() {
+        function parse_object(obj,    k, v, kn, c) {
             pos++
             if (tok[pos]=="}") { pos++; return 1 }
             while (1) {
                 if (tok[pos]!="S" || tok[pos+1]!=":") return 0
+                k=pos
                 pos+=2
+                v=pos
                 if (!parse_value()) return 0
+                if (do_index) {
+                    kn=(index(val[k],"\\") ? key_name(val[k]) : val[k])
+                    if ((obj,kn) in obj_mem) obj_mem[obj,kn]=-1
+                    else obj_mem[obj,kn]=v
+                    if (obj!=1) {
+                        c=++flat_cnt[kn]
+                        flat_tok[kn,c]=v
+                    }
+                }
                 if (tok[pos]=="}") { pos++; return 1 }
                 if (tok[pos++]!=",") return 0
             }
@@ -1046,6 +1171,24 @@ _json_store_parse() {
             }
             return out s "\""
         }
+        function unesc(s,    out,c) {
+            if (!index(s,"\\")) return s
+            out=""
+            while (match(s,/\\/)) {
+                out=out substr(s,1,RSTART-1)
+                c=substr(s,RSTART+1,1)
+                if (c=="") exit 2
+                s=substr(s,RSTART+2)
+                if (c=="\\") out=out "\\"
+                else if (c=="n") out=out "\n"
+                else if (c=="r") out=out "\r"
+                else if (c=="t") out=out "\t"
+                else if (c=="b") out=out "\b"
+                else if (c=="f") out=out "\f"
+                else exit 2
+            }
+            return out s
+        }
         function hex4(s,    i,n) {
             for (i=1; i<=4; i++) n=n*16+index("0123456789abcdef",substr(s,i,1))-1
             return n
@@ -1090,41 +1233,84 @@ _json_store_parse() {
             }
             return "\"" out "\""
         }
-        function member(obj, name,    k, found) {
-            if (tok[obj]!="{") return 0
-            for (k=obj+1; k<end[obj]; k=end[k+2]+2) {
-                if (val[k]!=name && (!index(val[k],"\\") || key_name(val[k])!=name)) continue
-                if (found) exit 2
-                found=k+2
-            }
-            return found
+        function cur_tok(t) {
+            return (t in rep_kind) ? rep_kind[t] : tok[t]
         }
-        function render(    obj,target,k,section,subsection,name,depth,literal,s,n,i,from,to,closing,indent) {
-            obj=1
-            section=ENVIRON["JSON_STORE_SECTION"]
-            subsection=ENVIRON["JSON_STORE_SUBSECTION"]
-            name=quote(ENVIRON["JSON_STORE_KEY"])
-            if (section!="") {
-                depth=1
-                obj=member(obj,quote(section))
-                if (subsection!="") { depth=2; obj=member(obj,quote(subsection)) }
-                if (tok[obj]!="{") exit 1
-            }
-            target=member(obj,name)
-            if (section=="" && !target) {
-                # Flat callers also edit existing keys in consolidated settings.
-                # Ignore nested containers with the same name (e.g. Nodes.NODE1).
-                for (k=2; k<=nt; k++) {
-                    if (tok[k]!="S" || tok[k+1]!=":" ||
-                        tok[k+2]=="{" || (tok[k+2]=="[" && edit!="array")) continue
-                    if (val[k]!=name && (!index(val[k],"\\") || key_name(val[k])!=name)) continue
-                    if (target) exit 2
-                    target=k+2
+        function kill_subtree(target,    t, j) {
+            for (t=target; t<=end[target]; t++) {
+                if (t>target) {
+                    dead[t]=1
+                    if (t in rep_lit) delete rep_lit[t]
+                    if (t in rep_kind) delete rep_kind[t]
+                }
+                if (ins_n[t]>0) {
+                    for (j=1; j<=ins_n[t]; j++) {
+                        ins_flat_dead[t,j]=1
+                        delete ins_mem[t,ins_name[t,j]]
+                    }
+                    ins_n[t]=0
                 }
             }
-            if (edit=="existing" && !target) exit 1
-            s=ENVIRON["JSON_STORE_VALUE"]
-            if (edit=="array") {
+        }
+        function apply_edit(op, section, subsection, key, s,    obj,depth,name,target,target_ins_o,target_ins_i,k,v,c,ct,o,idx,literal,n,i,items,ic) {
+            if (op=="existing" && !initialized) exit (empty_target ? 5 : 1)
+            obj=1
+            depth=0
+            name=quote(key)
+            if (section!="") {
+                depth=1
+                k=quote(section)
+                if ((obj,k) in obj_mem) {
+                    obj=obj_mem[obj,k]
+                    if (obj<0) exit 2
+                } else obj=0
+                if (subsection!="") {
+                    if (!obj || cur_tok(obj)!="{") exit 1
+                    depth=2
+                    k=quote(subsection)
+                    if ((obj,k) in obj_mem) {
+                        obj=obj_mem[obj,k]
+                        if (obj<0) exit 2
+                    } else obj=0
+                }
+                if (!obj || cur_tok(obj)!="{") exit 1
+            }
+            target=0
+            target_ins_o=0
+            target_ins_i=0
+            if ((obj,name) in obj_mem) {
+                target=obj_mem[obj,name]
+                if (target<0) exit 2
+            } else if ((obj,name) in ins_mem) {
+                target_ins_o=obj
+                target_ins_i=ins_mem[obj,name]
+            }
+            if (section=="" && !target && !target_ins_o) {
+                # Flat callers also edit existing keys in consolidated settings.
+                # Ignore nested containers with the same name (e.g. Nodes.NODE1).
+                c=flat_cnt[name]
+                for (i=1; i<=c; i++) {
+                    v=flat_tok[name,i]
+                    if (dead[v]) continue
+                    ct=cur_tok(v)
+                    if (ct=="{" || (ct=="[" && op!="array")) continue
+                    if (target) exit 2
+                    target=v
+                }
+                c=ins_flat_cnt[name]
+                for (i=1; i<=c; i++) {
+                    o=ins_flat_obj[name,i]
+                    idx=ins_flat_idx[name,i]
+                    if (ins_flat_dead[o,idx]) continue
+                    ct=ins_kind[o,idx]
+                    if (ct=="{" || (ct=="[" && op!="array")) continue
+                    if (target || target_ins_o) exit 2
+                    target_ins_o=o
+                    target_ins_i=idx
+                }
+            }
+            if (op=="existing" && !target && !target_ins_o) exit 1
+            if (op=="array") {
                 n=split(s,items,/[ \t\r\n]+/)
                 literal="["
                 for (i=1; i<=n; i++) {
@@ -1134,38 +1320,136 @@ _json_store_parse() {
                 }
                 literal=literal "]"
             } else {
-                if (tok[target]=="{" || tok[target]=="[") exit 2
+                if (target) {
+                    ct=cur_tok(target)
+                    if (ct=="{" || ct=="[") exit 2
+                } else if (target_ins_o) {
+                    if (ins_kind[target_ins_o,target_ins_i]=="[") exit 2
+                }
                 literal=quote(s)
             }
             if (target) {
-                from=first[target]
-                to=last[end[target]]+1
-                if (source!="" && substr(doc,from,to-from)==literal) exit 4
+                if (end[target]>target) kill_subtree(target)
+                rep_lit[target]=literal
+                rep_kind[target]=(op=="array" ? "[" : "S")
+            } else if (target_ins_o) {
+                ins_lit[target_ins_o,target_ins_i]=literal
+                ins_kind[target_ins_o,target_ins_i]=(op=="array" ? "[" : "S")
             } else {
-                closing=end[obj]
-                from=to=last[closing-1]+1
-                indent=substr("    ",1,2*depth)
-                literal=(closing==obj+1 ? "" : ",") "\n" indent "  " name ": " literal
-                if (!index(substr(doc,to,first[closing]-to),"\n")) literal=literal "\n" indent
+                idx=++ins_n[obj]
+                ins_name[obj,idx]=name
+                ins_lit[obj,idx]=literal
+                ins_kind[obj,idx]=(op=="array" ? "[" : "S")
+                ins_depth[obj]=depth
+                ins_mem[obj,name]=idx
+                if (obj!=1) {
+                    ic=++ins_flat_cnt[name]
+                    ins_flat_obj[name,ic]=obj
+                    ins_flat_idx[name,ic]=idx
+                }
             }
-            # Keep all text outside the selected span. The replacement is a
-            # grammar production built from the requested value, including any
-            # required separator, so no second document parse is needed.
-            doc=substr(doc,1,from-1) literal substr(doc,to)
+            initialized=1
+        }
+        function apply_kv_line(line,    k, v) {
+            sub(/^\t+/, "", line)
+            sub(/\t+$/, "", line)
+            if (line=="") return
+            if (match(line, /\t+/)) {
+                k=substr(line,1,RSTART-1)
+                v=substr(line,RSTART+RLENGTH)
+            } else {
+                k=line
+                v=""
+            }
+            apply_edit("scalar", "", "", k, v)
+        }
+        function apply_batch_line(line,    nf, f, op, sec, subsec, key, val_s) {
+            nf=split(line, f, "\t")
+            if (nf!=5) exit 2
+            op=f[1]
+            if (op!="scalar" && op!="array" && op!="existing") exit 2
+            sec=unesc(f[2])
+            subsec=unesc(f[3])
+            key=unesc(f[4])
+            val_s=unesc(f[5])
+            if (key=="" || (sec=="" && subsec!="")) exit 2
+            apply_edit(op, sec, subsec, key, val_s)
+        }
+        function build_inserts(o, closing, pos_b,    j, indent, block) {
+            indent=substr("    ",1,2*ins_depth[o])
+            block=""
+            for (j=1; j<=ins_n[o]; j++) {
+                block=block ((j==1 && closing==o+1) ? "" : ",") "\n" indent "  " ins_name[o,j] ": " ins_lit[o,j]
+            }
+            if (!index(substr(doc,pos_b,first[closing]-pos_b),"\n")) block=block "\n" indent
+            return block
+        }
+        function emit_edits(    t, o, changed, unchanged_rep, out, obuf, on, cursor, pos_b, from, to) {
+            changed=0
+            for (t in rep_lit) {
+                if (rep_lit[t]==substr(doc,first[t],last[end[t]]-first[t]+1)) {
+                    unchanged_rep[t]=1
+                } else {
+                    changed=1
+                }
+            }
+            for (t in unchanged_rep) delete rep_lit[t]
+            for (o in ins_n) {
+                if (ins_n[o]>0) {
+                    ins_at[end[o]]=o
+                    changed=1
+                }
+            }
+            if (!changed) {
+                if (source!="") exit 4
+                return
+            }
+            # Keep all text outside the selected spans. Every replacement and
+            # insertion is a grammar production built from the requested values,
+            # emitted in a single left-to-right token scan over immutable offsets.
+            out=""; obuf=""; on=0; cursor=1
+            for (t=1; t<=nt; t++) {
+                if (t in ins_at) {
+                    o=ins_at[t]
+                    pos_b=last[t-1]+1
+                    obuf=obuf substr(doc,cursor,pos_b-cursor) build_inserts(o,t,pos_b)
+                    cursor=pos_b
+                    if (++on==32) { out=out obuf; obuf=""; on=0 }
+                }
+                if (t in rep_lit) {
+                    from=first[t]
+                    to=last[end[t]]+1
+                    obuf=obuf substr(doc,cursor,from-cursor) rep_lit[t]
+                    cursor=to
+                    t=end[t]
+                    if (++on==32) { out=out obuf; obuf=""; on=0 }
+                }
+            }
+            doc=out obuf substr(doc,cursor)
         }
         BEGIN {
             source=ENVIRON["JSON_STORE_SOURCE"]
             edit=ENVIRON["JSON_STORE_EDIT"]
+            initialized=(source!="")
+            empty_target=(ENVIRON["JSON_STORE_TARGET_EMPTY"]=="1")
+            is_batch=(edit=="kv" || edit=="batch")
+            do_index=(edit!="" && edit!="seed")
             if (source!="") {
+                offset=0; buf=""; nb=0
                 while ((status=(getline line))>0) {
                     eof=sub(/\002$/, "", line)
                     if (line!="" || !eof) {
-                        if (!bad && !tokenize(line,length(doc))) bad=1
-                        if (!bad && edit!="") doc=doc line "\n"
+                        if (!bad && !tokenize(line,offset)) bad=1
+                        if (!bad && edit!="") {
+                            offset+=length(line)+1
+                            buf=buf line "\n"
+                            if (++nb==32) { doc=doc buf; buf=""; nb=0 }
+                        }
                     }
                     if (eof) break
                 }
-                if (!eof || (getline line)!=0) exit 3
+                if (!eof || (!is_batch && (getline line)!=0)) exit 3
+                if (nb) doc=doc buf
             } else {
                 doc=ENVIRON["JSON_STORE_DEFAULTS"] "\n"
                 if (doc=="\n") doc="{}\n"
@@ -1178,7 +1462,22 @@ _json_store_parse() {
             }
             pos=1
             if (bad || tok[1]!="{" || !parse_value() || pos!=nt+1) exit 2
-            if (edit!="" && edit!="seed") render()
+            if (is_batch) {
+                beof=0
+                while ((status=(getline line))>0) {
+                    beof=sub(/\002$/, "", line)
+                    if (line!="" || !beof) {
+                        if (edit=="kv") apply_kv_line(line)
+                        else apply_batch_line(line)
+                    }
+                    if (beof) break
+                }
+                if (!beof || (getline line)!=0) exit 3
+                emit_edits()
+            } else if (edit!="" && edit!="seed") {
+                apply_edit(edit, ENVIRON["JSON_STORE_SECTION"], ENVIRON["JSON_STORE_SUBSECTION"], ENVIRON["JSON_STORE_KEY"], ENVIRON["JSON_STORE_VALUE"])
+                emit_edits()
+            }
             if (edit!="") printf "%s\nMERV_JSON_COMPLETE\n",doc
         }
     '
@@ -1392,7 +1691,7 @@ merv_settings_merge_preserved() {
         return 1
     fi
 
-    _msmp_extracted=$(wc -l < "$_msmp_kv" 2>/dev/null | tr -d '[:space:]')
+    _msmp_extracted=$(wc -l < "$_msmp_kv" 2>/dev/null | tr -d ' \t\r\n\v\f')
     case "$_msmp_extracted" in ''|*[!0-9]*) _msmp_extracted=0 ;; esac
     MERV_SETTINGS_MERGE_EXTRACTED="$_msmp_extracted"
     if [ "$_msmp_extracted" -eq 0 ]; then
@@ -1450,7 +1749,7 @@ merv_settings_merge_preserved() {
         rm -rf "$_msmp_work" 2>/dev/null || :
         return 1
     fi
-    _msmp_applied=$(tr -d '[:space:]' < "$_msmp_count" 2>/dev/null)
+    _msmp_applied=$(tr -d ' \t\r\n\v\f' < "$_msmp_count" 2>/dev/null)
     case "$_msmp_applied" in ''|*[!0-9]*) _msmp_applied=0 ;; esac
     [ "$_msmp_applied" -gt 0 ] || {
         rm -rf "$_msmp_work" 2>/dev/null || :

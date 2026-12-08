@@ -114,19 +114,14 @@ validate_node_parallelism_kv OTHER_SETTING malformed || fail 'Save validator rej
 pass 'Save accepts only NODE_PARALLELISM 1..5'
 
 # The valid path is structured under General and the invalid gate runs before
-# the candidate commit. Verify membership, not list position: another valid
-# General setting may follow NODE_PARALLELISM in this loop.
-general_seed_loop=$(awk '
-    !found && /^[[:space:]]*for _save_general_key in[[:space:]]*\\$/ { found=1 }
-    found {
-        print
-        if ($0 ~ /;[[:space:]]*do[[:space:]]*$/) exit
-    }
-' "$SAVE_FILE")
-[ -n "$general_seed_loop" ] || fail 'General Save setting loop is missing'
-printf '%s\n' "$general_seed_loop" | grep -Fq 'NODE_PARALLELISM' || fail 'Save does not include NODE_PARALLELISM in General seeding'
-printf '%s\n' "$general_seed_loop" | grep -Fq 'BOOT_RC_TIMEOUT' || fail 'General Save loop does not retain BOOT_RC_TIMEOUT membership'
-require 'json_set_section_value "General" "$_sg_key" "$_sg_value"' "$SAVE_FILE" 'Save does not persist General setting through structured writer'
+# the candidate commit. Execute the production membership predicate directly.
+general_key_fn=$(awk '/^is_general_setting_key\(\) \{/{p=1} p{print} p && /^\}/{exit}' "$SAVE_FILE")
+[ -n "$general_key_fn" ] || fail 'General Save key classifier is missing'
+eval "$general_key_fn"
+is_general_setting_key NODE_PARALLELISM || fail 'Save does not include NODE_PARALLELISM in General seeding'
+is_general_setting_key BOOT_RC_TIMEOUT || fail 'Save General classifier does not retain BOOT_RC_TIMEOUT membership'
+require 'json_batch_append "${_save_batch}" scalar "General" "" "$_sk_key" "$_sk_val"' "$SAVE_FILE" 'Save does not persist General setting through structured batch writer'
+require 'json_apply_batch "${_save_batch}" "${_save_candidate}"' "$SAVE_FILE" 'Save does not apply staged batch to candidate'
 require 'validate_node_parallelism_kv' "$SAVE_FILE" 'Save validator is not present'
 _validator_line=$(grep -n '^validate_node_parallelism_kv()' "$SAVE_FILE" | cut -d: -f1)
 _commit_line=$(grep -n 'mv -f "\${_save_candidate}" "\${SETTINGS_FILE}"' "$SAVE_FILE" | head -n 1 | cut -d: -f1)

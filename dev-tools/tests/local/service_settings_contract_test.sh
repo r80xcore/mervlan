@@ -39,8 +39,9 @@ grep -q 'AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES' "$UI_FILE" || fail 'ser
 grep -q 'source\[`NODE\${i}`\] ?? source\[`NODE\${i}_IP`\]' "$UI_FILE" || fail 'structured node prerequisite detection missing'
 grep -q 'flat.SSH_KEYS_INSTALLED = stringOrDefault(ssh.SSH_KEYS_INSTALLED, "0")' "$UI_FILE" || fail 'structured SSH prerequisite mapping missing'
 
-grep -q 'seed_general_setting_from_normal_kv' "$SAVE_FILE" || fail 'General settings migration helper missing'
-grep -q 'json_set_section_value "General"' "$SAVE_FILE" || fail 'General settings are not migrated into the General section'
+grep -q 'is_general_setting_key' "$SAVE_FILE" || fail 'General settings classifier missing'
+grep -Fq 'json_batch_append "${_save_batch}" scalar "General"' "$SAVE_FILE" || fail 'General settings are not staged into the General section'
+grep -Fq 'json_apply_batch "${_save_batch}" "${_save_candidate}"' "$SAVE_FILE" || fail 'General batch is not applied to staged candidate'
 for general_key in BOOT_ENABLED PAUSE ENABLE_STP DRY_RUN EXPERIMENTAL ENABLE_NATIVE_SSID AUTO_SYNC_SETTINGS HTML_CLIENT_REFRESH_MINUTES; do
     grep -Fq "$general_key" "$SAVE_FILE" || fail "General settings migration omits $general_key"
 done
@@ -48,12 +49,19 @@ done
 # Exercise the production structured-General writer with a scoped Settings
 # payload.  This prevents a modal control from being accepted by the browser
 # yet silently remaining at its old value in settings.json.
-GENERAL_SEED_BLOCK=$(sed -n '/^save_candidate_is_empty_object() {/,/^# WAN Native values are normal-scope settings/p' "$SAVE_FILE")
+GENERAL_SEED_BLOCK=$(sed -n '/^save_candidate_is_empty_object() {/,/^rm -f "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}"/p' "$SAVE_FILE")
 [ -n "$GENERAL_SEED_BLOCK" ] || fail 'could not extract General settings writer'
 GENERAL_SEED_ROOT="${TMPDIR:-/tmp}/mervlan-service-general.$$"
 trap 'rm -rf "$GENERAL_SEED_ROOT"' 0 1 2 3 15
 mkdir -p "$GENERAL_SEED_ROOT"
+RESULTDIR="$GENERAL_SEED_ROOT"
+TMP_KV="$GENERAL_SEED_ROOT/settings.tmp.kv"
 TMP_SORTED="$GENERAL_SEED_ROOT/settings.kv"
+TMP_JSON="$GENERAL_SEED_ROOT/settings.tmp.json"
+TMP_OVERRIDE="$GENERAL_SEED_ROOT/settings.override"
+TMP_CLIENTMETA="$GENERAL_SEED_ROOT/settings.clientmeta"
+TMP_NORMAL="$GENERAL_SEED_ROOT/settings.normal"
+: > "$TMP_KV"; : > "$TMP_JSON"; : > "$TMP_OVERRIDE"; : > "$TMP_CLIENTMETA"; : > "$TMP_NORMAL"
 _save_candidate="$GENERAL_SEED_ROOT/settings.json"
 MERV_IDENTITY_NONCE=service-general
 SAVE_SCOPE=normal
@@ -82,6 +90,7 @@ printf '%s\n' \
     printf '%s\t%s\n' PAUSE on
 } > "$TMP_SORTED"
 . "$MERV_BASE/settings/lib_json.sh"
+info() { :; }; warn() { :; }; error() { :; }
 eval "$GENERAL_SEED_BLOCK"
 for general_expectation in \
     'AUTO_SYNC_SETTINGS 0' 'BOOT_ENABLED 1' 'DRY_RUN no' \

@@ -1,119 +1,169 @@
 mervlan v0.53.29-dev
 
-Merged Pull Requests:
+========================================================
+===[ RELEASE INFORMATION ]==============================
+========================================================
+
+A big thank you to everyone who has been reporting issues! This release has been a long time coming. Due to illness in the family, which has now stabilized somewhat, I have had to change my priorities. In the time I have had available for MerVLAN, I have been working through reported issues and merging pull requests from agnithin that address some serious problems.
+
+This release focuses on resolving regressions introduced in v0.53.28, while improving performance in several areas that have been holding MerVLAN back for some time. These optimizations make MerVLAN a much more enjoyable experience, especially on resource-constrained routers. The reworked Update and Emergency Repair engines also provide a more reliable updating experience from v0.53.29 onwards.
+
+===[ MERGED PULL REQUESTS ]=============================
+
 - #56: Ensure autonomous node AP boot and fail-closed VLAN enforcement.
 - #61: Fix /tmp NVRAM inventory temp-file leak and prune stale orphans.
   Big thanks to agnithin for the testing and contribution.
 
-Documented: Existing hardware support (#53, #54, #58)
-- Listed the GT-AXE11000 in HELP.md with five LAN ports (#53). Its existing
-  profile and the four-port RT-AX68U profile match the submitted mappings (#54).
-- The verified DSL-AX82U profile uses three VLAN-capable LAN interfaces
-  (`eth2 eth1 eth0`) and WAN `eth3`. The alternative mapping in #58 is pending
-  reporter confirmation.
+===[ PERFORMANCE IMPROVEMENTS ]=========================
 
-Fixed: Disabled guest network handling and AP Isolation (#59)
-- Fixed Apply failures when a guest SSID is configured across multiple wireless bands but disabled on one or more bands.
-- Explicitly disabled guest interfaces no longer trigger unnecessary interface appearance timeouts or failed AP Isolation operations.
-- Preserved VLAN quarantine and security verification for disabled guest interfaces while allowing them to remain absent or detached.
-- Corrected Heal and MAC Shield checks to recognize intentionally disabled guest interfaces, preventing unnecessary VLAN reconfiguration.
-- Improved post-restart NVRAM inventory refresh to ensure interface mappings and Layer-2 protection remain consistent after wireless services settle.
+- JSON Processing: Introduced batch settings processing, significantly reducing repeated parsing, subprocess overhead, and unnecessary file writes.
+- Save Settings: Approximately 5–6× faster*¹, reducing save time from around 49 seconds to 8–9 seconds.
+- Hardware Probe: Up to 1.66× faster*² hardware detection and settings processing.
+- Node Settings Preparation: Up to 1.59× faster*² preparation of node-specific settings during synchronization and Apply operations.
+- L2 Guard Verification: Approximately 2–4× faster*³ MAC Shield and VLAN quarantine rule verification in populated configurations. Improved duplicate-rule detection while maintaining exact security verification and observation frequency.
+- Wireless Inventory Processing: Approximately 2× faster*⁴ processing in typical configurations and up to 5× faster in fully populated 16-slot configurations. Optimized NVRAM inventory processing and expected wireless interface/VLAN resolution, with improved inventory failure handling.
+- Manager Security Verification: Up to 1.93× faster*⁵ isolated final security verification through reduced redundant expected-state processing and optimized bridge membership checks.
+- NODE Apply Preparation: Consolidated remote readiness, directory preparation, and Manager launch operations, reducing authenticated SSH sessions from seven to five during preparation and launch*⁶.
+- Settings-only Sync: Combined settings transfer and integrity verification into a single remote operation, eliminating a separate SSH verification session while preserving verified staging and activation.
+- SSH Host-Key Preflight: 2.5× faster*⁷ in real NODE connection testing, reducing median probe time from 2.5 seconds to 1.0 second through bounded, condition-based waiting and faster process cleanup.
+- VLAN Manager: Cumulative optimizations reduced MAIN Manager execution from approximately 149 seconds to 102 seconds (32% less time)*⁸.
+- Parallel Apply: Cumulative optimizations reduced complete Apply time from approximately 281 seconds to 229 seconds (19% less time)*⁸, including post-Apply observation and client collection.
+- Save and Automatic NODE Sync: Cumulative optimizations reduced the observed complete operation from approximately 89 seconds to 44 seconds (51% less time)*⁸. Settings-only Sync itself now takes approximately 25–26 seconds, compared with earlier runs of 30–32 seconds.
 
-Improved: Update and automatic Recovery (#55)
-- Reworked the Update engine to provide a safer, more reliable update process, with stronger package validation, configuration preservation, and runtime verification.
-- Updates now use a single validated source package throughout the operation, ensuring consistent source files across Repair and Update.
-- Added durable pre-update backups and improved automatic Recovery, allowing interrupted or unsuccessful updates to restore the previous working installation.
-- Improved maintenance coordination to prevent background operations from interfering with Update, Repair, and Recovery.
-- MAIN is updated and verified before configured nodes are synchronized. Individual node failures are handled independently without rolling back a successful MAIN update.
-- Improved preservation of settings, hardware profiles, MAC Shield data, boot configuration, and SSH trust state.
-- Redesigned Update progress reporting, completion feedback, and diagnostic logging to provide clearer and more accurate information throughout the operation.
+All optimizations retain existing validation, security checks, inventory freshness requirements, compatibility, and data integrity safeguards.
 
-Improved: Emergency Repair (#55)
-- Rebuilt the Emergency Repair engine with a streamlined, manifest-driven file verification and replacement process.
-- Emergency Repair is available both as a standalone CLI utility and as an integrated part of the normal Update process.
-- Added three Update repair modes:
-  - Off: Performs a normal Update without Emergency Repair.
-  - Adaptive: Verifies the existing installation and replaces only missing or modified production files.
-  - Full: Replaces all production files covered by the Repair manifest.
-- Repair preserves user configuration and verifies replacement files before publication, with backup and rollback protection.
-- Improved resource checks and maintenance coordination to safely refuse operations when insufficient resources or conflicting activity are detected.
-- Reduced unnecessary file scanning, archive processing, and command execution to improve performance on resource-constrained routers.
+===[ ADDED ]============================================
 
-Fixed: Pause Event Reactions and periodic healing
-- Pause Event Reactions now also defers automatic VLAN healing initiated by the periodic health cron.
-- Scheduled MAC Shield, VLAN quarantine, and DHCP Hold maintenance remain active while automatic healing is paused.
-- Prevented delayed events and automatic observation requests from triggering unwanted VLAN rebuilds while paused.
-- Normal automatic health monitoring and healing resume after Pause is disabled, without requiring a reboot or cron restart.
-- Manual UI operations remain available while paused.
+> Development-Only MAC Shield Troubleshooting Control
+  - Developer Tools can temporarily disable or immediately restore MAIN MAC Shield enforcement without changing saved settings, node state, or the Shield database.
+  - The volatile override preserves MERV_MAC chain topology while clearing only its per-client DROP rules, and survives normal Heal/Apply reconstruction until reboot or explicit restoration.
 
-Fixed: Node-specific Ethernet VLAN health validation (#57)
-- Heal now evaluates node-specific Ethernet VLAN assignments instead of incorrectly using MAIN Ethernet settings on configured nodes.
-- VLAN Manager and Heal use the same device-aware Ethernet policy resolver.
-- Missing node Ethernet assignments no longer inherit MAIN VLAN assignments.
-- Prevented false VLAN mismatch detection and unnecessary periodic VLAN rebuilds on nodes with different Ethernet configurations.
+===[ IMPROVED ]=========================================
 
-Fixed: Node boot, synchronization, and SSH handling
-- Corrected NODE boot observation scheduling to avoid redundant background worker launches and ensure observation runs after boot Shield retirement.
-- Fixed direct NODE boot configuration commands incorrectly attempting SSH trust verification against the local device.
-- Corrected SSH key detection on nodes so locally detected key availability no longer modifies the synchronized MAIN SSH configuration flag.
-- Corrected NODE settings file permissions during full and settings-only synchronization.
-- Boot-state reconciliation now avoids unnecessary settings file rewrites when the saved boot state already matches the requested state, reducing unnecessary writes to JFFS.
+> Update and Automatic Recovery (#55) *⁹
+  - Reworked the Update engine for a safer, more reliable process with stronger package validation, configuration preservation, and runtime verification.
+  - Updates now use a single validated source package throughout the operation, ensuring consistent source files across Repair and Update.
+  - Added durable pre-update backups and improved automatic Recovery to restore the previous working installation when rollback is required, or retain recovery information when safe settlement cannot be confirmed.
+  - Improved maintenance coordination to prevent background operations from interfering with Update, Repair, and Recovery.
+  - MAIN is updated and verified before configured nodes are synchronized. Individual node failures are handled independently without rolling back a successful MAIN update.
+  - Improved preservation of settings, hardware profiles, MAC Shield data, boot configuration, and SSH trust state.
+  - Redesigned Update progress reporting, completion feedback, and diagnostic logging for clearer, more accurate status throughout the operation.
 
-Improved: Settings integrity and configuration reliability
-- Consolidated JSON settings writers to validate complete configuration documents before atomic publication.
-- Prevented incomplete or invalid settings writes from replacing existing configurations.
-- Improved property insertion, special-character handling, and preservation of unrelated settings, file ownership, and permissions.
-- Unchanged settings values no longer trigger unnecessary file replacement.
-- Improved installer settings staging while preserving existing migration and hardware detection behavior.
-- Fixed public settings symlink handling during boot and node synchronization.
-- Execute Nodes now verifies the complete received settings before publication, eliminating redundant SSH verification sessions.
-- Full Sync now validates the completed settings and confirms the actual node identity before activation.
-- Reduced duplicated configuration-management code and unnecessary filesystem operations.
+> Emergency Repair (#55) *⁹
+  - Rebuilt the Emergency Repair engine with a streamlined, manifest-driven file verification and replacement process.
+  - Available both as a standalone CLI utility and integrated into the normal Update workflow.
+  - Added three Update repair modes:
+    - Off: Performs a normal Update without Emergency Repair.
+    - Adaptive: Verifies the existing installation and replaces only missing or modified production files.
+    - Full: Replaces all production files covered by the Repair manifest.
+  - Preserves user configuration and verifies replacement files before publication, with backup and rollback protection.
+  - Improved resource checks and maintenance coordination to safely refuse operations when insufficient resources or conflicting activity are detected.
+  - Reduced unnecessary file scanning, archive processing, and command execution to improve performance on resource-constrained routers.
 
-Improved: Logging, diagnostics, and progress reporting
-- Increased VLAN Manager log retention from 2,000 to 10,000 lines and from 1 MiB to 2 MiB, preserving more diagnostic history for troubleshooting.
-- CLI and other logs retain their existing limits of 2,000 lines and 1 MiB to minimize resource usage.
-- Improved CLI output to provide concise, readable operation summaries while retaining detailed diagnostic information in the VLAN Manager log.
-- Improved Update and Emergency Repair progress reporting, including earlier progress feedback during preparation and verification.
-- Reduced repetitive admission error messages while the health cron waits for the VLAN Manager to complete during startup.
-- Improved reporting and propagation of genuine cron activation failures.
-- Consolidated boot wrapper messages and child-script output into boot_wrap.log for easier troubleshooting.
+> Settings Integrity and Configuration Reliability
+  - Consolidated JSON settings writers to validate complete configuration documents before atomic publication, preventing incomplete or invalid writes from overwriting existing configurations.
+  - Improved property insertion, special-character handling, and preservation of unrelated settings, file ownership, and permissions.
+  - Unchanged setting values no longer trigger unnecessary file replacements.
+  - Improved installer settings staging while preserving existing migration and hardware detection behavior.
+  - Corrected public settings symlink handling during boot and node synchronization.
+  - Execute Nodes and settings-only synchronization verify complete received settings before publication or activation, reducing redundant SSH verification sessions.
+  - Full Sync now validates completed settings and confirms actual node identity before activation.
+  - Reduced duplicated configuration-management code and unnecessary filesystem operations.
 
-Fixed: VLAN duplicate advisory handling
-- Cached duplicate detection now considers only MAIN/node LAN VLAN assignment
-  keys, so unrelated numeric settings cannot create false duplicate warnings.
-- Duplicate VLANs remain an input-level advisory; normal saved, pending, and
-  invalid row statuses are preserved.
+> Logging, Diagnostics, and Progress Reporting
+  - Increased VLAN Manager log retention from 2,000 to 10,000 lines (and from 1 MiB to 2 MiB) to preserve more diagnostic history for troubleshooting.
+  - CLI and other logs retain their existing limits (2,000 lines / 1 MiB) to minimize resource usage.
+  - Improved CLI output with concise, readable operation summaries while retaining full diagnostic detail in the VLAN Manager log.
+  - Improved Update and Emergency Repair progress reporting with earlier feedback during preparation and verification.
+  - Reduced repetitive admission error messages while the health cron waits for VLAN Manager to finish during startup.
+  - Improved reporting and propagation of genuine cron activation failures.
+  - Consolidated boot wrapper messages and child-script output into boot_wrap.log for easier troubleshooting.
 
-Fixed: Boot-time wireless and topology readiness
-- Boot apply now waits for ASUS network activity to settle before capturing
-  wireless state and again before pre-mutation preparation, with a final
-  admission sample before bridge cleanup.
-- Added General.BOOT_RC_TIMEOUT (default 45 seconds) to bound each boot
-  network-settle check; set it to 0 to disable the boot RC checks.
-- Configured SSIDs are resolved once to their expected VAPs, then lightweight
-  sysfs checks require every resolved interface before topology changes begin.
-- Missing expected interfaces now abort boot apply safely, and readiness timers
-  use monotonic system uptime so wall-clock corrections cannot affect them.
-- These protections apply only at boot; normal Apply, Sync, Heal, and the
-  existing post-restart RC watcher are unchanged.
+===[ FIXED ]============================================
 
-Fixed: Boot Manager admission and cron registration
-- Fixed a startup race where concurrent cron registration could prevent the VLAN Manager from applying the configuration during boot.
-- Boot Manager now waits briefly for a legitimate competing action to complete while retaining existing maintenance and ownership checks.
-- Improved action-lock acquisition when a competing owner releases its lock during admission.
+> Disabled Guest Network Handling and AP Isolation (#59)
+  - Fixed Apply failures when a guest SSID is configured across multiple wireless bands but disabled on one or more bands.
+  - Explicitly disabled guest interfaces no longer trigger unnecessary interface appearance timeouts or failed AP Isolation operations.
+  - Preserved VLAN quarantine and security verification for disabled guest interfaces while allowing them to remain absent or detached.
+  - Corrected Heal and MAC Shield checks to recognize intentionally disabled guest interfaces, preventing unnecessary VLAN reconfiguration.
+  - Improved post-restart NVRAM inventory refresh to keep interface mappings and Layer-2 protection consistent after wireless services settle.
 
-Added: Development-only MAC Shield troubleshooting control
-- Developer Tools can temporarily disable or immediately restore MAIN MAC
-  Shield enforcement without changing saved settings, node state, or the
-  Shield database.
-- The volatile override preserves MERV_MAC chain topology while clearing only
-  its per-client DROP rules, and survives normal Heal/Apply reconstruction
-  until reboot or explicit restoration.
+> Nonexistent SSID Handling and Automatic Healing
+  - Fixed false VLAN mismatch detection when an SSID configured in MerVLAN does not exist in Asuswrt's wireless configuration.
+  - Nonexistent SSIDs no longer independently require VLAN bridges or trigger unnecessary automatic VLAN rebuilds. Existing SSID assignments and settings are retained for future use.
+  - Preserved expectations for configured wireless networks with missing runtime interfaces, shared VLANs, and disabled guest network protections. Failed inventory or normalization operations are not treated as proof of SSID absence.
 
-Notes:
-Update, Emergency Repair, and Recovery may take slightly longer to complete due to additional integrity checks, safety mechanisms, and runtime verification.
-These carefully designed changes prioritize system stability, configuration integrity, and reliable operation across MAIN and all configured nodes.
+> Node-Specific Ethernet VLAN Health Validation (#57)
+  - Heal now evaluates node-specific Ethernet VLAN assignments instead of applying MAIN Ethernet settings to configured nodes.
+  - VLAN Manager and Heal now share the same device-aware Ethernet policy resolver.
+  - Missing node Ethernet assignments no longer inherit MAIN VLAN assignments.
+  - Prevented false VLAN mismatch detection and unnecessary periodic VLAN rebuilds on nodes with different Ethernet configurations.
+
+> Pause Event Reactions and Periodic Healing
+  - Pause Event Reactions now also defers automatic VLAN healing initiated by the periodic health cron.
+  - Scheduled MAC Shield, VLAN quarantine, and DHCP Hold maintenance remain active while automatic healing is paused.
+  - Prevented delayed events and automatic observation requests from triggering unwanted VLAN rebuilds while paused.
+  - Normal automatic health monitoring and healing resume once Pause is disabled, without requiring a reboot or cron restart.
+  - Manual UI operations remain available while paused.
+
+> Boot-Time Wireless and Topology Readiness
+  - Boot apply now waits for ASUS network activity to settle before capturing wireless state, again before pre-mutation preparation, and performs a final admission sample before bridge cleanup.
+  - Added General.BOOT_RC_TIMEOUT (default: 45 seconds) to bound each boot network-settle check; set it to 0 to disable boot RC checks.
+  - Configured SSIDs are resolved once to their expected VAPs, and lightweight sysfs checks require every resolved interface before topology changes begin.
+  - Missing expected interfaces now abort boot apply safely, and readiness timers use monotonic system uptime so wall-clock corrections cannot affect them.
+  - These protections apply only at boot; normal Apply, Sync, Heal, and the existing post-restart RC watcher are unchanged.
+
+> Boot Manager Admission and Cron Registration
+  - Fixed a startup race where concurrent cron registration could prevent VLAN Manager from applying the configuration during boot.
+  - Boot Manager now waits briefly for legitimate competing actions to finish while retaining existing maintenance and ownership checks.
+  - Improved action-lock acquisition when a competing owner releases its lock during admission.
+
+> Node Boot, Synchronization, and SSH Handling
+  - Corrected NODE boot observation scheduling to avoid redundant background worker launches and ensure observation runs after boot Shield retirement.
+  - Fixed direct NODE boot configuration commands incorrectly attempting SSH trust verification against the local device.
+  - Corrected SSH key detection on nodes so locally detected key availability no longer modifies the synchronized MAIN SSH configuration flag.
+  - Corrected NODE settings file permissions during full and settings-only synchronization.
+  - Boot-state reconciliation now avoids unnecessary settings file rewrites when the saved boot state already matches the requested state, reducing JFFS writes.
+
+> Parallel NODE Operations and SSH Trust
+  - Fixed SSH temporary workspace race conditions that could cause intermittent host-key verification failures and unsuccessful Apply or Sync operations when multiple nodes were processed concurrently.
+  - Improved private workspace isolation, fingerprint error handling, and host-key probe process cleanup while preserving strict SSH host-key verification.
+
+> Older Asuswrt-Merlin Firmware Compatibility
+  - Corrected unsupported BusyBox character-class operations affecting Ethernet assignments, node-role resolution, WAN Native settings, numeric normalization, and case-insensitive SSID matching on older firmware.
+
+> VLAN Duplicate Advisory Handling
+  - Cached duplicate detection now inspects only MAIN/node LAN VLAN assignment keys, so unrelated numeric settings cannot trigger false duplicate warnings.
+  - Duplicate VLANs remain an input-level advisory; normal saved, pending, and invalid row statuses are preserved.
+
+===[ DOCUMENTATION ]====================================
+
+> Existing Hardware Support (#53, #54, #58)
+  - Listed the GT-AXE11000 in HELP.md with five LAN ports (#53). Its existing profile and the four-port RT-AX68U profile match the submitted mappings (#54).
+  - Verified the DSL-AX82U profile uses three VLAN-capable LAN interfaces (eth2, eth1, eth0) and WAN eth3. The alternative mapping in #58 is pending reporter confirmation.
+
+> Update & Repair
+  - Documented the new Update and Emergency Repair commands in HELP.md. These commands are designed to remain usable across future MerVLAN version transitions.
+
+===[ NOTES ]============================================
+
+*¹ Live Save Settings measurements on ASUS ZenWiFi XT8. Original save time was approximately 49 seconds; recent optimized runs took 8–9 seconds.
+
+*² Isolated native XT8 measurements: hardware detection/settings processing, 7.94 to 4.77 seconds; node-specific settings preparation without trunks, 1.53 to 0.96 seconds. These are component timings, not complete operation timings.
+
+*³ Isolated native XT8 MAC Shield guard measurements with populated rule sets (9, 32, and 64 MAC rules), supported by synthetic host coverage and real MAIN/NODE listing comparisons. The speedup refers to rule verification, not the complete security observation cycle.
+
+*⁴ Isolated native XT8 measurements using representative 12-slot and fully populated 16-slot wireless inventory fixtures: approximately 4.25 to 2.13 seconds and 19.09 to 3.83 seconds respectively. The 16-slot workload is synthetic, not a claim about the XT8's physical SSID capacity.
+
+*⁵ Isolated native XT8 healthy final security verification using a MAIN fixture: 7.43 to 3.86 seconds. Both variants used the same supporting libraries and portable case conversion. Independent observations and final security checks are retained.
+
+*⁶ Isolated host instrumentation of NODE Apply preparation and launch. The seven-to-five count excludes initial preflight and final completion verification; the complete operation still performs all required trust, publication, and completion checks.
+
+*⁷ Median of three alternating original/candidate real Dropbear host-key probe comparisons on ASUS ZenWiFi XT8 with one configured NODE. All returned host-key tuples matched exactly. The improvement applies to the host-key probe, not the entire SSH connection or Sync operation.
+
+*⁸ Observed live operation timings on ASUS ZenWiFi XT8 with one wired AiMesh NODE. These are cumulative, approximate results from development checkpoints, not controlled attribution to an individual optimization. Sync invocation and background activity may differ between runs. Actual improvements depend on hardware, configuration, node count, wireless restart behavior, and concurrent activity.
+
+*⁹ Update, Emergency Repair, and Recovery include additional integrity checks, safety mechanisms, and runtime verification. Operation times may vary, and some operations may take longer than in previous releases. These changes prioritize system stability, configuration integrity, and reliable operation across MAIN and all configured nodes.
 
 ################ END OF CURRENT CHANGELOG
 

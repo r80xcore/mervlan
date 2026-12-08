@@ -74,6 +74,7 @@ for _entry in \
     'merv_ebtables_rule_count_exact merv_ebtables_rule_count_exact' \
     'merv_ebtables_chain_rule_count merv_ebtables_chain_rule_count' \
     'merv_ebtables_verify_parent_jumps merv_ebtables_verify_parent_jumps' \
+    '_merv_ebtables_verify_chain_exact _merv_ebtables_verify_chain_exact' \
     'merv_mac_shield_verify_exact merv_mac_shield_verify_exact' \
     'mervqt_valid_managed_iface mervqt_valid_managed_iface' \
     'merv_qt_expected_iface_vid_list merv_qt_expected_iface_vid_list' \

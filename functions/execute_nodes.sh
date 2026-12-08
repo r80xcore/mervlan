@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: execute_nodes.sh || version="0.72.6"                  #
+#              - File: execute_nodes.sh || version="0.72.7"                  #
 # ============================================================================ #
 # - Purpose:    Execute the MerVLAN Manager on configured nodes via SSH using  #
 #               the settings defined in settings.json.                         #
@@ -464,44 +464,6 @@ merv_action_progress_update preflight 1 1 15 \
     "Validated settings, SSH, and $EXEC_NODE_COUNT configured node(s)..."
 
 # ============================================================================ #
-# check_remote_jffs_status                                                     #
-# Query remote node's JFFS and JFFS scripts settings via SSH. Returns          #
-# status string "jffs2_on jffs2_scripts" or error code 2 on SSH failure.       #
-# ============================================================================ #
-check_remote_jffs_status() {
-    node_id="$1"
-    node_ip="$2"
-    output=""
-
-    # Execute remote nvram queries and capture output
-    output=$(merv_ssh_exec "$node_id" "$node_ip" "nvram get jffs2_on 2>/dev/null; nvram get jffs2_scripts 2>/dev/null")
-    exit_code=$?
-    if [ $exit_code -ne 0 ]; then
-        echo ""
-        return 2
-    fi
-
-    # Extract first line (jffs2_on) and second line (jffs2_scripts); strip carriage returns
-    jffs_on=""
-    jffs_scripts=""
-    jffs_on=$(echo "$output" | sed -n '1p' | tr -d '\r')
-    jffs_scripts=$(echo "$output" | sed -n '2p' | tr -d '\r')
-
-    # Default to "0" (disabled) if empty
-    [ -z "$jffs_on" ] && jffs_on="0"
-    [ -z "$jffs_scripts" ] && jffs_scripts="0"
-
-    printf '%s %s\n' "$jffs_on" "$jffs_scripts"
-
-    # Return success only if both are enabled ("1")
-    if [ "$jffs_on" = "1" ] && [ "$jffs_scripts" = "1" ]; then
-        return 0
-    else
-        return 1
-    fi
-}
-
-# ============================================================================ #
 # test_ssh_connection                                                          #
 # Verify SSH connectivity to a node using dropbear client. Attempts echo       #
 # command with timeout. Returns 0 if successful, 1 if connection fails.        #
@@ -518,41 +480,6 @@ test_ssh_connection() {
 }
 
 # ============================================================================ #
-# ensure_jffs_ready                                                            #
-# Verify JFFS is enabled on the remote node. Abort with error if JFFS is not   #
-# fully enabled (indicates "Sync Nodes" must be run first).                    #
-# ============================================================================ #
-ensure_jffs_ready() {
-    node_id="$1"
-    node_ip="$2"
-    jffs_status=""
-
-    # Query JFFS status; success means both jffs2_on and jffs2_scripts are 1
-    if jffs_status=$(check_remote_jffs_status "$node_id" "$node_ip"); then
-        info -c cli,vlan "✓ JFFS already enabled on $node_ip"
-        return 0
-    else
-        status=$?
-        jffs_on=""
-        jffs_scripts=""
-        jffs_on=$(echo "$jffs_status" | awk '{print $1}')
-        jffs_scripts=$(echo "$jffs_status" | awk '{print $2}')
-        [ -z "$jffs_on" ] && jffs_on="0"
-        [ -z "$jffs_scripts" ] && jffs_scripts="0"
-
-        # Status 1 means JFFS not fully enabled; status > 1 means SSH error
-        if [ $status -eq 1 ]; then
-            error -c cli,vlan "✗ JFFS is not fully enabled on $node_ip (jffs2_on=$jffs_on, jffs2_scripts=$jffs_scripts)"
-            error -c cli,vlan '   "Sync Nodes" must be executed before multi-configuring nodes.'
-            exit 1
-        else
-            error -c cli,vlan "✗ Failed to determine JFFS status on $node_ip"
-            return 1
-        fi
-    fi
-}
-
-# ============================================================================ #
 # ensure_settings_conf_exists                                                  #
 # Verify that local settings.json exists before attempting to propagate it     #
 # to nodes. Abort if missing to prevent blank or corrupted node configs.       #
@@ -563,26 +490,6 @@ ensure_settings_conf_exists() {
         return 1
     fi
     return 0
-}
-
-# ============================================================================ #
-# ensure_remote_settings_dir                                                   #
-# Create settings directory on remote node via SSH. Required before copying    #
-# settings.json to node. Fails if directory creation fails.                    #
-# ============================================================================ #
-ensure_remote_settings_dir() {
-    node_id="$1"
-    node_ip="$2"
-    remote_dir="$SETTINGSDIR"
-
-    # Attempt to create settings directory on remote node
-    if merv_ssh_exec "$node_id" "$node_ip" "mkdir -p '$remote_dir'" >/dev/null; then
-        info -c cli,vlan "✓ Ensured directory $remote_dir on $node_ip"
-        return 0
-    else
-        error -c cli,vlan "✗ Failed to create directory $remote_dir on $node_ip"
-        return 1
-    fi
 }
 
 # Verify the existing receiver temporary before publishing it on the node.
@@ -619,17 +526,99 @@ execute_stream_settings() {
 
 sync_settings_conf_for_node() {
     local node_id="$1" node_ip="$2"
-    local remote_path="$MERV_BASE/settings/settings.json"
-    local work="$MERV_NODE_JOB_DIR" prepared hardware node_hw rc=1
+    local remote_dir="${SETTINGSDIR:-$MERV_BASE/settings}"
+    local remote_path="$remote_dir/settings.json"
+    local work="${MERV_NODE_JOB_DIR:-}" prepared hardware jffs_out jffs_cmd jffs_reply jffs_vals node_hw rc=1
+
+    [ -n "$work" ] && [ -d "$work" ] || return 1
+    case "$remote_dir" in /*) ;; *) return 1 ;; esac
+    case "$remote_dir" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+
     prepared="$work/settings.prepared"
+    jffs_out="$work/settings.jffs"
     hardware=""
 
-    ensure_jffs_ready "$node_id" "$node_ip" || return 1
-    ensure_remote_settings_dir "$node_id" "$node_ip" || return 1
+    # Combine JFFS readiness verification and remote settings directory creation
+    # into one authenticated command with strict readiness-before-mutation order.
+    jffs_cmd="
+        jffs_on=\$(nvram get jffs2_on 2>/dev/null) || { printf 'MERV_JFFS_ERR=query_failed\n'; exit 0; }
+        jffs_scripts=\$(nvram get jffs2_scripts 2>/dev/null) || { printf 'MERV_JFFS_ERR=query_failed\n'; exit 0; }
+        jffs_on=\$(printf '%s' \"\$jffs_on\" | tr -d '\r') || { printf 'MERV_JFFS_ERR=query_failed\n'; exit 0; }
+        jffs_scripts=\$(printf '%s' \"\$jffs_scripts\" | tr -d '\r') || { printf 'MERV_JFFS_ERR=query_failed\n'; exit 0; }
+        if [ \"\$jffs_on\" != 1 ] || [ \"\$jffs_scripts\" != 1 ]; then
+            case \"\$jffs_on:\$jffs_scripts\" in
+                0:0|0:1|1:0) printf 'MERV_JFFS_ERR=not_ready:%s:%s\n' \"\$jffs_on\" \"\$jffs_scripts\" ;;
+                *) printf 'MERV_JFFS_ERR=unknown\n' ;;
+            esac
+            exit 0
+        fi
+        mkdir -p '$remote_dir' >/dev/null 2>&1 || { printf 'MERV_JFFS_ERR=dir_failed\n'; exit 0; }
+        printf 'MERV_JFFS_DIR_READY\n'
+    "
 
+    if ! printf '' 2>/dev/null > "$jffs_out"; then
+        error -c cli,vlan "✗ Failed to stage JFFS readiness response on NODE${node_id} ($node_ip)"
+        return 1
+    fi
+    MERV_NODE_ENDPOINT_SELECTED=""
+    MERV_SSH_LAST_REASON=""
+    if ! merv_ssh_exec "$node_id" "$node_ip" "$jffs_cmd" > "$jffs_out" 2>/dev/null; then
+        rm -f "$jffs_out" 2>/dev/null
+        if [ -n "${MERV_SSH_LAST_REASON:-}" ]; then
+            error -c cli,vlan "✗ Failed to determine JFFS status on $node_ip ($MERV_SSH_LAST_REASON)"
+        else
+            error -c cli,vlan "✗ Failed to determine JFFS status on $node_ip"
+        fi
+        return 1
+    fi
+    [ -n "${MERV_NODE_ENDPOINT_SELECTED:-}" ] && node_ip="$MERV_NODE_ENDPOINT_SELECTED"
+
+    jffs_reply=$(cat "$jffs_out" 2>/dev/null) || {
+        rm -f "$jffs_out" 2>/dev/null
+        error -c cli,vlan "✗ Failed to read JFFS readiness response from NODE${node_id} ($node_ip)"
+        return 1
+    }
+    rm -f "$jffs_out" 2>/dev/null
+
+    case "$jffs_reply" in
+        MERV_JFFS_DIR_READY)
+            info -c cli,vlan "✓ JFFS already enabled on $node_ip"
+            info -c cli,vlan "✓ Ensured directory $remote_dir on $node_ip"
+            ;;
+        MERV_JFFS_ERR=not_ready:0:0|MERV_JFFS_ERR=not_ready:0:1|MERV_JFFS_ERR=not_ready:1:0)
+            jffs_vals="${jffs_reply#MERV_JFFS_ERR=not_ready:}"
+            error -c cli,vlan "✗ JFFS is not fully enabled on $node_ip (jffs2_on=${jffs_vals%:*}, jffs2_scripts=${jffs_vals#*:})"
+            error -c cli,vlan '   "Sync Nodes" must be executed before multi-configuring nodes.'
+            return 1
+            ;;
+        MERV_JFFS_ERR=unknown)
+            error -c cli,vlan "✗ Failed to determine JFFS status on $node_ip (unknown jffs2_on/jffs2_scripts value)"
+            error -c cli,vlan '   "Sync Nodes" must be executed before multi-configuring nodes.'
+            return 1
+            ;;
+        MERV_JFFS_ERR=query_failed)
+            error -c cli,vlan "✗ Failed to determine JFFS status on $node_ip"
+            return 1
+            ;;
+        MERV_JFFS_ERR=dir_failed)
+            error -c cli,vlan "✗ Failed to create directory $remote_dir on $node_ip"
+            return 1
+            ;;
+        *)
+            error -c cli,vlan "✗ Unexpected JFFS readiness response from NODE${node_id} ($node_ip)"
+            return 1
+            ;;
+    esac
+
+    # Keep Hardware acquisition as its original separate SSH operation.
+    # Inherited limitations (documented in R3-M3a-P1, not resolved here):
+    # json_extract_hardware_section is line-oriented and expects a canonical
+    # standalone root "Hardware": { ... } block; split/escaped/duplicate/
+    # same-line-sibling JSON forms, non-file or unreadable settings.json edge
+    # cases, and grep-based extraction-vs-absence ambiguity remain unchanged.
     node_hw=$(merv_ssh_exec "$node_id" "$node_ip" "
         if [ -f '$remote_path' ]; then
-            . '$MERV_BASE/settings/lib_json.sh' 2>/dev/null || exit 1
+            . '$remote_dir/lib_json.sh' 2>/dev/null || exit 1
             json_extract_hardware_section '$remote_path' 2>/dev/null || {
                 grep -q '\"Hardware\"[[:space:]]*:' '$remote_path'
                 [ \"\$?\" -eq 1 ]
@@ -641,7 +630,7 @@ sync_settings_conf_for_node() {
     }
 
     [ -z "$node_hw" ] || hardware="$work/settings.hardware"
-    if { [ -z "$hardware" ] || printf '%s\n' "$node_hw" > "$hardware"; } &&
+    if { [ -z "$hardware" ] || printf '%s\n' "$node_hw" 2>/dev/null > "$hardware"; } &&
        mnj_prepare_node_settings "$SETTINGS_FILE" "$node_id" "$prepared" "$hardware" &&
        execute_stream_settings "$node_id" "$node_ip" "$prepared" "$remote_path"; then
         info -c cli,vlan "✓ Published verified settings.json on NODE${node_id} ($node_ip)"
@@ -649,7 +638,7 @@ sync_settings_conf_for_node() {
     else
         error -c cli,vlan "✗ Failed to publish verified settings.json on NODE${node_id} ($node_ip)"
     fi
-    rm -f "$prepared" "$hardware" 2>/dev/null
+    rm -f "$prepared" "$hardware" "$jffs_out" 2>/dev/null
     return "$rc"
 }
 
@@ -731,40 +720,93 @@ fetch_node_runner_logs() {
 # captures output. Returns 0 on success, 1 on failure.                         #
 # ============================================================================ #
 execute_vlan_manager_on_node() {
-    node_id="$1"
-    node_ip="$2"
-    remote_vlan_manager=""
+    local node_id="$1" node_ip="$2"
+    local remote_vlan_manager remote_runner launch_cmd launch_out output="" rc=1
     remote_vlan_manager="$(printf '%s' "$MERV_BASE/functions/mervlan_manager.sh" | tr -d '\r')"
-    
+    remote_runner="$(printf '%s' "$MERV_BASE/functions/mervlan_node_runner.sh" | tr -d '\r')"
+    case "$remote_vlan_manager" in /*) ;; *) return 1 ;; esac
+    case "$remote_vlan_manager" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+    case "$remote_runner" in /*) ;; *) return 1 ;; esac
+    case "$remote_runner" in *..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+
     info -c cli,vlan "Executing VLAN manager on $node_ip..."
 
-    # Ensure the script exists on the remote node before attempting execution
-    if ! merv_ssh_exec "$node_id" "$node_ip" "test -f '$remote_vlan_manager'" >/dev/null 2>&1; then
-        error -c cli,vlan "✗ VLAN manager script missing on $node_ip at $remote_vlan_manager"
-        warn  -c cli,vlan "   Run 'Sync Nodes' to deploy the addon before executing nodes"
-        return 1
-    fi
+    # Check Manager existence and launch the detached runner in one
+    # authenticated operation.  Retain the default pre-command reachability
+    # budget (MERV_SSH_RETRIES) while enforcing strict single-shot execution
+    # (MERV_SSH_EXEC_RETRY_SAFE=0) so an ambiguous timeout or remote failure
+    # never replays the launch.
+    launch_cmd="
+        if [ ! -f '$remote_vlan_manager' ]; then
+            printf 'MERV_LAUNCH_MISSING_MANAGER\n'
+            exit 0
+        fi
+        sh '$remote_runner' start '$APPLY_RUN_ID' '$node_id'
+    "
 
-    # Execute the remote script and capture its output for logging/diagnostics
-    output=""
-    output=$(MERV_SSH_RETRIES=1 merv_ssh_exec "$node_id" "$node_ip" "sh '$MERV_BASE/functions/mervlan_node_runner.sh' start '$APPLY_RUN_ID' '$node_id'" 2>&1)
-    rc=$?
-
-    if [ $rc -eq 0 ]; then
-        info -c cli,vlan "✓ Successfully executed VLAN manager on $node_ip"
-        return 0
+    MERV_NODE_ENDPOINT_SELECTED=""
+    MERV_SSH_LAST_REASON=""
+    if [ -n "${MERV_NODE_JOB_DIR:-}" ] && [ -d "$MERV_NODE_JOB_DIR" ]; then
+        launch_out="$MERV_NODE_JOB_DIR/launch.out"
+        if ! printf '' 2>/dev/null > "$launch_out"; then
+            error -c cli,vlan "✗ Failed to stage launch response on $node_ip"
+            return 1
+        fi
+        MERV_SSH_EXEC_RETRY_SAFE=0 merv_ssh_exec "$node_id" "$node_ip" "$launch_cmd" > "$launch_out" 2>/dev/null
+        rc=$?
+        [ "$rc" -eq 0 ] && [ -n "${MERV_NODE_ENDPOINT_SELECTED:-}" ] && node_ip="$MERV_NODE_ENDPOINT_SELECTED"
+        if [ "$rc" -eq 0 ]; then
+            output=$(cat "$launch_out" 2>/dev/null) || {
+                rm -f "$launch_out" 2>/dev/null
+                error -c cli,vlan "✗ Failed to read launch response from $node_ip"
+                return 1
+            }
+        fi
+        rm -f "$launch_out" 2>/dev/null
     else
-        error -c cli,vlan "✗ Failed to execute VLAN manager on $node_ip (rc=$rc)"
+        output=$(MERV_SSH_EXEC_RETRY_SAFE=0 merv_ssh_exec "$node_id" "$node_ip" "$launch_cmd" 2>/dev/null)
+        rc=$?
+    fi
+
+    if [ "$rc" -ne 0 ]; then
+        if [ -n "${MERV_SSH_LAST_REASON:-}" ]; then
+            error -c cli,vlan "✗ Failed to execute VLAN manager on $node_ip (rc=$rc, reason=$MERV_SSH_LAST_REASON)"
+        else
+            error -c cli,vlan "✗ Failed to execute VLAN manager on $node_ip (rc=$rc)"
+        fi
         return 1
     fi
+
+    case "$output" in
+        MERV_LAUNCH_MISSING_MANAGER)
+            error -c cli,vlan "✗ VLAN manager script missing on $node_ip at $remote_vlan_manager"
+            warn  -c cli,vlan "   Run 'Sync Nodes' to deploy the addon before executing nodes"
+            return 1
+            ;;
+        started|complete)
+            info -c cli,vlan "✓ Successfully executed VLAN manager on $node_ip"
+            return 0
+            ;;
+        failed)
+            error -c cli,vlan "✗ VLAN manager failed immediately on $node_ip"
+            if type fetch_node_runner_logs >/dev/null 2>&1; then
+                fetch_node_runner_logs "$node_id" "$node_ip"
+            fi
+            return 1
+            ;;
+        *)
+            error -c cli,vlan "✗ Unexpected VLAN manager launch response on $node_ip"
+            return 1
+            ;;
+    esac
 }
 
 # Bounded-worker handlers.  Parent aggregation remains in this script.
 execute_prepare_job() {
     _epj_id="$1" _epj_ip="$2"
-    _epj_ip=$(merv_node_resolve_endpoint "$_epj_id" "$_epj_ip") || return 1
-    merv_ssh_precheck "$_epj_id" "$_epj_ip" || return 1
+    MERV_NODE_ENDPOINT_SELECTED=""
     test_ssh_connection "$_epj_id" "$_epj_ip" || return 1
+    [ -n "${MERV_NODE_ENDPOINT_SELECTED:-}" ] && _epj_ip="$MERV_NODE_ENDPOINT_SELECTED"
     sync_settings_conf_for_node "$_epj_id" "$_epj_ip"
 }
 execute_launch_job() { execute_vlan_manager_on_node "$1" "$2"; }

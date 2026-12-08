@@ -12,12 +12,12 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: hw_probe.sh || version="0.63"                      #
+#                   - File: hw_probe.sh || version="0.64"                      #
 # ============================================================================ #
 # - Purpose:  Probe system hardware and record hardware keys in the central    #
 #             settings store (settings.json). Writes non-destructively via     #
-#             json_set_flag so values remain compatible with legacy top-level  #
-#             keys and the newer Hardware block in settings.json.              #
+#             lib_json.sh batch updates so values remain compatible with       #
+#             legacy top-level keys and the Hardware block in settings.json.   #
 # ============================================================================ #
 #                                                                              #
 # ================================================== MerVLAN environment setup #
@@ -44,10 +44,12 @@ fi
 ACTION_REQUEST_TOKEN="${1:-}"
 HW_PROBE_ACTION="hwprobe_vlanmgr"
 _hp_action_mode=none
+_hp_batch_dir=""
 
 hw_probe_ack_exit() {
     _hp_rc=$?
     trap - EXIT
+    [ -n "${_hp_batch_dir:-}" ] && rm -rf -- "$_hp_batch_dir" 2>/dev/null || :
     if [ "$_hp_action_mode" = self ]; then
         merv_action_lock_leave "$_hp_action_path" "$_hp_action_nonce" "$_hp_action_start" self || _hp_rc=75
     fi
@@ -499,9 +501,9 @@ fi
 
 # ============================================================================ #
 #                     RECORD hardware into settings.json (Hardware block)      #
-# Use json_set_flag to update the consolidated `settings.json` file non-       #
-# destructively. Hardware keys are stored under the "Hardware" section in    #
-# `settings.json`.                                                            #
+# Batch hardware keys into `settings.json` non-destructively via lib_json.sh.  #
+# Flat keys keep their legacy/structured resolution, while structured Hardware #
+# keys are staged when the Hardware section is present.                        #
 # ============================================================================ #
 
 # determine target JSON file (HW_SETTINGS_FILE is an alias to settings.json)
@@ -515,33 +517,64 @@ ensure_json_store "$HW_TARGET" || {
     exit 1
 }
 
-# --- helper: write array values safely into JSON ---
-# JSON array writing delegated to lib_json.sh via json_set_array
-
 hw_probe_write_failed() {
     warn "$1"
 }
 
-# Scalars -> stored as strings for compatibility
-json_set_flag "MODEL" "$MODEL" "$HW_TARGET" || hw_probe_write_failed "Failed to write MODEL"
 # Overwrite the raw nvram PRODUCTID with the resolved MODEL name so the UI
 # badge always shows the correct device identity. On hardware where the nvram
 # productid differs from the true model (e.g. RT-AX86S reporting as RT-AX86U),
 # the badge would otherwise display the wrong name.
 PRODUCTID="$MODEL"
-json_set_flag "PRODUCTID" "$PRODUCTID" "$HW_TARGET" || hw_probe_write_failed "Failed to write PRODUCTID"
-json_set_flag "MAX_SSIDS" "${MAX_SSIDS}" "$HW_TARGET" || hw_probe_write_failed "Failed to write MAX_SSIDS"
-json_set_flag "GUEST_SLOTS" "${GUEST_SLOTS}" "$HW_TARGET" || hw_probe_write_failed "Failed to write GUEST_SLOTS"
-json_set_flag "WAN_IF" "$WAN_IF" "$HW_TARGET" || hw_probe_write_failed "Failed to write WAN_IF"
-json_set_flag "MAX_ETH_PORTS" "${MAX_ETH_PORTS}" "$HW_TARGET" || hw_probe_write_failed "Failed to write MAX_ETH_PORTS"
-json_set_section_value "Hardware" "LAN_PORT_LABEL_OVERRIDES" "$LAN_PORT_LABEL_OVERRIDES" "$HW_TARGET" \
-  || hw_probe_write_failed "Failed to write LAN_PORT_LABEL_OVERRIDES"
 
-# Lists: store as space-separated strings for later parsing
-json_set_array "RADIO_INDEXES" "$RADIO_INDEXES" "$HW_TARGET" || hw_probe_write_failed "Failed to write RADIO_INDEXES"
-json_set_array "RADIOS" "$RADIOS" "$HW_TARGET" || hw_probe_write_failed "Failed to write RADIOS"
-json_set_array "ETH_PORTS" "$ETH_PORTS" "$HW_TARGET" || hw_probe_write_failed "Failed to write ETH_PORTS"
-json_set_array "LAN_PORT_LABELS" "$LAN_PORT_LABELS" "$HW_TARGET" || hw_probe_write_failed "Failed to write LAN_PORT_LABELS"
+_hp_tmp_root="${TMPDIR:-/tmp}"
+mkdir -p "$_hp_tmp_root" 2>/dev/null || {
+    error "Unable to create temporary workspace for hardware profile batch"
+    exit 1
+}
+_hp_attempt=0
+while :; do
+    _hp_try="$_hp_tmp_root/.hw_probe_batch.$$.$_hp_attempt"
+    if (umask 077; mkdir "$_hp_try") 2>/dev/null; then
+        _hp_batch_dir="$_hp_try"
+        break
+    fi
+    _hp_attempt=$((_hp_attempt + 1))
+    if [ "$_hp_attempt" -ge 10 ]; then
+        error "Unable to allocate temporary workspace for hardware profile batch"
+        exit 1
+    fi
+done
+_hp_batch="$_hp_batch_dir/batch"
+# Use printf (not POSIX special builtin :) so redirection errors run the handler.
+printf '' > "$_hp_batch" || {
+    error "Unable to initialize hardware profile batch file"
+    exit 1
+}
+
+_hp_stage_flat_batch() {
+    json_batch_append "$1" scalar "" "" "MODEL" "$MODEL" &&
+    json_batch_append "$1" scalar "" "" "PRODUCTID" "$PRODUCTID" &&
+    json_batch_append "$1" scalar "" "" "MAX_SSIDS" "${MAX_SSIDS}" &&
+    json_batch_append "$1" scalar "" "" "GUEST_SLOTS" "${GUEST_SLOTS}" &&
+    json_batch_append "$1" scalar "" "" "WAN_IF" "$WAN_IF" &&
+    json_batch_append "$1" scalar "" "" "MAX_ETH_PORTS" "${MAX_ETH_PORTS}" &&
+    json_batch_append "$1" array "" "" "RADIO_INDEXES" "$RADIO_INDEXES" &&
+    json_batch_append "$1" array "" "" "RADIOS" "$RADIOS" &&
+    json_batch_append "$1" array "" "" "ETH_PORTS" "$ETH_PORTS" &&
+    json_batch_append "$1" array "" "" "LAN_PORT_LABELS" "$LAN_PORT_LABELS"
+}
+
+_hp_has_hw_section=1
+
+# Preserve original property resolution and key order: flat scalars and arrays
+# resolve top-level or unique nested keys (including legacy flat layouts),
+# while Hardware-scoped keys target the Hardware section.
+if ! _hp_stage_flat_batch "$_hp_batch" ||
+   ! json_batch_append "$_hp_batch" scalar "Hardware" "" "LAN_PORT_LABEL_OVERRIDES" "$LAN_PORT_LABEL_OVERRIDES"; then
+    error "Failed to stage hardware profile batch"
+    exit 1
+fi
 
 # ============================================================================ #
 #            NODE OVERRIDE PROPAGATION (main router only)                      #
@@ -549,26 +582,74 @@ json_set_array "LAN_PORT_LABELS" "$LAN_PORT_LABELS" "$HW_TARGET" || hw_probe_wri
 # MAX_ETH_PORTS_NODEn in the Hardware section so the UI reflects overrides     #
 # without needing a full sync_nodes run.                                       #
 # ============================================================================ #
+_hp_node_ovr_log=""
 if [ "$_OVR_IS_NODE" != "1" ]; then
-  _node_i=1
-  while [ "$_node_i" -le "${MERV_MAX_NODES:-10}" ]; do
-    _nod_map=$(json_get_section2_value "Hardware_Override" "NODE${_node_i}" "MAP_OVERRIDE" "$HW_TARGET" 2>/dev/null)
-    if [ "$_nod_map" = "1" ]; then
-      _nod_max=$(json_get_section2_value "Hardware_Override" "NODE${_node_i}" "OVERRIDE_MAX_ETH_PORTS" "$HW_TARGET" 2>/dev/null)
-      [ -z "$_nod_max" ] && _nod_max="0"
-      case "$_nod_max" in
-        0|1|2|3|4|5|6|7|8)
-          if json_set_section_value "Hardware" "MAX_ETH_PORTS_NODE${_node_i}" "$_nod_max" "$HW_TARGET"; then
-            info "Override: MAX_ETH_PORTS_NODE${_node_i}=$_nod_max"
-          else
-            hw_probe_write_failed "Failed to write override MAX_ETH_PORTS_NODE${_node_i}"
-          fi
-          ;;
-        *) warn "Override NODE${_node_i} MAX_ETH_PORTS '$_nod_max' invalid (not 0-8), skipping" ;;
-      esac
+    _node_i=1
+    while [ "$_node_i" -le "${MERV_MAX_NODES:-10}" ]; do
+        _nod_map=$(json_get_section2_value "Hardware_Override" "NODE${_node_i}" "MAP_OVERRIDE" "$HW_TARGET" 2>/dev/null)
+        if [ "$_nod_map" = "1" ]; then
+            _nod_max=$(json_get_section2_value "Hardware_Override" "NODE${_node_i}" "OVERRIDE_MAX_ETH_PORTS" "$HW_TARGET" 2>/dev/null)
+            [ -z "$_nod_max" ] && _nod_max="0"
+            case "$_nod_max" in
+                0|1|2|3|4|5|6|7|8)
+                    json_batch_append "$_hp_batch" scalar "Hardware" "" "MAX_ETH_PORTS_NODE${_node_i}" "$_nod_max" || {
+                        error "Failed to stage override MAX_ETH_PORTS_NODE${_node_i}"
+                        exit 1
+                    }
+                    _hp_node_ovr_log="${_hp_node_ovr_log}${_hp_node_ovr_log:+
+}${_node_i}:${_nod_max}"
+                    ;;
+                *) warn "Override NODE${_node_i} MAX_ETH_PORTS '$_nod_max' invalid (not 0-8), skipping" ;;
+            esac
+        fi
+        _node_i=$((_node_i + 1))
+    done
+fi
+
+if ! json_apply_batch "$_hp_batch" "$HW_TARGET"; then
+    # Distinguish a valid legacy store genuinely lacking a Hardware object from
+    # a corrupt store or write failure using the existing JSON parser.
+    _hp_probe_rc=0
+    if [ -f "$HW_TARGET" ] && [ ! -L "$HW_TARGET" ]; then
+        _json_store_parse "$HW_TARGET" scalar "" "Hardware" "" "_hp_probe" "" >/dev/null 2>&1 || _hp_probe_rc=$?
     fi
-    _node_i=$((_node_i + 1))
-  done
+    if [ "$_hp_probe_rc" -eq 1 ]; then
+        _hp_has_hw_section=0
+        _hp_batch_flat="$_hp_batch_dir/batch_flat"
+        printf '' > "$_hp_batch_flat" || {
+            error "Unable to initialize legacy hardware profile batch file"
+            exit 1
+        }
+        if ! _hp_stage_flat_batch "$_hp_batch_flat" ||
+           ! json_apply_batch "$_hp_batch_flat" "$HW_TARGET"; then
+            error "Failed to write hardware profile to $HW_TARGET"
+            exit 1
+        fi
+    else
+        error "Failed to write hardware profile to $HW_TARGET"
+        exit 1
+    fi
+fi
+rm -rf -- "$_hp_batch_dir" 2>/dev/null || :
+_hp_batch_dir=""
+
+if [ "$_hp_has_hw_section" -ne 1 ]; then
+    hw_probe_write_failed "Failed to write LAN_PORT_LABEL_OVERRIDES"
+    if [ -n "$_hp_node_ovr_log" ]; then
+        while IFS=: read -r _node_i _nod_max; do
+            [ -n "$_node_i" ] || continue
+            hw_probe_write_failed "Failed to write override MAX_ETH_PORTS_NODE${_node_i}"
+        done <<EOF_HP_WARN
+$_hp_node_ovr_log
+EOF_HP_WARN
+    fi
+elif [ -n "$_hp_node_ovr_log" ]; then
+    while IFS=: read -r _node_i _nod_max; do
+        [ -n "$_node_i" ] || continue
+        info "Override: MAX_ETH_PORTS_NODE${_node_i}=$_nod_max"
+    done <<EOF_HP_LOG
+$_hp_node_ovr_log
+EOF_HP_LOG
 fi
 
 # The probe can change authoritative Hardware and MAIN MAX_ETH_PORTS_NODEn

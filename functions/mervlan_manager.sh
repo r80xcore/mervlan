@@ -243,9 +243,17 @@ run_trunk_if_configured() {
 # ========================================================================== #
 
 normalize_basic() {
-  val="$1"
-  val=$(printf '%s' "$val" | tr -d '\r\357\273\277\342\200\213\342\200\214\342\200\215')
-  printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+  local val="$1"
+  case "$val" in
+    "") return 0 ;;
+    " "*|*" "|*[!A-Za-z0-9_.:/" "-]*)
+      val=$(printf '%s' "$val" | tr -d '\r\357\273\277\342\200\213\342\200\214\342\200\215')
+      printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+      ;;
+    *)
+      printf '%s' "$val"
+      ;;
+  esac
 }
 
 normalize_iface() {
@@ -253,14 +261,26 @@ normalize_iface() {
 }
 
 normalize_ssid() {
-  val=$(normalize_basic "$1")
-  printf '%s' "$val" | sed \
-    -e 's/—/-/g' -e 's/–/-/g' \
-    -e "s/[‘’]/'/g" -e 's/[“”]/"/g'
+  local val="$1"
+  case "$val" in
+    "") return 0 ;;
+    " "*|*" "|*[!A-Za-z0-9_.:/" "-]*)
+      val=$(normalize_basic "$val")
+      printf '%s' "$val" | sed \
+        -e 's/—/-/g' -e 's/–/-/g' \
+        -e "s/[‘’]/'/g" -e 's/[“”]/"/g'
+      ;;
+    *)
+      printf '%s' "$val"
+      ;;
+  esac
 }
 
 to_lower() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+  case "$1" in
+    *[A-Z]*) printf '%s' "$1" | tr 'A-Z' 'a-z' ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 # merv_manager_inventory_file_is_current — accept only the inventory file that
@@ -905,7 +925,7 @@ validate_vlan_id() {
 # Args: $1=interface_name
 # Returns: none (best-effort, ignores errors)
 remove_from_all_bridges() {
-  local iface br
+  local iface br path found out
   iface="$1"
 
   [ "$DRY_RUN" = "yes" ] && {
@@ -913,10 +933,35 @@ remove_from_all_bridges() {
     return 0
   }
 
-  brctl show 2>/dev/null \
-    | awk 'NR>1 && $1!="" {print $1}' \
-    | sort -u \
-    | while read -r br; do
+  found=0
+  for path in /sys/class/net/*/brif; do
+    [ -d "$path" ] || continue
+    [ -e "$path/$iface" ] || continue
+    br="${path%/brif}"
+    br="${br##*/}"
+    brctl delif "$br" "$iface" 2>/dev/null
+    found=1
+  done
+  [ "$found" -eq 1 ] && return 0
+
+  out="$(brctl show 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 0
+  printf '%s\n' "$out" \
+    | awk -v IF="$iface" '
+        NR > 1 {
+          gsub(/\r$/, "", $0)
+          if ($0 !~ /^[[:space:]]/) {
+            br = $1
+            if (br != "") {
+              for (i = 2; i <= NF; i++) if ($i == IF && !seen[br]++) print br
+            }
+          } else if (br != "") {
+            for (i = 1; i <= NF; i++) if ($i == IF && !seen[br]++) print br
+          }
+        }
+      ' \
+    | while IFS= read -r br; do
+        [ -n "$br" ] || continue
         brctl delif "$br" "$iface" 2>/dev/null
       done
 }
@@ -1022,10 +1067,11 @@ ensure_vlan_bridge() {
 }
 
 member_of_bridge_brctl_fallback() {
-  br="$1"
-  iface="$2"
+  local br="$1" iface="$2" out
   [ -n "$br" ] && [ -n "$iface" ] || return 1
-  brctl show 2>/dev/null | awk -v BR="$br" -v IF="$iface" '
+  out="$(brctl show 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | awk -v BR="$br" -v IF="$iface" '
     NR==1 { next }
     {
       gsub(/\r$/, "", $0)
@@ -1043,23 +1089,20 @@ member_of_bridge_brctl_fallback() {
 }
 
 member_of_bridge_sysfs() {
-  br="$1"
-  iface="$2"
+  local br="$1" iface="$2"
   [ -n "$br" ] && [ -n "$iface" ] || return 1
   [ -d "/sys/class/net/$br" ] || return 1
   [ -e "/sys/class/net/$br/brif/$iface" ]
 }
 
 member_of_bridge() {
-  br="$1"
-  iface="$2"
+  local br="$1" iface="$2"
   member_of_bridge_sysfs "$br" "$iface" && return 0
   member_of_bridge_brctl_fallback "$br" "$iface"
 }
 
 verify_interface_binding() {
-  iface="$1"
-  vid="$2"
+  local iface="$1" vid="$2"
   case "$vid" in
     none|trunk) return 0 ;;
   esac
@@ -1368,13 +1411,24 @@ find_if_by_ssid_any() {
         # classifying the interface.  Large inventories contain many
         # unrelated wl* records; they must not pay those lookups or invoke
         # VAP classification when they cannot match this target.
-        ssid_norm=$(normalize_ssid "$raw")
+        [ -n "$raw" ] || continue
+        case "$raw" in
+          " "*|*" "|*[!A-Za-z0-9_.:/" "-]*) ssid_norm=$(normalize_ssid "$raw") ;;
+          *) ssid_norm="$raw" ;;
+        esac
         if [ "$ssid_norm" = "$TARGET_NORM" ]; then
           _match_kind=exact
-        elif [ -n "$ssid_norm" ] && [ "$(to_lower "$ssid_norm")" = "$TARGET_LOWER" ]; then
-          _match_kind=case
         else
-          continue
+          [ -n "$ssid_norm" ] || continue
+          case "$ssid_norm" in
+            *[!A-Za-z0-9_.:/" "-]*) ;;
+            *) [ "${#ssid_norm}" -eq "${#TARGET_NORM}" ] || continue ;;
+          esac
+          if [ "$(to_lower "$ssid_norm")" = "$TARGET_LOWER" ]; then
+            _match_kind=case
+          else
+            continue
+          fi
         fi
 
         iface=$(merv_nvram_inventory_value "${base}_ifname" 2>/dev/null)
@@ -1842,9 +1896,16 @@ _SSID_EOF_
       wl[0-9]*_ifname) ;;
       *) continue ;;
     esac
-    _bc_iface=$(printf '%s' "$_bc_raw" \
-      | sed 's/^[[:space:]]*[\"]//;s/[\"][[:space:]]*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
-    iface=$(normalize_iface "$_bc_iface")
+    case "$_bc_raw" in
+      ""|*[!A-Za-z0-9_.:/-]*)
+        _bc_iface=$(printf '%s' "$_bc_raw" \
+          | sed 's/^[[:space:]]*[\"]//;s/[\"][[:space:]]*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
+        iface=$(normalize_iface "$_bc_iface")
+        ;;
+      *)
+        iface="$_bc_raw"
+        ;;
+    esac
     [ -n "$iface" ] || continue
     case " $_seen_unconfigured " in
       *" $iface "*) continue ;;
@@ -2366,13 +2427,39 @@ merv_native_auth_audit() {
 }
 
 merv_manager_final_security_check() {
-  local bad iface vid pairs eth_pairs
+  local bad iface vid pairs eth_pairs _pairs_rc
+  local _scoped_cache _save_on_set _save_on _save_st_set _save_st _save_val_set _save_val
 
   bad=0
 
   if ! merv_dhcp_hold_rules_present; then
     error -c cli,vlan "SECURITY FAIL: token owner exists but exact DHCP-hold rules are incomplete"
     bad=1
+  fi
+
+  # Derive expected wireless state once for this single non-mutating check so
+  # the independent L2 exact-rule proof and bridge-membership proof consume
+  # one consistent fresh snapshot without extending cache lifetime across calls.
+  _pairs_rc=0
+  pairs=$(merv_iface_vid_list 2>/dev/null) || _pairs_rc=$?
+
+  _scoped_cache=0
+  if [ "${_MERV_IFACE_VID_CACHE_ON:-0}" != "1" ]; then
+    _scoped_cache=1
+    _save_on_set=0;  [ "${_MERV_IFACE_VID_CACHE_ON+x}" = x ] && _save_on_set=1
+    _save_on="${_MERV_IFACE_VID_CACHE_ON:-}"
+    _save_st_set=0;  [ "${_MERV_IFACE_VID_CACHE_STATUS+x}" = x ] && _save_st_set=1
+    _save_st="${_MERV_IFACE_VID_CACHE_STATUS:-}"
+    _save_val_set=0; [ "${_MERV_IFACE_VID_CACHE+x}" = x ] && _save_val_set=1
+    _save_val="${_MERV_IFACE_VID_CACHE:-}"
+    _MERV_IFACE_VID_CACHE_ON=1
+    if [ "$_pairs_rc" -eq 0 ]; then
+      _MERV_IFACE_VID_CACHE="$pairs"
+      _MERV_IFACE_VID_CACHE_STATUS=valid
+    else
+      _MERV_IFACE_VID_CACHE=""
+      _MERV_IFACE_VID_CACHE_STATUS=error
+    fi
   fi
 
   # The bridge placement checks below are not sufficient on their own: a
@@ -2389,10 +2476,16 @@ merv_manager_final_security_check() {
     bad=1
   fi
 
-  pairs=$(merv_iface_vid_list 2>/dev/null) || {
+  if [ "$_scoped_cache" -eq 1 ]; then
+    if [ "$_save_on_set" -eq 1 ]; then _MERV_IFACE_VID_CACHE_ON="$_save_on"; else unset _MERV_IFACE_VID_CACHE_ON; fi
+    if [ "$_save_st_set" -eq 1 ]; then _MERV_IFACE_VID_CACHE_STATUS="$_save_st"; else unset _MERV_IFACE_VID_CACHE_STATUS; fi
+    if [ "$_save_val_set" -eq 1 ]; then _MERV_IFACE_VID_CACHE="$_save_val"; else unset _MERV_IFACE_VID_CACHE; fi
+  fi
+
+  if [ "$_pairs_rc" -ne 0 ]; then
     error -c cli,vlan "SECURITY FAIL: expected managed VAP state is unknown"
     return 1
-  }
+  fi
 
   [ -z "$pairs" ] || merv_manager_inventory_prepare || return 1
   while IFS=' ' read -r iface vid; do
@@ -2727,6 +2820,7 @@ merv_manager_arm_l2_before_mutation() {
 }
 
 merv_manager_corrective_pass() {
+  local pair iface vid eth_pairs
   if [ "$DRY_RUN" = "yes" ]; then
     info -c cli,vlan "watchdog: dry-run mode; skipping verification"
     return 0

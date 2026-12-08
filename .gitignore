@@ -39,6 +39,9 @@ dev-tools/to-do/*
 /dev-tools/tests/MerVLAN_RC3_Emergency_Repair_Target_Grep_P0A/
 /tmp/
 
+# Private developer tools — local only
+/tools/
+
 # Python bytecode caches.
 __pycache__/
 *.py[cod]
@@ -58,6 +61,17 @@ dev-tools/safety/observe_wan_native_main.ps1
 functions/sync_nodes.sh.bak
 functions/wireless_backhaul.sh
 /mervlan-audit.zip
+/mervlan-audit-full.zip
 /puppeteer-config.json
 /roadmap.txt
 /UNINSTALL_CODEX_WORKFLOW.ps1
+
+# Generated performance measurement results
+/dev-tools/tests/local/update_m3_p1_q1_busybox_timing.log
+/dev-tools/tests/local/update_m3_p1_q1_busybox_timing_summary.txt
+
+# Local process diagnostics
+/exec
+
+# Python test caches
+.pytest_cache/

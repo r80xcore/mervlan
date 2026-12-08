@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: save_settings.sh || version="0.58"                     #
+#               - File: save_settings.sh || version="0.59"                     #
 # ============================================================================ #
 # - Purpose:    Save current vlanmgr_* settings from custom_settings.txt into  #
 #               settings.json (persistent storage) and public settings.json.   #
@@ -52,7 +52,9 @@ merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "save_vlanmgr" "Save Settin
     "Saving settings..."
 _save_candidate_dir=""
 _save_candidate=""
+_save_batch=""
 _save_cleanup_candidate() {
+    [ -n "${_save_batch:-}" ] && rm -f "${_save_batch}" 2>/dev/null || :
     [ -n "${_save_candidate:-}" ] && rm -f "${_save_candidate}" 2>/dev/null || :
     [ -n "${_save_candidate_dir:-}" ] && rmdir "${_save_candidate_dir}" 2>/dev/null || :
 }
@@ -224,10 +226,16 @@ if ! ( umask 077; mkdir "${_save_candidate_dir}" 2>/dev/null ); then
 fi
 _save_candidate="${_save_candidate_dir}/candidate.json"
 
-# Truncate temporary files to empty state
-> "${TMP_KV}"
-> "${TMP_SORTED}"
-> "${TMP_JSON}"
+_save_payload_abort() {
+    error -c vlan "$1"
+    rm -f "${TMP_KV:-}" "${TMP_SORTED:-}" "${TMP_JSON:-}" "${TMP_OVERRIDE:-}" "${TMP_CLIENTMETA:-}" "${TMP_NORMAL:-}" "${_tmp_kv_filtered:-}" "${_save_batch:-}" "${_save_candidate:-}"
+    exit 1
+}
+
+# Truncate temporary files to empty state (use printf, not special builtin ':',
+# so a redirection failure runs _save_payload_abort in POSIX shells like dash).
+{ printf '' > "${TMP_KV}" && printf '' > "${TMP_SORTED}" && printf '' > "${TMP_JSON}"; } 2>/dev/null ||
+    _save_payload_abort "save_settings.sh: failed to initialize temporary payload files"
 
 # Every setter below targets this same-filesystem candidate.  The
 # authoritative settings file is not touched until the single final rename
@@ -287,81 +295,49 @@ if [ ! -f "${CUSTOM_SETTINGS_FILE}" ]; then
 fi
 
 # ============================================================================ #
-# STEP 1: Extract vlanmgr_* keys and values                                    #
-# Parse custom_settings_file and extract all lines matching vlanmgr_* prefix.  #
-# Store as key-value pairs (tab-separated) with prefix removed for JSON keys.  #
+# STEP 1: Extract vlanmgr_* keys, SAVE_SCOPE, strip transport metadata,        #
+# filter by scope, and sort once into TMP_SORTED.                              #
 # ============================================================================ #
 
-while IFS= read -r LINE; do
-    case "${LINE}" in
-        vlanmgr_*)
-            # Extract key part (everything before first space)
-            KEY="${LINE%% *}"
-            # Extract value part (everything after first space)
-            VAL="${LINE#* }"
-            # If no value found, key and value are same; set value to empty string
-            if [ "${VAL}" = "${KEY}" ]; then
-                VAL=""
-            fi
-
-            # Remove "vlanmgr_" prefix from key for JSON output
-            SHORT_KEY="${KEY#vlanmgr_}"
-
-            # Write tab-separated key-value pair to temporary file
-            printf '%s\t%s\n' "${SHORT_KEY}" "${VAL}" >> "${TMP_KV}"
-        ;;
-    esac
-done < "${CUSTOM_SETTINGS_FILE}"
-
-# ============================================================================ #
-# STEP 2: Sort keys alphabetically                                             #
-# Sort the extracted key-value pairs by key name to create a predictable       #
-# ordering in the JSON output. This makes diffs and manual inspection easier.  #
-# ============================================================================ #
-
-# Sort by first column (key name) to ensure consistent ordering across runs
-sort -k1,1 "${TMP_KV}" > "${TMP_SORTED}"
-
-# ============================================================================ #
-# STEP 1.5: Extract and remove SAVE_SCOPE                                      #
-# The UI sends vlanmgr_SAVE_SCOPE to indicate which subset of keys are present  #
-# in this payload (normal/wan_native/override/clientmeta/full). It must not be written #
-# into settings.json. Remove it here before any further processing.            #
-# ============================================================================ #
-
-SAVE_SCOPE="$(awk -F'\t' '$1=="SAVE_SCOPE"{print $2; exit}' "${TMP_KV}")"
+SAVE_SCOPE=$(awk -v out="${TMP_KV}" '
+    /^vlanmgr_/ {
+        sp = index($0, " ")
+        if (sp > 0) {
+            key = substr($0, 9, sp - 9)
+            val = substr($0, sp + 1)
+        } else {
+            key = substr($0, 9)
+            val = ""
+        }
+        if (key == "SAVE_SCOPE") {
+            if (!scope_seen) { scope = val; scope_seen = 1 }
+            next
+        }
+        if (key == "progress_token" || key == "action_request_token" || key ~ /^sshtrust_[A-Za-z0-9_]*$/) {
+            next
+        }
+        printf "%s\t%s\n", key, val > out
+        wrote = 1
+    }
+    END {
+        if (wrote && close(out) != 0) exit 1
+        if (scope_seen) print scope
+    }
+' "${CUSTOM_SETTINGS_FILE}") ||
+    _save_payload_abort "save_settings.sh: failed to extract payload from ${CUSTOM_SETTINGS_FILE}"
 case "$SAVE_SCOPE" in
     normal|wan_native|override|clientmeta|full) :;;
     *) SAVE_SCOPE="full" ;; # backward-compatible: old UI sends no SAVE_SCOPE
 esac
 info -c vlan "save_settings.sh: SAVE_SCOPE=$SAVE_SCOPE"
 
-# Strip SAVE_SCOPE key from TMP_KV — must never reach settings.json
-_tmp_kv_scoped="${TMP_KV}.scoped.$$"
-grep -v '^SAVE_SCOPE	' "${TMP_KV}" > "${_tmp_kv_scoped}" && mv "${_tmp_kv_scoped}" "${TMP_KV}" || rm -f "${_tmp_kv_scoped}"
-
-# Re-sort after stripping SAVE_SCOPE
-sort -k1,1 "${TMP_KV}" > "${TMP_SORTED}"
-
-# Request-correlation fields are transport metadata for one action. They must
-# never become persistent MerVLAN settings when a progress-enabled save later
-# uses the shared MVM_exec path.
-_tmp_kv_transport="${TMP_KV}.transport.$$"
-grep -v '^\(progress_token\|action_request_token\|sshtrust_[A-Za-z0-9_]*\)[[:space:]]' "${TMP_KV}" > "${_tmp_kv_transport}" || :
-if [ -f "${_tmp_kv_transport}" ]; then
-    mv "${_tmp_kv_transport}" "${TMP_KV}"
-else
-    rm -f "${_tmp_kv_transport}"
-fi
-sort -k1,1 "${TMP_KV}" > "${TMP_SORTED}"
-
 # ============================================================================ #
-# STEP 1.6: Scope filter                                                       #
-# Keep only the keys relevant to this save scope. This prevents stale          #
-# vlanmgr_* lines already present in custom_settings.txt from bleeding into   #
-# the wrong section when a scoped (override/clientmeta) save runs.             #
+# STEP 1.6 / STEP 2: Scope filter and sort once                                #
+# Keep only the keys relevant to this save scope so stale vlanmgr_* lines in   #
+# custom_settings.txt cannot bleed into another section on scoped saves.       #
+# Check filter and sort status separately (POSIX sh has no pipefail).          #
 # ============================================================================ #
-_tmp_kv_filtered="${TMP_KV}.filtered.$$"
+_tmp_kv_filtered="${TMP_KV}.filtered.${MERV_IDENTITY_NONCE}"
 case "$SAVE_SCOPE" in
     normal)
         # Keep VLAN/node/SSID/trunk/general keys; drop OVERRIDE_* and ClientMeta.
@@ -369,33 +345,36 @@ case "$SAVE_SCOPE" in
             $1 !~ /^OVERRIDE_/ &&
             $1 != "MAC_SHIELD_OVERRIDES" &&
             $1 != "CLIENT_NAME_OVERRIDES" { print }
-        ' "${TMP_KV}" > "${_tmp_kv_filtered}" && mv "${_tmp_kv_filtered}" "${TMP_KV}" || rm -f "${_tmp_kv_filtered}"
+        ' "${TMP_KV}" > "${_tmp_kv_filtered}" ||
+            _save_payload_abort "save_settings.sh: failed to filter normal payload"
         ;;
     wan_native)
         # Narrow supported transport-endpoint save used by controlled WAN
         # transitions. It cannot synthesize absent trunk/SSID keys or trigger
         # node sync from a partial payload.
         awk -F'\t' '$1 ~ /^WAN_NATIVE_(MAIN|NODE([1-9]|10))$/ || $1 == "MAIN_WAN_NATIVE_IP" || $1 == "MAIN_ASUS_IP" || $1 == "PERSISTENT_DEBUG_LOGGING" { print }' \
-          "${TMP_KV}" > "${_tmp_kv_filtered}" && mv "${_tmp_kv_filtered}" "${TMP_KV}" || rm -f "${_tmp_kv_filtered}"
+            "${TMP_KV}" > "${_tmp_kv_filtered}" ||
+            _save_payload_abort "save_settings.sh: failed to filter wan_native payload"
         ;;
     override)
         # Keep only OVERRIDE_* keys.
-        awk -F'\t' '$1 ~ /^OVERRIDE_/ { print }' "${TMP_KV}" > "${_tmp_kv_filtered}" && \
-            mv "${_tmp_kv_filtered}" "${TMP_KV}" || rm -f "${_tmp_kv_filtered}"
+        awk -F'\t' '$1 ~ /^OVERRIDE_/ { print }' "${TMP_KV}" > "${_tmp_kv_filtered}" ||
+            _save_payload_abort "save_settings.sh: failed to filter override payload"
         ;;
     clientmeta)
         # Keep only ClientMeta keys.
         awk -F'\t' '$1 == "MAC_SHIELD_OVERRIDES" || $1 == "CLIENT_NAME_OVERRIDES" { print }' \
-            "${TMP_KV}" > "${_tmp_kv_filtered}" && \
-            mv "${_tmp_kv_filtered}" "${TMP_KV}" || rm -f "${_tmp_kv_filtered}"
+            "${TMP_KV}" > "${_tmp_kv_filtered}" ||
+            _save_payload_abort "save_settings.sh: failed to filter clientmeta payload"
         ;;
     full)
-        : # keep everything already in TMP_KV
+        cp "${TMP_KV}" "${_tmp_kv_filtered}" ||
+            _save_payload_abort "save_settings.sh: failed to stage full payload for sorting"
         ;;
 esac
-
-# Re-sort after scope filter
-sort -k1,1 "${TMP_KV}" > "${TMP_SORTED}"
+sort -k1,1 "${_tmp_kv_filtered}" > "${TMP_SORTED}" ||
+    _save_payload_abort "save_settings.sh: failed to sort filtered payload"
+rm -f "${_tmp_kv_filtered}"
 
 # Capture the node-relevant settings state before this save mutates the
 # persistent file. The digest deliberately ignores main-router/WebUI-only
@@ -658,49 +637,54 @@ enforce_trunk_eth_exclusivity() {
         info -c vlan "save_settings.sh: ETH8_VLAN!=none, forcing trunk8=0"
     fi
 
-    > "$TMP_FINAL"
+    _save_eth_rc=0
+    {
+        while IFS="$_save_tab" read -r key val; do
+            case "$key" in
+                ETH1_VLAN) val="$ETH1_FINAL" ;;
+                ETH2_VLAN) val="$ETH2_FINAL" ;;
+                ETH3_VLAN) val="$ETH3_FINAL" ;;
+                ETH4_VLAN) val="$ETH4_FINAL" ;;
+                ETH5_VLAN) val="$ETH5_FINAL" ;;
+                ETH6_VLAN) val="$ETH6_FINAL" ;;
+                ETH7_VLAN) val="$ETH7_FINAL" ;;
+                ETH8_VLAN) val="$ETH8_FINAL" ;;
+                TRUNK1|trunk1) continue ;;
+                TRUNK2|trunk2) continue ;;
+                TRUNK3|trunk3) continue ;;
+                TRUNK4|trunk4) continue ;;
+                TRUNK5|trunk5) continue ;;
+                TRUNK6|trunk6) continue ;;
+                TRUNK7|trunk7) continue ;;
+                TRUNK8|trunk8) continue ;;
+            esac
+            printf '%s\t%s\n' "$key" "$val" || { _save_eth_rc=1; break; }
+        done < "${TMP_SORTED}"
 
-    _save_tab=$(printf '\t')
-    while IFS="$_save_tab" read -r key val; do
-        case "$key" in
-            ETH1_VLAN) val="$ETH1_FINAL" ;;
-            ETH2_VLAN) val="$ETH2_FINAL" ;;
-            ETH3_VLAN) val="$ETH3_FINAL" ;;
-            ETH4_VLAN) val="$ETH4_FINAL" ;;
-            ETH5_VLAN) val="$ETH5_FINAL" ;;
-            ETH6_VLAN) val="$ETH6_FINAL" ;;
-            ETH7_VLAN) val="$ETH7_FINAL" ;;
-            ETH8_VLAN) val="$ETH8_FINAL" ;;
-            TRUNK1|trunk1) continue ;;
-            TRUNK2|trunk2) continue ;;
-            TRUNK3|trunk3) continue ;;
-            TRUNK4|trunk4) continue ;;
-            TRUNK5|trunk5) continue ;;
-            TRUNK6|trunk6) continue ;;
-            TRUNK7|trunk7) continue ;;
-            TRUNK8|trunk8) continue ;;
-        esac
-        printf '%s\t%s\n' "$key" "$val" >> "$TMP_FINAL"
-    done < "${TMP_SORTED}"
+        if [ "$_save_eth_rc" -eq 0 ]; then
+            idx=1
+            while [ "$idx" -le "$MAX_TRUNK_PORTS" ]; do
+                case "$idx" in
+                    1) val="$TRUNK1_FINAL" ;;
+                    2) val="$TRUNK2_FINAL" ;;
+                    3) val="$TRUNK3_FINAL" ;;
+                    4) val="$TRUNK4_FINAL" ;;
+                    5) val="$TRUNK5_FINAL" ;;
+                    6) val="$TRUNK6_FINAL" ;;
+                    7) val="$TRUNK7_FINAL" ;;
+                    8) val="$TRUNK8_FINAL" ;;
+                    *) val="0" ;;
+                esac
+                printf 'TRUNK%s\t%s\n' "$idx" "$val" || { _save_eth_rc=1; break; }
+                idx=$((idx + 1))
+            done
+        fi
+    } > "$TMP_FINAL" || _save_eth_rc=1
 
-    idx=1
-    while [ "$idx" -le "$MAX_TRUNK_PORTS" ]; do
-        case "$idx" in
-            1) val="$TRUNK1_FINAL" ;;
-            2) val="$TRUNK2_FINAL" ;;
-            3) val="$TRUNK3_FINAL" ;;
-            4) val="$TRUNK4_FINAL" ;;
-            5) val="$TRUNK5_FINAL" ;;
-            6) val="$TRUNK6_FINAL" ;;
-            7) val="$TRUNK7_FINAL" ;;
-            8) val="$TRUNK8_FINAL" ;;
-            *) val="0" ;;
-        esac
-        printf 'TRUNK%s\t%s\n' "$idx" "$val" >> "$TMP_FINAL"
-        idx=$((idx + 1))
-    done
-
-    sort -k1,1 "$TMP_FINAL" > "${TMP_SORTED}"
+    if [ "$_save_eth_rc" -ne 0 ] || ! sort -k1,1 "$TMP_FINAL" > "${TMP_SORTED}"; then
+        rm -f "$TMP_FINAL"
+        return 1
+    fi
     rm -f "$TMP_FINAL"
 }
 
@@ -708,7 +692,7 @@ enforce_trunk_eth_exclusivity() {
 # contain no ETH*/TRUNK* keys so the enforcer would be a no-op and could
 # synthesise unwanted defaults on a metadata-only save.
 case "$SAVE_SCOPE" in
-    normal|full) enforce_trunk_eth_exclusivity ;;
+    normal|full) enforce_trunk_eth_exclusivity || _save_payload_abort "save_settings.sh: failed to enforce ETH/TRUNK exclusivity" ;;
     *) : ;; # skip for override / clientmeta
 esac
 
@@ -727,21 +711,22 @@ esac
 TMP_OVERRIDE="${RESULTDIR}/vlanmgr_override.$$"
 TMP_CLIENTMETA="${RESULTDIR}/vlanmgr_clientmeta.$$"
 TMP_NORMAL="${RESULTDIR}/vlanmgr_normal.$$"
-> "${TMP_OVERRIDE}"
-> "${TMP_CLIENTMETA}"
-> "${TMP_NORMAL}"
+{ printf '' > "${TMP_OVERRIDE}" && printf '' > "${TMP_CLIENTMETA}" && printf '' > "${TMP_NORMAL}"; } 2>/dev/null ||
+    _save_payload_abort "save_settings.sh: failed to initialize split payload files"
 
-while IFS="$(printf '\t')" read -r key value; do
-    case "$key" in
-        OVERRIDE_*) printf '%s\t%s\n' "$key" "$value" >> "${TMP_OVERRIDE}" ;;
-        MAC_SHIELD_OVERRIDES|CLIENT_NAME_OVERRIDES)
-                    printf '%s\t%s\n' "$key" "$value" >> "${TMP_CLIENTMETA}" ;;
-        *)          printf '%s\t%s\n' "$key" "$value" >> "${TMP_NORMAL}" ;;
-    esac
-done < "${TMP_SORTED}"
+awk -F '\t' -v fo="${TMP_OVERRIDE}" -v fc="${TMP_CLIENTMETA}" -v fn="${TMP_NORMAL}" '
+    $1 ~ /^OVERRIDE_/ { print > fo; wo = 1; next }
+    $1 == "MAC_SHIELD_OVERRIDES" || $1 == "CLIENT_NAME_OVERRIDES" { print > fc; wc = 1; next }
+    { print > fn; wn = 1 }
+    END {
+        if ((wo && close(fo) != 0) || (wc && close(fc) != 0) || (wn && close(fn) != 0)) exit 1
+    }
+' "${TMP_SORTED}" ||
+    _save_payload_abort "save_settings.sh: failed to split payload by section"
 
-# Replace TMP_SORTED with normal-only keys for json_apply_kv_file
-cp "${TMP_NORMAL}" "${TMP_SORTED}"
+# Replace TMP_SORTED with normal-only keys for staged batch assembly
+mv "${TMP_NORMAL}" "${TMP_SORTED}" ||
+    _save_payload_abort "save_settings.sh: failed to replace sorted normal payload"
 
 # Structured settings keep General-owned keys inside the General object.  The
 # generic flat merge can update an existing nested key, but would append a
@@ -820,13 +805,12 @@ seed_general_section_if_missing() {
     return 1
 }
 
-seed_general_setting_from_normal_kv() {
-    local _sg_key="$1" _sg_value
-    _sg_value=$(awk -F '\t' -v key="$_sg_key" '$1 == key { print $2; found=1; exit } END { if (!found) exit 1 }' "${TMP_SORTED}") || return 0
-    seed_general_section_if_missing || return 1
-    json_set_section_value "General" "$_sg_key" "$_sg_value" "${_save_candidate}" || return 1
-    _sg_observed=$(json_get_section_value "General" "$_sg_key" "${_save_candidate}" 2>/dev/null) || return 1
-    [ "$_sg_observed" = "$_sg_value" ] || return 1
+is_general_setting_key() {
+    case "${1:-}" in
+        BOOT_ENABLED|PAUSE|ENABLE_STP|DRY_RUN|EXPERIMENTAL|ENABLE_NATIVE_SSID|AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES|NODE_PARALLELISM|BOOT_RC_TIMEOUT)
+            return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 # Migration is independent of whether this particular scoped Save included the
@@ -836,30 +820,8 @@ seed_general_boot_rc_timeout_default() {
     _sgbrt_value=$(json_get_section_value "General" "BOOT_RC_TIMEOUT" "${_save_candidate}" 2>/dev/null || printf '')
     [ -n "$_sgbrt_value" ] && return 0
     seed_general_section_if_missing || return 1
-    json_set_section_value "General" "BOOT_RC_TIMEOUT" "45" "${_save_candidate}" || return 1
-    _sgbrt_value=$(json_get_section_value "General" "BOOT_RC_TIMEOUT" "${_save_candidate}" 2>/dev/null) || return 1
-    [ "$_sgbrt_value" = "45" ]
+    json_batch_append "${_save_batch}" scalar "General" "" "BOOT_RC_TIMEOUT" "45" || return 1
 }
-
-if [ "${SAVE_SCOPE:-full}" = "normal" ] || [ "${SAVE_SCOPE:-full}" = "wan_native" ] || [ "${SAVE_SCOPE:-full}" = "full" ]; then
-    # Every Settings-modal control stored under General must use the structured
-    # writer.  A scoped service Save contains only its changed controls; the
-    # helper is a no-op for omitted keys, so this does not overwrite them.
-    for _save_general_key in \
-        BOOT_ENABLED PAUSE ENABLE_STP DRY_RUN EXPERIMENTAL ENABLE_NATIVE_SSID \
-        AUTO_SYNC_SETTINGS HTML_CLIENT_REFRESH_MINUTES NODE_PARALLELISM BOOT_RC_TIMEOUT; do
-        if ! seed_general_setting_from_normal_kv "$_save_general_key"; then
-            error -c vlan "save_settings.sh: failed to seed General setting $_save_general_key"
-            rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}"
-            exit 1
-        fi
-    done
-    if ! seed_general_boot_rc_timeout_default; then
-        error -c vlan "save_settings.sh: failed to migrate General.BOOT_RC_TIMEOUT"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}"
-        exit 1
-    fi
-fi
 
 # NODE_PARALLELISM is a bounded MAIN-local scheduler control.  Unlike the
 # runtime resolver, the Save backend must reject an explicitly supplied value
@@ -874,14 +836,6 @@ validate_node_parallelism_kv() {
     esac
 }
 
-while IFS="$(printf '\t')" read -r _vnpp_key _vnpp_value; do
-    if ! validate_node_parallelism_kv "$_vnpp_key" "$_vnpp_value"; then
-        error -c vlan "save_settings.sh: invalid NODE_PARALLELISM='$_vnpp_value' (expected integer 1-5)"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
-done < "${TMP_SORTED}"
-
 # BOOT_RC_TIMEOUT is node-relevant boot policy.  Save rejects malformed values
 # rather than relying on the manager's defensive runtime normalization.
 validate_boot_rc_timeout_kv() {
@@ -893,14 +847,6 @@ validate_boot_rc_timeout_kv() {
         *) return 1 ;;
     esac
 }
-
-while IFS="$(printf '\t')" read -r _vbrt_key _vbrt_value; do
-    if ! validate_boot_rc_timeout_kv "$_vbrt_key" "$_vbrt_value"; then
-        error -c vlan "save_settings.sh: invalid BOOT_RC_TIMEOUT='$_vbrt_value' (expected 0 or integer 5-120)"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
-done < "${TMP_SORTED}"
 
 # WAN Native values are normal-scope settings but live in VLAN.WAN_Native in
 # sectioned settings. Validate them before mutation and seed the subsection on
@@ -932,29 +878,18 @@ validate_wan_native_kv() {
     [ "$_vwn_value" -ge 2 ] 2>/dev/null && [ "$_vwn_value" -le 4094 ] 2>/dev/null
 }
 
-while IFS="$(printf '\t')" read -r _vwn_key _vwn_value; do
-    case "$_vwn_key" in WAN_NATIVE_*|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|PERSISTENT_DEBUG_LOGGING)
-        if ! validate_wan_native_kv "$_vwn_key" "$_vwn_value"; then
-            error -c vlan "save_settings.sh: invalid WAN Native setting $_vwn_key=$_vwn_value (use none or VLAN 2-4094)"
-            rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-            exit 1
-        fi
-        ;;
-    esac
-done < "${TMP_SORTED}"
-
 seed_wan_native_section_if_missing() {
     grep -q '"VLAN"[[:space:]]*:[[:space:]]*{' "${_save_candidate}" 2>/dev/null || return 2
     if grep -q '"WAN_Native"[[:space:]]*:[[:space:]]*{' "${_save_candidate}" 2>/dev/null; then
         # Schema upgrades previously had the subsection but not the explicit
-        # MAIN DHCP endpoint.  Seed a fail-closed default inside that existing
-        # subsection rather than letting the generic flat merger add a root key.
+        # MAIN DHCP endpoint.  Check the three defaults with the existing
+        # getters and queue any missing ones through the shared batch.
         _vwn_main_ip="$(json_get_section2_value "VLAN" "WAN_Native" "MAIN_WAN_NATIVE_IP" "${_save_candidate}" 2>/dev/null)"
-        [ -n "$_vwn_main_ip" ] || json_set_section2_value "VLAN" "WAN_Native" "MAIN_WAN_NATIVE_IP" "none" "${_save_candidate}" || return 1
+        [ -n "$_vwn_main_ip" ] || json_batch_append "${_save_batch}" scalar "VLAN" "WAN_Native" "MAIN_WAN_NATIVE_IP" "none" || return 1
         _vwn_main_asus_ip="$(json_get_section2_value "VLAN" "WAN_Native" "MAIN_ASUS_IP" "${_save_candidate}" 2>/dev/null)"
-        [ -n "$_vwn_main_asus_ip" ] || json_set_section2_value "VLAN" "WAN_Native" "MAIN_ASUS_IP" "none" "${_save_candidate}" || return 1
+        [ -n "$_vwn_main_asus_ip" ] || json_batch_append "${_save_batch}" scalar "VLAN" "WAN_Native" "MAIN_ASUS_IP" "none" || return 1
         _vwn_persist="$(json_get_section2_value "VLAN" "WAN_Native" "PERSISTENT_DEBUG_LOGGING" "${_save_candidate}" 2>/dev/null)"
-        [ -n "$_vwn_persist" ] || json_set_section2_value "VLAN" "WAN_Native" "PERSISTENT_DEBUG_LOGGING" "0" "${_save_candidate}" || return 1
+        [ -n "$_vwn_persist" ] || json_batch_append "${_save_batch}" scalar "VLAN" "WAN_Native" "PERSISTENT_DEBUG_LOGGING" "0" || return 1
         return 0
     fi
     _vwn_seed_tmp="${_save_candidate}.wanseed.${MERV_IDENTITY_NONCE}"
@@ -962,7 +897,7 @@ seed_wan_native_section_if_missing() {
         BEGIN { inserted=0 }
         {
             print
-            if (!inserted && $0 ~ /"VLAN"[[:space:]]*:[[:space:]]*{/) {
+            if (!inserted && $0 ~ /"VLAN"[[:space:]]*:[[:space:]]*[{]/) {
                 print "    \"WAN_Native\": {"
                 print "      \"_description\": \"Optional native VLAN tag for the WAN/uplink per device; none keeps ASUS untagged behavior\","
                 print "      \"WAN_NATIVE_MAIN\": \"none\","
@@ -990,39 +925,6 @@ seed_wan_native_section_if_missing() {
     rm -f "${_vwn_seed_tmp}" 2>/dev/null
     return 1
 }
-
-if grep -q '"VLAN"[[:space:]]*:[[:space:]]*{' "${_save_candidate}" 2>/dev/null; then
-    if ! seed_wan_native_section_if_missing; then
-        error -c vlan "save_settings.sh: failed to seed VLAN.WAN_Native settings section"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
-    _vwn_filtered="${TMP_SORTED}.nowan.${MERV_IDENTITY_NONCE}"
-    : > "${_vwn_filtered}"
-    while IFS="$(printf '\t')" read -r _vwn_key _vwn_value; do
-        case "$_vwn_key" in
-            WAN_NATIVE_MAIN|WAN_NATIVE_NODE[1-9]|WAN_NATIVE_NODE10|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|PERSISTENT_DEBUG_LOGGING)
-                case "$_vwn_key" in
-                    PERSISTENT_DEBUG_LOGGING)
-                        case "$_vwn_value" in
-                            1|true|TRUE|yes|YES|on|ON|enabled|ENABLED) _vwn_value="1" ;;
-                            *) _vwn_value="0" ;;
-                        esac
-                        ;;
-                    *) case "$_vwn_value" in ''|NONE|asus|ASUS) _vwn_value="none" ;; esac ;;
-                esac
-                if ! json_set_section2_value "VLAN" "WAN_Native" "$_vwn_key" "$_vwn_value" "${_save_candidate}" ||
-                   [ "$(json_get_section2_value "VLAN" "WAN_Native" "$_vwn_key" "${_save_candidate}" 2>/dev/null)" != "$_vwn_value" ]; then
-                    rm -f "${_vwn_filtered}"
-                    error -c vlan "save_settings.sh: failed to stage $_vwn_key in VLAN.WAN_Native"
-                    exit 1
-                fi
-                ;;
-            *) printf '%s\t%s\n' "$_vwn_key" "$_vwn_value" >> "${_vwn_filtered}" ;;
-        esac
-    done < "${TMP_SORTED}"
-    mv "${_vwn_filtered}" "${TMP_SORTED}" || exit 1
-fi
 
 # The configured NODE<n> address remains the ASUS/recovery address.  Store the
 # optional WAN Native management address beside it in Nodes, not as a second
@@ -1055,88 +957,12 @@ validate_node_role_kv() {
     case "$_vnrole_value" in aimesh|standalone) return 0 ;; *) return 1 ;; esac
 }
 
-while IFS="$(printf '\t')" read -r _vwne_key _vwne_value; do
-    if ! validate_wan_native_endpoint_kv "$_vwne_key" "$_vwne_value"; then
-        error -c vlan "save_settings.sh: invalid WAN Native management endpoint $_vwne_key=$_vwne_value"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
-done < "${TMP_SORTED}"
-
-while IFS="$(printf '\t')" read -r _vne_key _vne_value; do
-    if ! validate_node_endpoint_kv "$_vne_key" "$_vne_value"; then
-        error -c vlan "save_settings.sh: invalid node management address $_vne_key (use none or IPv4)"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
-done < "${TMP_SORTED}"
-
-while IFS="$(printf '\t')" read -r _vnrole_key _vnrole_value; do
-    if ! validate_node_role_kv "$_vnrole_key" "$_vnrole_value"; then
-        error -c vlan "save_settings.sh: invalid node role $_vnrole_key=$_vnrole_value (use aimesh or standalone)"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
-done < "${TMP_SORTED}"
-
-if grep -q '"Nodes"[[:space:]]*:[[:space:]]*{' "${_save_candidate}" 2>/dev/null; then
-    _vwne_filtered="${TMP_SORTED}.nowanendpoint.${MERV_IDENTITY_NONCE}"
-    : > "${_vwne_filtered}"
-    while IFS="$(printf '\t')" read -r _vwne_key _vwne_value; do
-        case "$_vwne_key" in
-            NODE[1-9]_WAN_NATIVE_IP|NODE10_WAN_NATIVE_IP)
-                case "$_vwne_value" in '') _vwne_value=none ;; esac
-                if ! json_set_section_value "Nodes" "$_vwne_key" "$_vwne_value" "${_save_candidate}" ||
-                   [ "$(json_get_section_value "Nodes" "$_vwne_key" "${_save_candidate}" 2>/dev/null)" != "$_vwne_value" ]; then
-                    rm -f "${_vwne_filtered}"
-                    error -c vlan "save_settings.sh: failed to stage $_vwne_key in Nodes"
-                    exit 1
-                fi
-                ;;
-            NODE[1-9]_ROLE|NODE10_ROLE)
-                if ! json_set_section_value "Nodes" "$_vwne_key" "$_vwne_value" "${_save_candidate}" ||
-                   [ "$(json_get_section_value "Nodes" "$_vwne_key" "${_save_candidate}" 2>/dev/null)" != "$_vwne_value" ]; then
-                    rm -f "${_vwne_filtered}"
-                    error -c vlan "save_settings.sh: failed to stage $_vwne_key in Nodes"
-                    exit 1
-                fi
-                ;;
-            *) printf '%s\t%s\n' "$_vwne_key" "$_vwne_value" >> "${_vwne_filtered}" ;;
-        esac
-    done < "${TMP_SORTED}"
-    mv "${_vwne_filtered}" "${TMP_SORTED}" || exit 1
-fi
-
-# ============================================================================ #
-# STEP 3: Merge into persistent settings.json                                   #
-# Update the stored configuration in-place without overwriting unrelated keys. #
-# ============================================================================ #
-
-if ! json_apply_kv_file "${TMP_SORTED}" "${_save_candidate}"; then
-    error -c vlan "save_settings.sh: failed to stage settings update"
-    rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-    exit 1
-fi
-
-if type merv_node_validate_wan_native_management >/dev/null 2>&1 &&
-   ! merv_node_validate_wan_native_management "${_save_candidate}"; then
-    error -c vlan "save_settings.sh: ${MERV_SSH_LAST_DETAIL:-WAN Native node management endpoint validation failed}"
-    rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-    exit 1
-fi
-
-# ============================================================================ #
-# STEP 3.5: Apply Hardware_Override keys into nested section                   #
-# Map flat keys like OVERRIDE_MAIN_MAP_OVERRIDE → Hardware_Override.MAIN.MAP_OVERRIDE #
-# ============================================================================ #
-
 seed_hardware_override_if_missing() {
     _sho_target="$1"
     _sho_key="$2"
     if grep -q '"Hardware_Override"[[:space:]]*:' "${_save_candidate}" 2>/dev/null; then
-        # An existing section may still lack this target.  The legacy setter
-        # no-ops in that case, so only claim success after the exact target/key
-        # is observable below.
+        # An existing section may still lack this target.  The batch writer and
+        # post-batch verifier require the exact target/key to be observable.
         return 0
     fi
     _sho_seed_tmp="${_save_candidate}.hwseed.${MERV_IDENTITY_NONCE}"
@@ -1221,140 +1047,305 @@ seed_hardware_override_if_missing() {
     return 1
 }
 
+_save_stage_abort() {
+    error -c vlan "$1"
+    rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_batch}" "${_save_candidate}"
+    exit 1
+}
+
+# Verify every sectioned scalar write queued in the batch against the staged
+# candidate in one pass (supports both pretty-printed and compact JSON).
+verify_staged_batch_sections() {
+    _vsbs_batch="$1"; _vsbs_file="$2"
+    [ -f "$_vsbs_batch" ] && [ -f "$_vsbs_file" ] || return 1
+    [ -s "$_vsbs_batch" ] || return 0
+    LC_ALL=C awk -v batch_file="$_vsbs_batch" '
+        function unesc_batch(s,    out, c) {
+            if (!index(s, "\\")) return s
+            out = ""
+            while (match(s, /\\/)) {
+                out = out substr(s, 1, RSTART - 1); c = substr(s, RSTART + 1, 1)
+                if (c == "") { bad = 1; return "" }
+                s = substr(s, RSTART + 2)
+                if (c == "\\") out = out "\\"
+                else if (c == "n") out = out "\n"
+                else if (c == "r") out = out "\r"
+                else if (c == "t") out = out "\t"
+                else if (c == "b") out = out "\b"
+                else if (c == "f") out = out "\f"
+                else { bad = 1; return "" }
+            }
+            return out s
+        }
+        function hex4(s,    i, n) { for (i = 1; i <= 4; i++) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return n }
+        function utf8(n) {
+            if (n < 128) return sprintf("%c", n)
+            if (n < 2048) return sprintf("%c%c", 192 + int(n / 64), 128 + n % 64)
+            if (n < 65536) return sprintf("%c%c%c", 224 + int(n / 4096), 128 + int(n / 64) % 64, 128 + n % 64)
+            return sprintf("%c%c%c%c", 240 + int(n / 262144), 128 + int(n / 4096) % 64, 128 + int(n / 64) % 64, 128 + n % 64)
+        }
+        function unesc_json(s,    i, c, n, low, out) {
+            s = substr(s, 2, length(s) - 2)
+            if (!index(s, "\\")) return s
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c == "\\") {
+                    c = substr(s, ++i, 1)
+                    if (c == "\"" || c == "\\" || c == "/") out = out c
+                    else if (c == "b") out = out "\b"
+                    else if (c == "f") out = out "\f"
+                    else if (c == "n") out = out "\n"
+                    else if (c == "r") out = out "\r"
+                    else if (c == "t") out = out "\t"
+                    else if (c == "u") {
+                        n = hex4(tolower(substr(s, i + 1, 4))); i += 4
+                        if (n >= 55296 && n <= 56319 && substr(s, i + 1, 2) == "\\u") {
+                            low = hex4(tolower(substr(s, i + 3, 4)))
+                            if (low >= 56320 && low <= 57343) { n = 65536 + (n - 55296) * 1024 + low - 56320; i += 6 }
+                        }
+                        out = out utf8(n)
+                    } else out = out c
+                } else out = out c
+            }
+            return out
+        }
+        FILENAME == batch_file {
+            if (split($0, f, "\t") != 5) { bad = 1; exit 1 }
+            if (f[1] == "scalar" && f[2] != "") {
+                want[unesc_batch(f[2]) SUBSEP unesc_batch(f[3]) SUBSEP unesc_batch(f[4])] = unesc_batch(f[5])
+                if (bad) exit 1
+                need = 1
+            }
+            next
+        }
+        !json_started { json_started = 1; if (!need) exit 0; depth = 0; sec1 = ""; sec2 = "" }
+        {
+            line = $0; i = 1; len = length(line)
+            while (i <= len) {
+                rest = substr(line, i); c = substr(rest, 1, 1)
+                if (match(rest, /^[ \t\r]+/)) { i += RLENGTH; continue }
+                if (c == "\"") {
+                    if (!match(rest, /^"([^"\\]|\\(["\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*"/)) { bad = 1; exit 1 }
+                    tok = unesc_json(substr(rest, 1, RLENGTH)); i += RLENGTH
+                    if (depth >= 1 && ctype[depth] == "{") {
+                        if (state[depth] == "key") last_key[depth] = tok
+                        else if (state[depth] == "val") {
+                            if (depth == 2) { p = sec1 SUBSEP "" SUBSEP last_key[2]; if ((p in want) && !(p in got)) got[p] = tok }
+                            else if (depth == 3) { p = sec1 SUBSEP sec2 SUBSEP last_key[3]; if ((p in want) && !(p in got)) got[p] = tok }
+                            state[depth] = "comma"
+                        }
+                    }
+                } else if (c == "{") {
+                    if (depth == 1 && ctype[1] == "{") sec1 = last_key[1]
+                    else if (depth == 2 && ctype[2] == "{") sec2 = last_key[2]
+                    depth++; ctype[depth] = "{"; state[depth] = "key"; i++
+                } else if (c == "}") {
+                    if (depth == 2) sec1 = ""; else if (depth == 3) sec2 = ""
+                    depth--; if (depth >= 1 && ctype[depth] == "{") state[depth] = "comma"; i++
+                } else if (c == "[") { depth++; ctype[depth] = "["; state[depth] = "val"; i++
+                } else if (c == "]") { depth--; if (depth >= 1 && ctype[depth] == "{") state[depth] = "comma"; i++
+                } else if (c == ":") { if (depth >= 1 && ctype[depth] == "{") state[depth] = "val"; i++
+                } else if (c == ",") { if (depth >= 1 && ctype[depth] == "{") state[depth] = "key"; i++
+                } else if (match(rest, /^[-+0-9.eEtruefalsn]+/)) {
+                    if (depth >= 1 && ctype[depth] == "{" && state[depth] == "val") state[depth] = "comma"
+                    i += RLENGTH
+                } else { bad = 1; exit 1 }
+            }
+        }
+        END {
+            if (bad) exit 1
+            if (!need) exit 0
+            for (p in want) if (!(p in got) || got[p] != want[p]) exit 1
+            exit 0
+        }
+    ' "$_vsbs_batch" "$_vsbs_file"
+}
+
+_save_tab=$(printf '\t')
+_save_batch="${RESULTDIR}/vlanmgr_batch.${MERV_IDENTITY_NONCE}"
+printf '' > "${_save_batch}" 2>/dev/null || _save_stage_abort "save_settings.sh: failed to create staged batch file"
+
+# Validate all bounded/structured settings in a single pass before any section
+# seeding or JSON mutation occurs.
+while IFS="$_save_tab" read -r _vne_key _vne_value; do
+    case "$_vne_key" in
+        NODE_PARALLELISM)
+            validate_node_parallelism_kv "$_vne_key" "$_vne_value" ||
+                _save_stage_abort "save_settings.sh: invalid NODE_PARALLELISM='$_vne_value' (expected integer 1-5)" ;;
+        BOOT_RC_TIMEOUT)
+            validate_boot_rc_timeout_kv "$_vne_key" "$_vne_value" ||
+                _save_stage_abort "save_settings.sh: invalid BOOT_RC_TIMEOUT='$_vne_value' (expected 0 or integer 5-120)" ;;
+        WAN_NATIVE_*|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|PERSISTENT_DEBUG_LOGGING)
+            validate_wan_native_kv "$_vne_key" "$_vne_value" ||
+                _save_stage_abort "save_settings.sh: invalid WAN Native setting $_vne_key=$_vne_value (use none or VLAN 2-4094)" ;;
+        NODE[1-9]_WAN_NATIVE_IP|NODE10_WAN_NATIVE_IP)
+            validate_wan_native_endpoint_kv "$_vne_key" "$_vne_value" ||
+                _save_stage_abort "save_settings.sh: invalid WAN Native management endpoint $_vne_key=$_vne_value" ;;
+        NODE[1-9]|NODE10)
+            if ! validate_node_endpoint_kv "$_vne_key" "$_vne_value"; then
+                _save_stage_abort "save_settings.sh: invalid node management address $_vne_key (use none or IPv4)"
+            fi ;;
+        NODE[1-9]_ROLE|NODE10_ROLE)
+            validate_node_role_kv "$_vne_key" "$_vne_value" ||
+                _save_stage_abort "save_settings.sh: invalid node role $_vne_key=$_vne_value (use aimesh or standalone)" ;;
+    esac
+done < "${TMP_SORTED}"
+
+# ============================================================================ #
+# STEP 3: Assemble one ordered batch across General, VLAN.WAN_Native, Nodes,   #
+# normal flat keys, Hardware_Override, and ClientMeta, then apply once.        #
+# ============================================================================ #
+
+_save_has_general=0
+grep -q '"General"[[:space:]]*:' "${_save_candidate}" 2>/dev/null && _save_has_general=1
+_save_general_scope=0
+case "${SAVE_SCOPE:-full}" in normal|wan_native|full) _save_general_scope=1 ;; esac
+_save_boot_rc_in_payload=0
+
+_save_has_vlan=0
+if grep -q '"VLAN"[[:space:]]*:[[:space:]]*{' "${_save_candidate}" 2>/dev/null; then
+    _save_has_vlan=1
+    seed_wan_native_section_if_missing || _save_stage_abort "save_settings.sh: failed to seed VLAN.WAN_Native settings section"
+fi
+
+_save_has_nodes=0
+grep -q '"Nodes"[[:space:]]*:[[:space:]]*{' "${_save_candidate}" 2>/dev/null && _save_has_nodes=1
+
+# Queue General, VLAN.WAN_Native, Nodes, and remaining flat KV edits into one
+# batch.  Retain both the structured General edit and the flat edit so
+# previously migrated files with legacy root General keys stay in sync and
+# ambiguous nested General keys preserve fail-closed refusal.
+while IFS="$_save_tab" read -r _sk_key _sk_val; do
+    [ -n "$_sk_key" ] || continue
+    if [ "$_save_general_scope" -eq 1 ] && is_general_setting_key "$_sk_key"; then
+        if [ "$_save_has_general" -eq 0 ]; then
+            seed_general_section_if_missing || _save_stage_abort "save_settings.sh: failed to seed General setting $_sk_key"
+            _save_has_general=1
+        fi
+        [ "$_sk_key" = "BOOT_RC_TIMEOUT" ] && _save_boot_rc_in_payload=1
+        json_batch_append "${_save_batch}" scalar "General" "" "$_sk_key" "$_sk_val" ||
+            _save_stage_abort "save_settings.sh: failed to queue General setting $_sk_key"
+        json_batch_append "${_save_batch}" scalar "" "" "$_sk_key" "$_sk_val" ||
+            _save_stage_abort "save_settings.sh: failed to queue General flat setting $_sk_key"
+        continue
+    fi
+    if [ "$_save_has_vlan" -eq 1 ]; then
+        case "$_sk_key" in
+            WAN_NATIVE_MAIN|WAN_NATIVE_NODE[1-9]|WAN_NATIVE_NODE10|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|PERSISTENT_DEBUG_LOGGING)
+                case "$_sk_key" in
+                    PERSISTENT_DEBUG_LOGGING)
+                        case "$_sk_val" in 1|true|TRUE|yes|YES|on|ON|enabled|ENABLED) _sk_val="1" ;; *) _sk_val="0" ;; esac ;;
+                    *) case "$_sk_val" in ''|NONE|asus|ASUS) _sk_val="none" ;; esac ;;
+                esac
+                json_batch_append "${_save_batch}" scalar "VLAN" "WAN_Native" "$_sk_key" "$_sk_val" ||
+                    _save_stage_abort "save_settings.sh: failed to stage $_sk_key in VLAN.WAN_Native"
+                continue ;;
+        esac
+    fi
+    if [ "$_save_has_nodes" -eq 1 ]; then
+        case "$_sk_key" in
+            NODE[1-9]_WAN_NATIVE_IP|NODE10_WAN_NATIVE_IP)
+                case "$_sk_val" in '') _sk_val=none ;; esac
+                json_batch_append "${_save_batch}" scalar "Nodes" "" "$_sk_key" "$_sk_val" ||
+                    _save_stage_abort "save_settings.sh: failed to stage $_sk_key in Nodes"
+                continue ;;
+            NODE[1-9]_ROLE|NODE10_ROLE)
+                json_batch_append "${_save_batch}" scalar "Nodes" "" "$_sk_key" "$_sk_val" ||
+                    _save_stage_abort "save_settings.sh: failed to stage $_sk_key in Nodes"
+                continue ;;
+        esac
+    fi
+    json_batch_append "${_save_batch}" scalar "" "" "$_sk_key" "$_sk_val" ||
+        _save_stage_abort "save_settings.sh: failed to queue setting $_sk_key"
+done < "${TMP_SORTED}"
+
+if [ "$_save_general_scope" -eq 1 ] && [ "$_save_boot_rc_in_payload" -eq 0 ]; then
+    seed_general_boot_rc_timeout_default || _save_stage_abort "save_settings.sh: failed to migrate General.BOOT_RC_TIMEOUT"
+fi
+
+# STEP 3.5: Queue Hardware_Override keys (OVERRIDE_<TARGET>_<FIELD>)
 if [ -s "${TMP_OVERRIDE}" ]; then
     _ovr_fail=0
-    while IFS="$(printf '\t')" read -r okey oval; do
-        # Parse: OVERRIDE_<TARGET>_<FIELD>
-        # TARGET is MAIN or NODE<n> (1..MERV_MAX_NODES); FIELD is MAP_OVERRIDE, WAN, MAX_ETH_PORTS, LAN1..LAN8
+    _save_has_hw_override=0
+    grep -q '"Hardware_Override"[[:space:]]*:' "${_save_candidate}" 2>/dev/null && _save_has_hw_override=1
+    while IFS="$_save_tab" read -r okey oval; do
         _ovr_rest="${okey#OVERRIDE_}"
         case "$_ovr_rest" in
-            MAIN_*)
-                _ovr_target="MAIN"; _ovr_field="${_ovr_rest#MAIN_}"
-                ;;
+            MAIN_*) _ovr_target="MAIN"; _ovr_field="${_ovr_rest#MAIN_}" ;;
             NODE[0-9]*_*)
-                # Extract the numeric node id and the remaining field name.
-                _ovr_num="${_ovr_rest#NODE}"
-                _ovr_num="${_ovr_num%%_*}"
+                _ovr_num="${_ovr_rest#NODE}"; _ovr_num="${_ovr_num%%_*}"
                 _ovr_field="${_ovr_rest#NODE${_ovr_num}_}"
-                case "$_ovr_num" in
-                    ''|*[!0-9]*)
-                        warn -c vlan "save_settings.sh: unrecognised override key: $okey"; _ovr_fail=1; continue ;;
-                esac
+                case "$_ovr_num" in ''|*[!0-9]*)
+                    warn -c vlan "save_settings.sh: unrecognised override key: $okey"; _ovr_fail=1; continue ;; esac
                 if [ "$_ovr_num" -lt 1 ] || [ "$_ovr_num" -gt "${MERV_MAX_NODES:-10}" ]; then
                     warn -c vlan "save_settings.sh: override node out of range: $okey"; _ovr_fail=1; continue
                 fi
-                _ovr_target="NODE${_ovr_num}"
-                ;;
+                _ovr_target="NODE${_ovr_num}" ;;
             *) warn -c vlan "save_settings.sh: unrecognised override key: $okey"; _ovr_fail=1; continue ;;
         esac
-        # Re-prefix FIELD to match JSON key names (OVERRIDE_WAN, OVERRIDE_LAN1, etc.)
-        # MAP_OVERRIDE stays as-is; WAN→OVERRIDE_WAN, MAX_ETH_PORTS→OVERRIDE_MAX_ETH_PORTS, LAN*→OVERRIDE_LAN*
         case "$_ovr_field" in
             MAP_OVERRIDE) _ovr_json_key="MAP_OVERRIDE" ;;
             *)            _ovr_json_key="OVERRIDE_${_ovr_field}" ;;
         esac
-        if ! seed_hardware_override_if_missing "$_ovr_target" "$_ovr_json_key" ||
-           ! json_set_section2_value "Hardware_Override" "$_ovr_target" "$_ovr_json_key" "$oval" "${_save_candidate}"; then
-            warn -c vlan "save_settings.sh: failed to set Hardware_Override.$_ovr_target.$_ovr_json_key"
-            _ovr_fail=1
-        elif ! _ovr_observed=$(json_get_section2_value "Hardware_Override" "$_ovr_target" "$_ovr_json_key" "${_save_candidate}" 2>/dev/null) ||
-             [ "$_ovr_observed" != "$oval" ]; then
-            warn -c vlan "save_settings.sh: Hardware_Override.$_ovr_target.$_ovr_json_key verification failed"
-            _ovr_fail=1
+        if [ "$_save_has_hw_override" -eq 0 ]; then
+            seed_hardware_override_if_missing "$_ovr_target" "$_ovr_json_key" || {
+                warn -c vlan "save_settings.sh: failed to seed Hardware_Override.$_ovr_target"; _ovr_fail=1; continue; }
+            _save_has_hw_override=1
         fi
+        json_batch_append "${_save_batch}" scalar "Hardware_Override" "$_ovr_target" "$_ovr_json_key" "$oval" || {
+            warn -c vlan "save_settings.sh: failed to queue Hardware_Override.$_ovr_target.$_ovr_json_key"; _ovr_fail=1; }
     done < "${TMP_OVERRIDE}"
-    if [ "$_ovr_fail" = "0" ]; then
-        info -c vlan "save_settings.sh: Hardware_Override keys applied"
-    else
-        error -c vlan "save_settings.sh: Hardware_Override setter failed; authoritative settings unchanged"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
+    [ "$_ovr_fail" = "0" ] || _save_stage_abort "save_settings.sh: Hardware_Override setter failed; authoritative settings unchanged"
 fi
 
-# ============================================================================ #
-# STEP 3.6: Apply ClientMeta keys into nested section                          #
-# MAC_SHIELD_OVERRIDES / CLIENT_NAME_OVERRIDES are upserted into the           #
-# "ClientMeta" section. json_set_section_value safely inserts the key inside   #
-# that object even if the section exists without the key, and creates nothing  #
-# unsafe if the section is missing (it simply no-ops the insert). The default  #
-# settings.json ships the section so normal installs/updates always have it.   #
-# ============================================================================ #
-
+# STEP 3.6: Queue ClientMeta keys (MAC_SHIELD_OVERRIDES / CLIENT_NAME_OVERRIDES)
 if [ -s "${TMP_CLIENTMETA}" ]; then
-    # Defensive: the default/updated settings.json always ships a "ClientMeta"
-    # section, but json_set_section_value silently no-ops (and still returns 0)
-    # when the section is absent. So if it is somehow missing, seed an empty
-    # section first — and log it — so the keys below actually persist instead of
-    # vanishing without a trace.
     if ! grep -q '"ClientMeta"[[:space:]]*:' "${_save_candidate}" 2>/dev/null; then
         warn -c vlan "save_settings.sh: ClientMeta section missing — seeding it before write"
         _cm_seed_tmp="${_save_candidate}.cmseed.${MERV_IDENTITY_NONCE}"
         if save_candidate_is_empty_object; then
-            if printf '%s\n' \
-                '{' \
-                '  "ClientMeta": {' \
+            printf '%s\n' '{' '  "ClientMeta": {' \
                 '    "_description": "MAC shield override and client display name configuration",' \
-                '    "MAC_SHIELD_OVERRIDES": "",' \
-                '    "CLIENT_NAME_OVERRIDES": ""' \
-                '  }' \
-                '}' > "${_cm_seed_tmp}" 2>/dev/null &&
-               mv "${_cm_seed_tmp}" "${_save_candidate}" 2>/dev/null; then
-                :
-            else
-                rm -f "${_cm_seed_tmp}" 2>/dev/null
-                error -c vlan "save_settings.sh: failed to seed ClientMeta section"
-                rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-                exit 1
-            fi
-        elif awk '
-                BEGIN { seeded=0 }
-                {
-                    print
-                    if (!seeded && $0 ~ /^[[:space:]]*[{][[:space:]]*$/) {
-                        print "  \"ClientMeta\": {"
-                        print "    \"_description\": \"MAC shield override and client display name configuration\","
-                        print "    \"MAC_SHIELD_OVERRIDES\": \"\","
-                        print "    \"CLIENT_NAME_OVERRIDES\": \"\""
-                        print "  },"
-                        seeded=1
-                    }
-                }
-            ' "${_save_candidate}" > "${_cm_seed_tmp}" 2>/dev/null && [ -s "${_cm_seed_tmp}" ]; then
-            mv "${_cm_seed_tmp}" "${_save_candidate}" 2>/dev/null || {
-                rm -f "${_cm_seed_tmp}" 2>/dev/null
-                error -c vlan "save_settings.sh: failed to seed ClientMeta section"
-                rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-                exit 1
-            }
+                '    "MAC_SHIELD_OVERRIDES": "",' '    "CLIENT_NAME_OVERRIDES": ""' '  }' '}' \
+                > "${_cm_seed_tmp}" 2>/dev/null && mv "${_cm_seed_tmp}" "${_save_candidate}" 2>/dev/null || {
+                rm -f "${_cm_seed_tmp}" 2>/dev/null; _save_stage_abort "save_settings.sh: failed to seed ClientMeta section"; }
+        elif awk 'BEGIN{seeded=0}{print;if(!seeded&&$0~/^[[:space:]]*[{][[:space:]]*$/){print "  \"ClientMeta\": {";print "    \"_description\": \"MAC shield override and client display name configuration\",";print "    \"MAC_SHIELD_OVERRIDES\": \"\",";print "    \"CLIENT_NAME_OVERRIDES\": \"\"";print "  },";seeded=1}}' \
+            "${_save_candidate}" > "${_cm_seed_tmp}" 2>/dev/null && [ -s "${_cm_seed_tmp}" ] &&
+            mv "${_cm_seed_tmp}" "${_save_candidate}" 2>/dev/null; then
+            :
         else
             rm -f "${_cm_seed_tmp}" 2>/dev/null
-            error -c vlan "save_settings.sh: failed to seed ClientMeta section"
-            rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-            exit 1
+            _save_stage_abort "save_settings.sh: failed to seed ClientMeta section"
         fi
     fi
     _cm_fail=0
-    while IFS="$(printf '\t')" read -r cmkey cmval; do
+    while IFS="$_save_tab" read -r cmkey cmval; do
         [ -n "$cmkey" ] || continue
-        if ! json_set_section_value "ClientMeta" "$cmkey" "$cmval" "${_save_candidate}"; then
-            warn -c vlan "save_settings.sh: failed to set ClientMeta.$cmkey"
-            _cm_fail=1
-        elif ! _cm_observed=$(json_get_section_value "ClientMeta" "$cmkey" "${_save_candidate}" 2>/dev/null) ||
-             [ "$_cm_observed" != "$cmval" ]; then
-            warn -c vlan "save_settings.sh: ClientMeta.$cmkey verification failed"
-            _cm_fail=1
-        fi
+        json_batch_append "${_save_batch}" scalar "ClientMeta" "" "$cmkey" "$cmval" || {
+            warn -c vlan "save_settings.sh: failed to queue ClientMeta.$cmkey"; _cm_fail=1; }
     done < "${TMP_CLIENTMETA}"
-    if [ "$_cm_fail" = "0" ]; then
-        info -c vlan "save_settings.sh: ClientMeta keys applied"
-    else
-        error -c vlan "save_settings.sh: ClientMeta setter failed; authoritative settings unchanged"
-        rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
-        exit 1
-    fi
+    [ "$_cm_fail" = "0" ] || _save_stage_abort "save_settings.sh: ClientMeta setter failed; authoritative settings unchanged"
 fi
 
+# Apply the complete ordered settings batch in one parse and at most one
+# intermediate candidate publication, then verify every staged structured key.
+if [ -s "${_save_batch}" ]; then
+    json_apply_batch "${_save_batch}" "${_save_candidate}" ||
+        _save_stage_abort "save_settings.sh: failed to stage settings update"
+    verify_staged_batch_sections "${_save_batch}" "${_save_candidate}" ||
+        _save_stage_abort "save_settings.sh: staged settings verification failed; authoritative settings unchanged"
+fi
+
+[ -s "${TMP_OVERRIDE}" ] && info -c vlan "save_settings.sh: Hardware_Override keys applied"
+[ -s "${TMP_CLIENTMETA}" ] && info -c vlan "save_settings.sh: ClientMeta keys applied"
+
+if type merv_node_validate_wan_native_management >/dev/null 2>&1 &&
+   ! merv_node_validate_wan_native_management "${_save_candidate}"; then
+    _save_stage_abort "save_settings.sh: ${MERV_SSH_LAST_DETAIL:-WAN Native node management endpoint validation failed}"
+fi
+
+rm -f "${_save_batch}"
 rm -f "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}"
 
 chmod 600 "${_save_candidate}" 2>/dev/null || {
@@ -1402,8 +1393,8 @@ if ! cp "${_save_candidate}" "${TMP_JSON}" 2>/dev/null; then
     rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${_save_candidate}"
     exit 1
 fi
-json_validate_file "${TMP_JSON}" 2>/dev/null || {
-    error -c vlan "save_settings.sh: public settings artifact failed JSON validation"
+cmp -s "${_save_candidate}" "${TMP_JSON}" 2>/dev/null || {
+    error -c vlan "save_settings.sh: public settings artifact did not match validated candidate"
     rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${_save_candidate}"
     exit 1
 }

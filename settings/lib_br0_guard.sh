@@ -51,6 +51,7 @@ _merv_guard_log() {
 # numeric managed access ports. ETH_PORTS is runtime hardware truth; never
 # infer Linux interface names from a logical port number.
 merv_managed_eth_iface_vid_list() {
+  local _mep_file _mep_node _mep_ports _mep_hw _mep_index _mep_iface _mep_vid
   _mep_file="${1:-${SETTINGS_FILE:-}}"
   _mep_node="${2:-${NODE_ID:-none}}"
   _mep_ports="${ETH_PORTS:-}"
@@ -77,6 +78,8 @@ merv_managed_eth_iface_vid_list() {
 # Exact bridge proof for a managed access interface. Sysfs is authoritative
 # when present; the brctl parser is a portable fallback for older firmware.
 merv_exact_bridge_membership() {
+  local _mebm_iface _mebm_vid _mebm_root _mebm_expected _mebm_count _mebm_seen
+  local _mebm_path _mebm_bridge _mebm_out
   _mebm_iface="$1"
   _mebm_vid="$2"
   _mebm_root="${MERV_SYS_CLASS_NET_ROOT:-/sys/class/net}"
@@ -94,6 +97,9 @@ merv_exact_bridge_membership() {
     _mebm_bridge="${_mebm_path%/brif}"
     _mebm_bridge="${_mebm_bridge##*/}"
     _mebm_count=$((_mebm_count + 1))
+    if [ "$_mebm_count" -gt 1 ] || [ "$_mebm_bridge" != "$_mebm_expected" ]; then
+      return 1
+    fi
     _mebm_seen="$_mebm_bridge"
   done
   if [ "$_mebm_count" -gt 0 ]; then
@@ -102,21 +108,38 @@ merv_exact_bridge_membership() {
   fi
 
   type brctl >/dev/null 2>&1 || return 1
-  _mebm_seen="$(brctl show 2>/dev/null | awk -v IF="$_mebm_iface" '
+  _mebm_out="$(brctl show 2>/dev/null)" || return 1
+  [ -n "$_mebm_out" ] || return 1
+  printf '%s\n' "$_mebm_out" | awk -v IF="$_mebm_iface" -v EXP="$_mebm_expected" '
     NR == 1 { next }
     {
       gsub(/\r$/, "", $0)
       if ($0 !~ /^[[:space:]]/) {
         bridge = $1
         if (bridge != "") {
-          for (i = 2; i <= NF; i++) if ($i == IF) print bridge
+          for (i = 2; i <= NF; i++) {
+            if ($i == IF) {
+              if (bridge != EXP) { bad = 1; exit 1 }
+              seen[bridge] = 1
+            }
+          }
         }
       } else if (bridge != "") {
-        for (i = 1; i <= NF; i++) if ($i == IF) print bridge
+        for (i = 1; i <= NF; i++) {
+          if ($i == IF) {
+            if (bridge != EXP) { bad = 1; exit 1 }
+            seen[bridge] = 1
+          }
+        }
       }
     }
-  ' | sort -u)"
-  [ "$(printf '%s\n' "$_mebm_seen" | sed '/^$/d' | wc -l | tr -d '[:space:]')" = 1 ] && [ "$_mebm_seen" = "$_mebm_expected" ]
+    END {
+      if (bad) exit 1
+      n = 0
+      for (b in seen) n++
+      exit (n == 1 && (EXP in seen) ? 0 : 1)
+    }
+  '
 }
 
 # ---------------------------------------------------------------------------- #

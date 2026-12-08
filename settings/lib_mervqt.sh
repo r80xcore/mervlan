@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: lib_mervqt.sh || version="0.59"                      #
+#                  - File: lib_mervqt.sh || version="0.60"                      #
 # ============================================================================ #
 # Purpose: Shared L2 shield enforcement library.
 #   Provides shared validators, MERV_MAC ebtables chain lifecycle, db path
@@ -61,7 +61,10 @@ mervqt_has_ebtables() {
 # Args: $1 = MAC string (any case)
 # Prints: lowercase MAC to stdout
 mervqt_mac_lower() {
-  printf '%s' "$1" | tr 'A-F' 'a-f'
+  case "$1" in
+    *[A-F]*) printf '%s' "$1" | tr 'A-F' 'a-f' ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 # mervqt_valid_mac — true if $1 is a lowercase colon-separated MAC address
@@ -119,7 +122,10 @@ mervqt_override_list_read() {
   [ -n "$db" ] && [ -f "$db" ] || { printf ' '; return 0; }
   while IFS= read -r line; do
     case "$line" in ''|\#*) continue ;; esac
-    mac=$(mervqt_mac_lower "$line")
+    case "$line" in
+      *[A-F]*) mac=$(mervqt_mac_lower "$line") ;;
+      *) mac="$line" ;;
+    esac
     mervqt_valid_mac "$mac" || continue
     case "$out" in *" $mac "*) continue ;; esac
     out="${out}${mac} "
@@ -130,8 +136,9 @@ mervqt_override_list_read() {
 # mervqt_mac_is_overridden <mac> <list>
 # Return 0 if <mac> appears in the space-padded <list>, else 1.
 mervqt_mac_is_overridden() {
-  local mac; mac=$(mervqt_mac_lower "$1")
+  local mac="$1"
   local list="$2"
+  case "$mac" in *[A-F]*) mac=$(mervqt_mac_lower "$mac") ;; esac
   case "$list" in *" $mac "*) return 0 ;; esac
   return 1
 }
@@ -2643,39 +2650,171 @@ merv_ebtables_chain_rule_count() {
 
 merv_ebtables_verify_parent_jumps() {
   _mevp_dump="$1"; _mevp_chain="$2"
-  merv_ebtables_chain_declared_exact "$_mevp_dump" "$_mevp_chain" || return 1
-  [ "$(merv_ebtables_jump_count_exact "$_mevp_dump" FORWARD "$_mevp_chain")" = 1 ] || return 1
-  [ "$(merv_ebtables_jump_count_exact "$_mevp_dump" INPUT "$_mevp_chain")" = 1 ] || return 1
+  [ -n "$_mevp_dump" ] && [ -n "$_mevp_chain" ] || return 1
+  printf '%s\n' "$_mevp_dump" | awk -v c="$_mevp_chain" '
+    /^Bridge chain:/ {
+      x=$3; sub(/,$/,"",x)
+      cur=x
+      if(x==c) decl++
+      next
+    }
+    cur=="FORWARD" {
+      for(i=1;i<NF;i++) if($i=="-j" && $(i+1)==c) fwd++
+    }
+    cur=="INPUT" {
+      for(i=1;i<NF;i++) if($i=="-j" && $(i+1)==c) inp++
+    }
+    /^ebtables -t filter -N / {
+      if($5==c) decl++
+    }
+    /^ebtables -t filter -A / {
+      if($5=="FORWARD") for(i=6;i<NF;i++) if($i=="-j" && $(i+1)==c) fwd++
+      if($5=="INPUT") for(i=6;i<NF;i++) if($i=="-j" && $(i+1)==c) inp++
+    }
+    END { exit !(decl==1 && fwd==1 && inp==1) }' || return 1
+}
+
+_merv_ebtables_verify_chain_exact() {
+  _mevce_dump="$1"
+  _mevce_chain="$2"
+  _mevce_rules="${3:-}"
+  _mevce_count="${4:-0}"
+  [ -n "$_mevce_dump" ] && [ -n "$_mevce_chain" ] || return 1
+  case "$_mevce_count" in ''|*[!0-9]*) return 1 ;; esac
+  {
+    [ -n "$_mevce_rules" ] && printf '%s\n' "$_mevce_rules"
+    printf '__MERV_EBT_DUMP_BEGIN__\n'
+    printf '%s\n' "$_mevce_dump"
+  } | awk -v c="$_mevce_chain" -v ec="$_mevce_count" '
+    function mac_canonical(x, a, n, i, v, out) {
+      n=split(x,a,":")
+      if(n!=6) return tolower(x)
+      out=""
+      for(i=1;i<=n;i++) {
+        v=tolower(a[i])
+        if(v !~ /^[[:xdigit:]][[:xdigit:]]?$/) return tolower(x)
+        if(length(v)==1) v="0" v
+        out=out (i==1 ? "" : ":") v
+      }
+      return out
+    }
+    function rule_canonical(s, a, n, i, out) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      gsub(/[[:space:]]+/, " ", s)
+      n=split(s,a," ")
+      for(i=1;i<n;i++) {
+        if(a[i]=="-s" || a[i]=="-d" ||
+           a[i]=="--mac-source" || a[i]=="--mac-destination") {
+          a[i+1]=mac_canonical(a[i+1])
+        }
+      }
+      out=""
+      for(i=1;i<=n;i++) out=out (i==1 ? "" : " ") a[i]
+      return out
+    }
+    function record_rule(raw, canon) {
+      canon=rule_canonical(raw)
+      if(canon=="") return
+      obs_total++
+      if(exp_seen==0 || !(canon in exp_rules)) {
+        unexpected=1
+      } else {
+        obs_rules[canon]++
+      }
+    }
+    !in_dump {
+      if($0=="__MERV_EBT_DUMP_BEGIN__") { in_dump=1; next }
+      ecanon=rule_canonical($0)
+      if(ecanon=="") { bad_exp=1; next }
+      if(ecanon in exp_rules) { dup_exp=1 }
+      exp_rules[ecanon]=1
+      exp_seen++
+      next
+    }
+    /^Bridge chain:/ {
+      x=$3; sub(/,$/,"",x)
+      cur=x
+      if(x==c) decl++
+      next
+    }
+    cur=="FORWARD" {
+      for(i=1;i<NF;i++) if($i=="-j" && $(i+1)==c) fwd++
+    }
+    cur=="INPUT" {
+      for(i=1;i<NF;i++) if($i=="-j" && $(i+1)==c) inp++
+    }
+    cur==c {
+      line=$0
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      gsub(/[[:space:]]+/, " ", line)
+      if(line ~ /^policy:/ || line ~ /^-P / || line ~ /^num[[:space:]]/) next
+      if(line ~ /^-A /) { sub(/^-A [^ ]+[[:space:]]+/, "", line) }
+      if(length(line)>0) record_rule(line)
+    }
+    /^ebtables -t filter -N / {
+      if($5==c) decl++
+    }
+    /^ebtables -t filter -A / {
+      if($5=="FORWARD") {
+        for(i=6;i<NF;i++) if($i=="-j" && $(i+1)==c) fwd++
+      }
+      if($5=="INPUT") {
+        for(i=6;i<NF;i++) if($i=="-j" && $(i+1)==c) inp++
+      }
+      if($5==c) {
+        line=""
+        for(i=6;i<=NF;i++) line=line (line=="" ? "" : " ") $i
+        if(length(line)>0) record_rule(line)
+      }
+    }
+    END {
+      if(!in_dump || bad_exp || dup_exp || unexpected) exit 1
+      if(decl!=1 || fwd!=1 || inp!=1) exit 1
+      if((exp_seen+0)!=(ec+0)) exit 1
+      if((obs_total+0)!=(ec+0)) exit 1
+      if(exp_seen>0) {
+        for(r in exp_rules) {
+          if((obs_rules[r]+0)!=1) exit 1
+        }
+      }
+      exit 0
+    }' || return 1
 }
 
 merv_mac_shield_verify_exact() {
   [ "${DRY_RUN:-no}" = yes ] && return 0
   _mev_dump="${1:-}"
   [ -n "$_mev_dump" ] || _mev_dump=$(_merv_ebtables_get_dump) || return 1
-  merv_ebtables_verify_parent_jumps "$_mev_dump" "$MERV_MAC_CHAIN" || return 1
   # The development-only OFF flag preserves the chain and parent topology but
   # makes an empty MERV_MAC child chain the exact desired state.
   if merv_mac_shield_debug_disabled; then
-    [ "$(merv_ebtables_chain_rule_count "$_mev_dump" "$MERV_MAC_CHAIN")" = 0 ]
+    _merv_ebtables_verify_chain_exact "$_mev_dump" "${MERV_MAC_CHAIN:-}" "" 0
     return $?
   fi
   _mev_db=$(merv_mac_best_db 2>/dev/null || printf '')
   _mev_expected=0
+  _mev_rules=""
   if [ -n "$_mev_db" ]; then
+    [ -f "$_mev_db" ] && [ -r "$_mev_db" ] || return 1
     _mev_ovr=$(mervqt_override_list_read 2>/dev/null || printf ' ')
-    while IFS=' ' read -r _mev_ts _mev_mac _mev_iface _mev_vid; do
+    while IFS=' ' read -r _mev_ts _mev_mac _mev_iface _mev_vid || [ -n "$_mev_ts" ]; do
       [ -n "$_mev_ts" ] || continue
       case "$_mev_ts" in *[!0-9]*) return 1 ;; esac
-      _mev_mac=$(mervqt_mac_lower "$_mev_mac"); mervqt_valid_mac "$_mev_mac" || return 1
+      case "$_mev_mac" in *[A-F]*) _mev_mac=$(mervqt_mac_lower "$_mev_mac") ;; esac
+      mervqt_valid_mac "$_mev_mac" || return 1
       mervqt_valid_wl_subif "$_mev_iface" || return 1; mervqt_valid_vid "$_mev_vid" || return 1
       mervqt_mac_is_overridden "$_mev_mac" "$_mev_ovr" && continue
       _mev_expected=$((_mev_expected + 1))
       _mev_rule="-s $_mev_mac --logical-in br0 -j DROP"
-      [ "$(merv_ebtables_rule_count_exact "$_mev_dump" "$MERV_MAC_CHAIN" "$_mev_rule")" = 1 ] || return 1
-    done < "$_mev_db"
+      if [ -n "$_mev_rules" ]; then
+        _mev_rules="${_mev_rules}
+${_mev_rule}"
+      else
+        _mev_rules="$_mev_rule"
+      fi
+    done < "$_mev_db" || return 1
   fi
-  [ "$(merv_ebtables_chain_rule_count "$_mev_dump" "$MERV_MAC_CHAIN")" = "$_mev_expected" ] || return 1
-  return 0
+  _merv_ebtables_verify_chain_exact "$_mev_dump" "${MERV_MAC_CHAIN:-}" "$_mev_rules" "$_mev_expected"
 }
 
 mervqt_valid_managed_iface() {
@@ -2711,9 +2850,9 @@ merv_qt_verify_exact() {
   [ "${DRY_RUN:-no}" = yes ] && return 0
   _qtev_dump="${1:-}"
   [ -n "$_qtev_dump" ] || _qtev_dump=$(_merv_ebtables_get_dump) || return 1
-  merv_ebtables_verify_parent_jumps "$_qtev_dump" "$MERV_QT_CHAIN" || return 1
   _qtev_pairs=$(merv_qt_expected_iface_vid_list) || return 1
   _qtev_expected=0
+  _qtev_rules=""
   while IFS=' ' read -r _qtev_iface _qtev_vid; do
     [ -n "$_qtev_iface" ] && [ -n "$_qtev_vid" ] || continue
     case "$_qtev_vid" in ''|*[!0-9]*) continue ;; esac
@@ -2721,12 +2860,16 @@ merv_qt_verify_exact() {
     mervqt_valid_managed_iface "$_qtev_iface" || return 1
     _qtev_expected=$((_qtev_expected + 1))
     _qtev_rule="-i $_qtev_iface --logical-in br0 -j DROP"
-    [ "$(merv_ebtables_rule_count_exact "$_qtev_dump" "$MERV_QT_CHAIN" "$_qtev_rule")" = 1 ] || return 1
+    if [ -n "$_qtev_rules" ]; then
+      _qtev_rules="${_qtev_rules}
+${_qtev_rule}"
+    else
+      _qtev_rules="$_qtev_rule"
+    fi
   done <<EOF
 $_qtev_pairs
 EOF
-  [ "$(merv_ebtables_chain_rule_count "$_qtev_dump" "$MERV_QT_CHAIN")" = "$_qtev_expected" ] || return 1
-  return 0
+  _merv_ebtables_verify_chain_exact "$_qtev_dump" "${MERV_QT_CHAIN:-}" "$_qtev_rules" "$_qtev_expected"
 }
 
 merv_l2_guard_verify_exact() {

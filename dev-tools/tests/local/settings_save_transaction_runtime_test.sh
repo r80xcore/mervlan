@@ -79,18 +79,14 @@ run_setter_case() {
     export TMP_KV TMP_SORTED TMP_JSON TMP_OVERRIDE TMP_CLIENTMETA TMP_NORMAL
     set +e
     sh -c '
+        . "$BASE_DIR/settings/lib_json.sh"
         error() { :; }; warn() { :; }; info() { :; }
-        json_apply_kv_file() {
-            [ "$fault" = normal ] && return 1
-            printf "%s\n" '{"new":"normal"}' > "$2"
-        }
-        json_set_section_value() {
-            [ "$fault" = general ] || [ "$fault" = clientmeta ] || [ "$fault" = noop ] && return 1
-            printf "%s\n" '{"new":"section"}' > "$4"
-        }
-        json_set_section2_value() {
-            [ "$fault" = override ] || [ "$fault" = noop ] && return 1
-            printf "%s\n" '{"new":"override"}' > "$5"
+        json_apply_batch() {
+            case "$fault" in
+                normal|general|override|clientmeta) return 1 ;;
+                noop) return 0 ;;
+            esac
+            printf "%s\n" '\''{"new":"batch"}'\'' > "$2"
         }
         . "$SETTERS"
     '

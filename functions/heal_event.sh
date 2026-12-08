@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.76"                     #
+#                  - File: heal_event.sh || version="0.77"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -943,7 +943,8 @@ expected_vlans_from_settings() {
   #  - VLAN.Ethernet_ports (ETHx_VLAN) - Access port VLANs  
   #  - VLAN.Trunks (TAGGED/UNTAGGED_TRUNKx) - Trunk VLANs
   # using section-aware JSON helpers for nested structure.
-  local vids="" tmp i idx vlan token ssid inventory_ready=0
+  local vids="" tmp i idx vlan token ssid ssid_trimmed inv_file inv_rc inventory_ready=0
+  local _norm_target _norm_target_low
 
   # SSID VLAN pool from VLAN.Pool section (filtered by node assignment)
   i=1
@@ -958,15 +959,136 @@ expected_vlans_from_settings() {
     fi
     vlan=$(trim_spaces "$vlan")
     if is_number "$vlan" && [ "$vlan" -ge 2 ] && [ "$vlan" -le 4094 ]; then
-      # An absent bridge is expected when only disabled VAPs use this slot.
-      # Ethernet and trunk expectations for the same VID are added below.
-      if type merv_nvram_guest_lookup >/dev/null 2>&1; then
+      # A configured SSID that is positively absent from a validated NVRAM
+      # inventory, or only present as disabled VAPs with no active bridge
+      # members, must not independently require a VLAN bridge. Ethernet and
+      # trunk expectations for the same VID are added below.
+      if type merv_nvram_inventory_read >/dev/null 2>&1; then
         if [ "$inventory_ready" -eq 0 ]; then
           merv_nvram_inventory_read || return 1
           inventory_ready=1
         fi
+        inv_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+        if [ "${MERV_NVRAM_INVENTORY_STATUS:-}" != valid ] ||
+           [ -z "$inv_file" ] || [ ! -f "$inv_file" ] || [ -L "$inv_file" ]; then
+          return 1
+        fi
         ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
-        if [ -n "$ssid" ] && merv_nvram_guest_lookup disabled-ssid "$ssid" >/dev/null &&
+        ssid_trimmed=$(trim_spaces "$ssid")
+        if [ -n "$ssid_trimmed" ] && [ "$ssid_trimmed" != "unused-placeholder" ]; then
+          inv_rc=0
+          (
+            exec 3< "$inv_file" 2>/dev/null || exit 1
+            [ ! -L "$inv_file" ] || { exec 3<&-; exit 1; }
+            LC_ALL=C MERV_HEAL_TARGET_SSID="$ssid" awk '
+              function trim(s) {
+                sub(/^[[:space:]]+/, "", s)
+                sub(/[[:space:]]+$/, "", s)
+                return s
+              }
+              function norm_vap(s) {
+                sub(/^[[:space:]]*["\047]/, "", s)
+                sub(/["\047][[:space:]]*$/, "", s)
+                return trim(s)
+              }
+              BEGIN {
+                raw_target = ENVIRON["MERV_HEAL_TARGET_SSID"]
+                target = trim(raw_target)
+                tlow = tolower(target)
+                need_norm = (raw_target !~ /^[\011 -~]*$/)
+                rc = (target == "") ? 2 : 10
+              }
+              rc != 10 { exit rc }
+              {
+                eq = index($0, "=")
+                if (eq <= 1) next
+                key = substr($0, 1, eq - 1)
+                if (key !~ /^wl[0-9]+(\.[0-9]+)?_ssid$/) next
+                val = substr($0, eq + 1)
+                tval = trim(val)
+                if (tval == "") next
+                if (tval == target || tolower(tval) == tlow) {
+                  rc = 0
+                  exit 0
+                }
+                qval = norm_vap(val)
+                if (qval != "" && (qval == target || tolower(qval) == tlow)) {
+                  rc = 0
+                  exit 0
+                }
+                if (val !~ /^[\011 -~]*$/) need_norm = 1
+              }
+              END { exit (rc == 10 && need_norm) ? 11 : rc }
+            ' <&3
+            _awk_rc=$?
+            exec 3<&-
+            exit "$_awk_rc"
+          ) || inv_rc=$?
+          if [ "$inv_rc" -eq 11 ]; then
+            # Uncommon non-ASCII path: mirror Manager normalize_basic/normalize_ssid
+            # using individually checked tr, sed, and case-folding stages so a
+            # failed pipeline stage never masks an error as positive absence.
+            inv_rc=10
+            _norm_target=$(printf '%s' "$ssid" \
+              | tr -d '\r\357\273\277\342\200\213\342\200\214\342\200\215') || return 1
+            _norm_target=$(printf '%s' "$_norm_target" \
+              | sed -e 's/^[[:space:]]*//; s/[[:space:]]*$//' \
+                    -e 's/—/-/g' -e 's/–/-/g' \
+                    -e "s/[‘’]/'/g" -e 's/[“”]/"/g') || return 1
+            if [ -n "$_norm_target" ] && [ "$_norm_target" != "unused-placeholder" ]; then
+              _norm_target_low=$(to_lower "$_norm_target") || return 1
+              (
+                exec 3< "$inv_file" 2>/dev/null || exit 1
+                [ ! -L "$inv_file" ] || { exec 3<&-; exit 1; }
+                while IFS= read -r _inv_line <&3 || [ -n "$_inv_line" ]; do
+                  case "$_inv_line" in
+                    wl[0-9]*_ssid=*)
+                      _inv_raw=${_inv_line#*=}
+                      [ -n "$_inv_raw" ] || continue
+                      case "$_inv_raw" in
+                        " "*|*" "|*[!A-Za-z0-9_.:/" "-]*)
+                          _inv_norm=$(printf '%s' "$_inv_raw" \
+                            | tr -d '\r\357\273\277\342\200\213\342\200\214\342\200\215') || { exec 3<&-; exit 1; }
+                          _inv_norm=$(printf '%s' "$_inv_norm" \
+                            | sed -e 's/^[[:space:]]*//; s/[[:space:]]*$//' \
+                                  -e 's/—/-/g' -e 's/–/-/g' \
+                                  -e "s/[‘’]/'/g" -e 's/[“”]/"/g') || { exec 3<&-; exit 1; }
+                          ;;
+                        *)
+                          _inv_norm="$_inv_raw"
+                          ;;
+                      esac
+                      [ -n "$_inv_norm" ] || continue
+                      if [ "$_inv_norm" = "$_norm_target" ]; then
+                        exec 3<&-
+                        exit 0
+                      fi
+                      _inv_norm_low=$(to_lower "$_inv_norm") || { exec 3<&-; exit 1; }
+                      if [ "$_inv_norm_low" = "$_norm_target_low" ]; then
+                        exec 3<&-
+                        exit 0
+                      fi
+                      ;;
+                  esac
+                done
+                exec 3<&-
+                exit 10
+              ) && inv_rc=0 || inv_rc=$?
+            fi
+          fi
+          case "$inv_rc" in
+            0) ;;
+            10)
+              i=$((i + 1))
+              continue
+              ;;
+            *)
+              return 1
+              ;;
+          esac
+        fi
+        if [ -n "$ssid" ] && type merv_nvram_guest_lookup >/dev/null 2>&1 &&
+           merv_nvram_guest_lookup disabled-ssid "$ssid" >/dev/null &&
            ! bridge_has_members "br$vlan"; then
           i=$((i + 1))
           continue

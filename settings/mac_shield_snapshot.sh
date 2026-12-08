@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.42"                #
+#               - File: mac_shield_snapshot.sh || version="0.43"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -151,7 +151,7 @@ merv_nvram_inventory_validate_records() {
   local _mnivr_max_line _mnivr_max_value
   [ -n "$_mnivr_file" ] || return 1
   [ -f "$_mnivr_file" ] && [ ! -L "$_mnivr_file" ] || return 1
-  merv_nvram_inventory_process_start "${_mnivr_file%/*}" >/dev/null 2>&1 || return 1
+  merv_nvram_inventory_process_start "${_mnivr_file%/*}" "${2:-}" >/dev/null 2>&1 || return 1
   _mnivr_max_bytes="${MERV_NVRAM_INVENTORY_MAX_SELECTED_BYTES:-32768}"
   case "$_mnivr_max_bytes" in ''|*[!0-9]*) _mnivr_max_bytes=32768 ;; esac
   [ "$_mnivr_max_bytes" -gt 0 ] 2>/dev/null || _mnivr_max_bytes=32768
@@ -209,7 +209,7 @@ merv_nvram_inventory_validate_records() {
 }
 
 merv_nvram_inventory_process_start() {
-  local _mnips_start _mnips_root _mnips_path _mnips_rest _mnips_part _mnips_stat
+  local _mnips_start _mnips_root _mnips_path _mnips_rest _mnips_part _mnips_stat _mnips_d
   if [ -n "${1:-}" ]; then
     _mnips_root="$1"
     case "$_mnips_root" in
@@ -271,6 +271,9 @@ merv_nvram_inventory_process_start() {
       done
     }
   fi
+  if [ "${2:-}" = path-only ]; then
+    return 0
+  fi
 
   if type merv_identity_current_start >/dev/null 2>&1; then
     _mnips_start=$(merv_identity_current_start 2>/dev/null) || {
@@ -284,7 +287,8 @@ merv_nvram_inventory_process_start() {
     # Keep the standalone inventory contract usable by lightweight callers
     # that do not load lib_identity, while retaining the same strict /proc
     # start-time proof.  Missing/malformed identity remains a hard failure.
-    _mnips_stat=$(cat "/proc/$$/stat" 2>/dev/null) || {
+    _mnips_stat=""
+    IFS= read -r _mnips_stat < "/proc/$$/stat" 2>/dev/null || [ -n "$_mnips_stat" ] || {
       MERV_NVRAM_INVENTORY_FILE=""
       MERV_NVRAM_INVENTORY_STATUS=""
       MERV_NVRAM_INVENTORY_REASON=""
@@ -301,13 +305,14 @@ merv_nvram_inventory_process_start() {
         return 1
         ;;
     esac
-    _mnips_start=$(printf '%s\n' "$_mnips_stat" | awk '{print $20}') || {
-      MERV_NVRAM_INVENTORY_FILE=""
-      MERV_NVRAM_INVENTORY_STATUS=""
-      MERV_NVRAM_INVENTORY_REASON=""
-      MERV_NVRAM_INVENTORY_RC=""
-      return 1
-    }
+    _mnips_start=""
+    IFS=' ' read -r \
+      _mnips_d _mnips_d _mnips_d _mnips_d _mnips_d \
+      _mnips_d _mnips_d _mnips_d _mnips_d _mnips_d \
+      _mnips_d _mnips_d _mnips_d _mnips_d _mnips_d \
+      _mnips_d _mnips_d _mnips_d _mnips_d _mnips_start _mnips_d <<_MERV_PROC_STAT_
+$_mnips_stat
+_MERV_PROC_STAT_
   fi
   case "$_mnips_start" in
     ''|*[!0-9]*|0)
@@ -352,7 +357,7 @@ merv_nvram_inventory_path() {
 merv_nvram_inventory_publish_state() {
   local _mnips_path="$1" _mnips_state="$2" _mnips_tmp _mnips_root
   _mnips_root=${_mnips_path%/*}
-  merv_nvram_inventory_process_start "$_mnips_root" >/dev/null 2>&1 || return 1
+  merv_nvram_inventory_process_start "$_mnips_root" "${3:-}" >/dev/null 2>&1 || return 1
   _mnips_tmp="${_mnips_path}.state.tmp"
   [ ! -L "$_mnips_tmp" ] || return 1
   [ ! -L "${_mnips_path}.state" ] || return 1
@@ -595,10 +600,13 @@ merv_nvram_inventory_read() {
     merv_nvram_inventory_set_error cache-path-untrusted 65
     return $?
   }
-  _mnir_current_start=$(merv_nvram_inventory_process_start) || {
-    merv_nvram_inventory_set_error identity-unavailable 65
-    return $?
-  }
+  _mnir_current_start=${_mnir_path##*.}
+  case "$_mnir_current_start" in
+    ''|*[!0-9]*|0)
+      merv_nvram_inventory_set_error identity-unavailable 65
+      return $?
+      ;;
+  esac
 
   # State is published atomically, but still parse every field as untrusted
   # text before accepting it.  A matching cached error is intentionally
@@ -615,7 +623,7 @@ merv_nvram_inventory_read() {
         if [ "$_mnir_pid" = "$$" ] && [ "$_mnir_start" = "$_mnir_current_start" ] &&
            [ "$_mnir_rc" = 0 ] && [ "$_mnir_reason" = ok ] &&
            [ -f "$_mnir_data" ] && [ ! -L "$_mnir_data" ] &&
-           merv_nvram_inventory_validate_records "$_mnir_data"; then
+           merv_nvram_inventory_validate_records "$_mnir_data" path-only; then
           MERV_NVRAM_INVENTORY_FILE="$_mnir_data"
           MERV_NVRAM_INVENTORY_STATUS=valid
           MERV_NVRAM_INVENTORY_REASON=ok
@@ -645,7 +653,7 @@ merv_nvram_inventory_read() {
     merv_nvram_inventory_mark_error "$_mnir_path" 1 cache-root-unavailable
     return $?
   }
-  merv_nvram_inventory_process_start "$_mnir_root" >/dev/null 2>&1 || {
+  merv_nvram_inventory_process_start "$_mnir_root" path-only >/dev/null 2>&1 || {
     merv_nvram_inventory_set_error cache-root-untrusted 65
     return $?
   }
@@ -824,7 +832,7 @@ merv_nvram_inventory_read() {
   rm -f "$_mnir_raw" 2>/dev/null || :
   _mnir_start="$_mnir_current_start"
   if ! merv_nvram_inventory_publish_state "$_mnir_path" \
-       "valid|$$|$_mnir_start|0|ok"; then
+       "valid|$$|$_mnir_start|0|ok" path-only; then
     merv_nvram_inventory_mark_error "$_mnir_path" 1 inventory-state-write-failed
     return $?
   fi
@@ -841,32 +849,36 @@ merv_nvram_inventory_read() {
 # the one bounded inventory read and retain its failure classification.
 merv_nvram_inventory_value() {
   local _mniv_key="$1" _mniv_file="${MERV_NVRAM_INVENTORY_FILE:-}"
-  local _mniv_name _mniv_value _mniv_found=0 _mniv_result=""
+  local _mniv_data _mniv_line _mniv_name _mniv_value _mniv_found=0 _mniv_result=""
   merv_nvram_inventory_target_key_valid "$_mniv_key" || return 1
   if [ -z "$_mniv_file" ]; then
     _mniv_file=$(merv_nvram_inventory_path 2>/dev/null) || return 1
     _mniv_file="${_mniv_file}.data"
   fi
   [ -f "$_mniv_file" ] && [ ! -L "$_mniv_file" ] || return 1
-  exec 3< "$_mniv_file" 2>/dev/null || return 1
-  [ ! -L "$_mniv_file" ] || {
-    exec 3<&-
-    return 1
-  }
-  while IFS='=' read -r _mniv_name _mniv_value; do
-    merv_nvram_inventory_target_key_valid "$_mniv_name" || {
-      exec 3<&-
-      return 1
-    }
+  _mniv_data=$(
+    {
+      [ ! -L "$_mniv_file" ] || exit 1
+      cat
+    } 2>/dev/null < "$_mniv_file"
+  ) || return 1
+  [ -n "$_mniv_data" ] || return 1
+  while IFS= read -r _mniv_line || [ -n "$_mniv_line" ]; do
+    case "$_mniv_line" in
+      *=*)
+        _mniv_name=${_mniv_line%%=*}
+        _mniv_value=${_mniv_line#*=}
+        ;;
+      *) return 1 ;;
+    esac
+    merv_nvram_inventory_target_key_valid "$_mniv_name" || return 1
     [ "$_mniv_name" = "$_mniv_key" ] || continue
-    [ "$_mniv_found" -eq 0 ] || {
-      exec 3<&-
-      return 1
-    }
+    [ "$_mniv_found" -eq 0 ] || return 1
     _mniv_found=1
     _mniv_result="$_mniv_value"
-  done <&3
-  exec 3<&-
+  done <<_MERV_INV_VALUE_
+$_mniv_data
+_MERV_INV_VALUE_
   [ "$_mniv_found" -eq 1 ] || return 1
   printf '%s\n' "$_mniv_result"
   return 0
@@ -1066,8 +1078,9 @@ merv_mac_boot_init() {
 # ============================================================================
 merv_mac_build_expected_iface_vid() {
   local MAX_SSIDS="${MAX_SSIDS:-}"
-  local max_ssids i ssid vlan key rawval val base iface
-  local nvram_file ifname_key ifname_raw case_slot
+  local max_ssids i ssid vlan nvram_file _mmb_nvram_rc
+  local _mmb_slots="" _mmb_allow_case=0 _mmb_nl="
+"
 
   # Slot accessors see this function's hardware context in their substitutions.
   if [ -z "$MAX_SSIDS" ]; then
@@ -1094,80 +1107,141 @@ merv_mac_build_expected_iface_vid() {
   }
   nvram_file="${MERV_NVRAM_INVENTORY_FILE:-}"
   [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
+  [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] && _mmb_allow_case=1
 
   i=1
   while [ "$i" -le "$max_ssids" ]; do
     ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
+    if [ -z "$ssid" ] || [ "$ssid" = "unused-placeholder" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    case "$ssid" in
+      *"$_mmb_nl"*)
+        i=$((i + 1))
+        continue
+        ;;
+    esac
     vlan=$(get_vlan_slot_value "$i" "$SETTINGS_FILE")
     i=$((i + 1))
-
-    # Skip unconfigured or placeholder slots
-    [ -z "$ssid" ] || [ "$ssid" = "unused-placeholder" ] && continue
 
     # Skip non-VLAN assignments
     case "$vlan" in ''|none|trunk) continue ;; esac
     mervqt_valid_vid "$vlan" || continue
 
-    # Cover the unique canonical case-only fallback used for binding.
-    case_slot=$(merv_nvram_guest_lookup case-slot "$ssid") || case_slot=""
+    _mmb_slots="${_mmb_slots}${_mmb_slots:+$_mmb_nl}${vlan} ${ssid}"
+  done
 
-    # Scan cached NVRAM for wl subinterfaces matching this SSID
-    [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
-    while IFS='=' read -r key rawval; do
-      case "$key" in
-        wl[0-9]*_ssid) ;;
-        *) continue ;;
-      esac
-      # Strip quotes and surrounding whitespace from NVRAM value
-      val=$(printf '%s' "$rawval" \
-        | sed "s/^[[:space:]]*['\"]//;s/['\"][[:space:]]*\$//;s/^[[:space:]]*//;s/[[:space:]]*\$//")
-      base="${key%_ssid}"
-      [ "$val" = "$ssid" ] || [ "$base" = "$case_slot" ] || continue
+  [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
+  [ -n "$_mmb_slots" ] || return 0
 
-      # Only process wl subinterface NVRAM keys (wl0.1_ssid, wl10.1_ssid etc.) — skip base radios.
-      # Use merv_is_wl_vap_iface for strict validation (rejects trailing garbage like wl0.1abc).
-      if type merv_is_wl_vap_iface >/dev/null 2>&1; then
-        merv_is_wl_vap_iface "$base" || continue
-      else
-        case "$base" in
-          wl[0-9].[0-9]*|wl[0-9][0-9].[0-9]*) ;;
-          *) continue ;;
-        esac
-      fi
-
-      # Resolve ifname from the same validated inventory; fall back to the
-      # base key name when firmware omitted the optional mapping, matching the
-      # historical builder's fallback without another unbounded NVRAM call.
-      ifname_key="${base}_ifname"
-      ifname_raw=""
-      [ -f "$nvram_file" ] && [ ! -L "$nvram_file" ] || return 1
-      while IFS='=' read -r _mmb_name _mmb_value; do
-        [ "$_mmb_name" = "$ifname_key" ] || continue
-        ifname_raw="$_mmb_value"
-        break
-      done < "$nvram_file"
-      iface=$(printf '%s' "$ifname_raw" \
-        | sed 's/^[[:space:]]*[\"]//;s/[\"][[:space:]]*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
-      [ -n "$iface" ] || iface="$base"
-
-      # Emit only wl subinterfaces (strict check)
-      if type merv_is_wl_vap_iface >/dev/null 2>&1; then
-        merv_is_wl_vap_iface "$iface" && printf '%s %s\n' "$iface" "$vlan"
-      else
-        case "$iface" in
-          wl[0-9].*|wl[0-9][0-9].*) printf '%s %s\n' "$iface" "$vlan" ;;
-        esac
-      fi
-
-    done < "$nvram_file"
-
-  done | awk '
-    NF == 0 { next }
-    NF != 2 || $1 !~ /^wl[0-9]+\.[0-9]+$/ ||
-      $2 !~ /^[0-9]+$/ || $2 < 2 || $2 > 4094 { bad=1; next }
-    !seen[$1]++ { print }
-    END { exit bad ? 65 : 0 }
-  '
+  # Single-pass resolution over the validated inventory: exact SSID match,
+  # unique canonical case-only fallback, wl*.* VAP validation, optional ifname
+  # resolution with base fallback, slot-then-file ordering, and deduplication.
+  (
+    exec 3< "$nvram_file" 2>/dev/null || exit 1
+    [ ! -L "$nvram_file" ] || { exec 3<&-; exit 1; }
+    LC_ALL=C MERV_EXPECTED_SLOTS="$_mmb_slots" awk -v allow_case_slot="$_mmb_allow_case" '
+      function trim(s) {
+        sub(/^[[:space:]]+/, "", s)
+        sub(/[[:space:]]+$/, "", s)
+        return s
+      }
+      function norm_ssid(s) {
+        sub(/^[[:space:]]*['\''"]/, "", s)
+        sub(/['\''"][[:space:]]*$/, "", s)
+        sub(/^[[:space:]]+/, "", s)
+        sub(/[[:space:]]+$/, "", s)
+        return s
+      }
+      function norm_ifname(s) {
+        sub(/^[[:space:]]*"/, "", s)
+        sub(/"[[:space:]]*$/, "", s)
+        sub(/^[[:space:]]+/, "", s)
+        sub(/[[:space:]]+$/, "", s)
+        return s
+      }
+      function canonical(slot) {
+        return slot ~ /^wl[0-9]+\.[1-9][0-9]*$/ && guest_name[slot] == slot &&
+          guest_owners[slot] == 1 &&
+          guest_ssid[slot] != "" && guest_ssid[slot] !~ /^(0|null|NULL|unused-placeholder)$/
+      }
+      BEGIN {
+        nraw = split(ENVIRON["MERV_EXPECTED_SLOTS"], raw_slots, "\n")
+        nslots = 0
+        for (i = 1; i <= nraw; i++) {
+          if (raw_slots[i] == "") continue
+          sp = index(raw_slots[i], " ")
+          if (sp <= 1) { bad = 1; continue }
+          vid = substr(raw_slots[i], 1, sp - 1)
+          ss = substr(raw_slots[i], sp + 1)
+          if (vid !~ /^[0-9]+$/ || (vid + 0) < 2 || (vid + 0) > 4094) { bad = 1; continue }
+          nslots++
+          slot_vid[nslots] = vid
+          slot_ssid[nslots] = ss
+          slot_lower[nslots] = tolower(ss)
+        }
+        ssid_count = 0
+      }
+      {
+        eq = index($0, "=")
+        if (eq <= 1) next
+        key = substr($0, 1, eq - 1)
+        val = substr($0, eq + 1)
+        if (key ~ /_ssid$/) {
+          base = substr(key, 1, length(key) - 5)
+          tval = trim(val)
+          guest_ssid[base] = tval
+          guest_lower[base] = tolower(tval)
+          if (base ~ /^wl[0-9]+\.[0-9]+$/) {
+            ssid_count++
+            ord_base[ssid_count] = base
+            ord_norm[ssid_count] = norm_ssid(val)
+          }
+        } else if (key ~ /_ifname$/) {
+          base = substr(key, 1, length(key) - 7)
+          if (!(base in ifname_norm)) {
+            ifname_norm[base] = norm_ifname(val)
+          }
+          tval = trim(val)
+          guest_name[base] = tval
+          qval = tval
+          sub(/^"/, "", qval)
+          sub(/"$/, "", qval)
+          guest_owners[trim(qval)]++
+        }
+      }
+      END {
+        if (bad) exit 65
+        for (s = 1; s <= nslots; s++) {
+          target = slot_ssid[s]
+          tlow = slot_lower[s]
+          vid = slot_vid[s]
+          case_slot = ""
+          if (allow_case_slot) {
+            exact = 0; folded = 0; fallback = ""
+            for (b in guest_ssid) {
+              if (guest_ssid[b] == target) exact++
+              else if (guest_lower[b] == tlow) { fallback = b; folded++ }
+            }
+            if (!exact && folded == 1 && canonical(fallback)) case_slot = fallback
+          }
+          for (j = 1; j <= ssid_count; j++) {
+            base = ord_base[j]
+            if (ord_norm[j] != target && base != case_slot) continue
+            iface = (base in ifname_norm) ? ifname_norm[base] : ""
+            if (iface == "") iface = base
+            if (iface !~ /^wl[0-9]+\.[0-9]+$/) continue
+            if (!emitted[iface]++) print iface " " vid
+          }
+        }
+        exit 0
+      }
+    ' <&3
+    _mmb_rc=$?
+    exec 3<&-
+    exit "$_mmb_rc"
+  )
 }
 
 merv_iface_vid_pairs_validate() {
@@ -1317,12 +1391,16 @@ merv_iface_vid_list() {
     }
     _mivl_state="${_mivl_path}.state"
     _mivl_data="${_mivl_path}.data"
-    _mivl_start=$(merv_nvram_inventory_process_start) || {
-      merv_nvram_inventory_clear_state
-      _MERV_IFACE_VID_CACHE=""
-      _MERV_IFACE_VID_CACHE_STATUS=error
-      return 1
-    }
+    _mivl_start=${_mivl_path%.iface}
+    _mivl_start=${_mivl_start##*.}
+    case "$_mivl_start" in
+      ''|*[!0-9]*|0)
+        merv_nvram_inventory_clear_state
+        _MERV_IFACE_VID_CACHE=""
+        _MERV_IFACE_VID_CACHE_STATUS=error
+        return 1
+        ;;
+    esac
     if [ -n "$_mivl_path" ] && [ -f "$_mivl_state" ] && [ ! -L "$_mivl_state" ]; then
       _mivl_kind=""; _mivl_pid=""; _mivl_cached_start=""; _mivl_rc=""; _mivl_reason=""
       [ ! -L "$_mivl_state" ] || {
@@ -1336,12 +1414,16 @@ merv_iface_vid_list() {
           valid)
             if [ "$_mivl_rc" = 0 ] && [ "$_mivl_reason" = ok ] &&
                [ -f "$_mivl_data" ] && [ ! -L "$_mivl_data" ]; then
-              [ ! -L "$_mivl_data" ] || {
+              _MERV_IFACE_VID_CACHE=$(
+                {
+                  [ ! -L "$_mivl_data" ] || exit 1
+                  cat
+                } 2>/dev/null < "$_mivl_data"
+              ) || {
                 _MERV_IFACE_VID_CACHE=""
                 _MERV_IFACE_VID_CACHE_STATUS=error
                 return 1
               }
-              _MERV_IFACE_VID_CACHE=$(cat "$_mivl_data" 2>/dev/null) || return 1
               merv_iface_vid_pairs_validate "$_MERV_IFACE_VID_CACHE" || {
                 _MERV_IFACE_VID_CACHE=""
                 _MERV_IFACE_VID_CACHE_STATUS=error
@@ -1364,7 +1446,7 @@ merv_iface_vid_list() {
 
     if _MERV_IFACE_VID_CACHE=$(merv_mac_build_expected_iface_vid 2>/dev/null) &&
        merv_iface_vid_pairs_validate "$_MERV_IFACE_VID_CACHE"; then
-      if ! merv_nvram_inventory_process_start "${_mivl_path%/*}" >/dev/null 2>&1; then
+      if ! merv_nvram_inventory_process_start "${_mivl_path%/*}" path-only >/dev/null 2>&1; then
         _MERV_IFACE_VID_CACHE=""
         _MERV_IFACE_VID_CACHE_STATUS=error
         return 1
@@ -1385,7 +1467,7 @@ merv_iface_vid_list() {
         chmod 600 "$_mivl_tmp" 2>/dev/null || { rm -f "$_mivl_tmp" 2>/dev/null; return 1; }
         mv -f "$_mivl_tmp" "$_mivl_data" 2>/dev/null || { rm -f "$_mivl_tmp" 2>/dev/null; return 1; }
         merv_nvram_inventory_publish_state "$_mivl_path" \
-          "valid|$$|$_mivl_start|0|ok" || return 1
+          "valid|$$|$_mivl_start|0|ok" path-only || return 1
       fi
       _MERV_IFACE_VID_CACHE_STATUS="valid"
       [ -n "$_MERV_IFACE_VID_CACHE" ] && printf '%s\n' "$_MERV_IFACE_VID_CACHE"
@@ -1395,7 +1477,7 @@ merv_iface_vid_list() {
       _MERV_IFACE_VID_CACHE_STATUS="error"
       if [ -n "$_mivl_path" ]; then
         merv_nvram_inventory_publish_state "$_mivl_path" \
-          "error|$$|$_mivl_start|1|derived-rows-invalid" || :
+          "error|$$|$_mivl_start|1|derived-rows-invalid" path-only || :
       fi
       return 1
     fi
