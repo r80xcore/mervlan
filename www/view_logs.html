@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <!-- view_logs.html version="0.47" -->
+    <!-- view_logs.html version="0.50" -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>MerVLAN Log Viewer</title>
@@ -47,7 +47,9 @@
         padding: 10px;
         background: #2D2D30;
         border-radius: 4px;
-        height: 50px;
+        min-height: 50px;
+        flex-wrap: wrap;
+        gap: 8px;
         box-sizing: border-box;
         flex: 0 0 auto;
     }
@@ -56,16 +58,22 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        height: 30px;
+        min-height: 30px;
+        flex-wrap: wrap;
     }
     
     .control-item {
         display: flex;
         align-items: center;
         gap: 5px;
-        height: 100%;
+        min-height: 25px;
     }
-    
+
+    [hidden] { display: none !important; }
+    #nodeStatus, #nodeDetails { font-size: 12px; overflow-wrap: anywhere; flex: 1 1 100%; }
+    #nodeStatus:empty { display: none; }
+    #nodeDetails summary { cursor: pointer; color: #DADADA; }
+    #nodeProvenance { margin-top: 6px; color: #BDBDBD; }
     .tabs {
         display: flex;
         flex-wrap: wrap;
@@ -205,13 +213,26 @@
         align-items: center;
     }
     
-    .selection-mode {
-        background: #4A90E2;
-        padding: 2px 8px;
-        border-radius: 3px;
-        font-size: 11px;
-        margin-left: 10px;
+    /* Both statuses occupy the same grid cell, including while hidden.
+       Selection must never resize the controls or move the log. */
+    #mainStatus {
+        display: grid;
+        grid-template-columns: max-content;
+        gap: 0;
     }
+
+    #mainStatus > span {
+        grid-area: 1 / 1;
+        white-space: nowrap;
+    }
+
+    .selection-mode {
+        visibility: hidden;
+        color: #8BB9E8;
+    }
+
+    #mainStatus.selection-paused #lastUpdate { visibility: hidden; }
+    #mainStatus.selection-paused #selectionStatus { visibility: visible; }
 
     @media (max-width: 720px) {
         html,
@@ -254,12 +275,13 @@
   
   <div class="controls">
     <div class="control-group">
+      <label>Device: <select id="logDevice" aria-label="Log device"><option value="MAIN">MAIN</option></select></label>
       <div class="control-item">
         <label>
           <input type="checkbox" id="autoScroll" checked> Auto-scroll
         </label>
       </div>
-      <div class="control-item">
+      <div class="control-item" id="refreshControl">
         <label>Refresh rate:
           <select id="refreshRate">
             <option value="1500">1.5s</option>
@@ -272,15 +294,24 @@
           </select>
         </label>
       </div>
-      <div class="control-item">
+      <div class="control-item" id="mainStatus">
         <span id="lastUpdate" class="status">Last update: Never</span>
-        <span id="selectionStatus" class="selection-mode" style="display: none;">Selection Mode - Auto-refresh paused</span>
+        <span id="selectionStatus" class="status selection-mode" title="Copy or deselect to resume auto-refresh.">Refresh paused</span>
       </div>
     </div>
     <div class="control-group">
-      <button onclick="refreshLogs()">Refresh Now</button>
+      <button id="refreshNow" onclick="refreshLogs()">Refresh Now</button>
+      <button id="pullNode" hidden title="Pull after Apply or Heal finishes" onclick="nodeLogAction(false)">Pull Node Logs</button>
+      <button id="reloadNode" hidden onclick="refreshLogs()">Reload Cached</button>
+      <button id="clearNode" hidden onclick="nodeLogAction(true)">Clear Cache</button>
+      <button id="downloadNode" disabled onclick="downloadLog()">Download Log</button>
       <button class="danger" onclick="window.close()">Close</button>
     </div>
+    <div id="nodeStatus" role="status" hidden></div>
+    <details id="nodeDetails" hidden>
+      <summary id="nodeSummary">Cached snapshot</summary>
+      <div id="nodeProvenance"></div>
+    </details>
   </div>
   
   <div class="tabs">
@@ -310,19 +341,321 @@ Loading log content...
     let refreshInterval = null;
     let autoScroll = true;
     let lastContent = '';
-    let isTabSwitching = false;
     let isUserSelecting = false;
-    let mouseDownTimeout = null;
+    let selectionTimer = null;
+    let selectionCopied = false;
+    const SELECTION_GRACE_MS = 2000;
     let workerLogs = [];
-    let workerIndexLoaded = false;
+    let currentDevice = 'MAIN';
+    let configuredNodes = new Map();
+    let viewVersion = 0;
+    let requestVersion = 0;
+    let selectionVersion = 0;
+    let pendingAction = false;
+    let downloadableText = '';
+    let downloadWorker = '';
+    let snapshotProvenance = '';
+    let snapshotEpoch = null;
+    let displayedIdentity = '';
+    const identityKey = id => JSON.stringify([id.slot,id.ip,id.mac,id.port]);
+    let deviceRequest = 0;
+    const el = id => document.getElementById(id);
+    const nodeMode = () => currentDevice !== 'MAIN';
+    const currentView = version => version === viewVersion;
+    const isIPv4 = value => typeof value === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(value) && value.split('.').every(p => Number(p) <= 255);
 
-    async function loadWorkerIndex() {
+    async function boundedFetch(url, timeout = 2500) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+            const response = await fetch(url, {cache:'no-store', signal:controller.signal});
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.text();
+        } finally { clearTimeout(timer); }
+    }
+
+    // Match the existing settings convention, including the legacy flat form.
+    // Ambiguous scalar duplicates are not accepted as a device identity.
+    function scalarValues(obj, key, values = []) {
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            Object.keys(obj).forEach(k => {
+                if (k === key) values.push(obj[k]);
+                else scalarValues(obj[k], key, values);
+            });
+        }
+        return values;
+    }
+    function configuredIdentity(data) {
+        const nodes = new Map();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid settings');
+        const flag = key => {
+            const values = scalarValues(data, key);
+            if (values.length > 1) throw new Error('Ambiguous settings identity');
+            return typeof values[0] === 'string' ? values[0] : '';
+        };
+        if ((data.General ? data.General.IS_NODE : flag('IS_NODE')) !== '0') throw new Error('MAIN settings unavailable');
+        let port = flag('NODE_SSH_PORT') || flag('SSH_PORT') || '22';
+        if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) port = '22';
+        for (let n = 1; n <= 10; n++) {
+            const name = `NODE${n}`;
+            const ip = (data.Nodes && typeof data.Nodes[name] === 'string') ? data.Nodes[name] : flag(name);
+            if (!isIPv4(ip)) continue;
+            let mac = flag(`AUTO_${name}_MAC`) || 'none';
+            if (mac !== 'none') mac = mac.toUpperCase();
+            if (mac !== 'none' && !/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) continue;
+            const alias = data.Nodes && typeof data.Nodes[`${name}_ALIAS`] === 'string' ? data.Nodes[`${name}_ALIAS`] : '';
+            nodes.set(name, {slot:String(n), ip, mac, port, alias});
+        }
+        return nodes;
+    }
+    async function readDevices() {
+        return configuredIdentity(JSON.parse(await boundedFetch('settings/settings.json')));
+    }
+    function updateDeviceOptions(nodes) {
+        configuredNodes = nodes;
+        const select = el('logDevice');
+        const desired = [['MAIN', 'MAIN'], ...Array.from(nodes, ([name, identity]) =>
+            [name, identity.alias ? `${name} · ${identity.alias}` : name])];
+        // Never rebuild an unchanged native select (especially on mobile).
+        if (select.options.length !== desired.length || desired.some(([value, label], i) =>
+            select.options[i].value !== value || select.options[i].textContent !== label)) {
+            select.textContent = '';
+            desired.forEach(([value, label]) => {
+                const option = document.createElement('option');
+                option.value = value; option.textContent = label; select.appendChild(option);
+            });
+        }
+        const selected = nodes.has(currentDevice) ? currentDevice : 'MAIN';
+        if (select.value !== selected) select.value = selected;
+    }
+    async function refreshDevices() {
+        if (nodeMode()) { await loadLog(); return; }
+        const version = viewVersion, request = ++deviceRequest;
+        try {
+            const nodes = await readDevices();
+            if (!currentView(version) || request !== deviceRequest) return;
+            updateDeviceOptions(nodes);
+            if (nodeMode() && !nodes.has(currentDevice)) switchDevice('MAIN');
+        } catch (_) {
+            if (!currentView(version) || request !== deviceRequest) return;
+            if (nodeMode()) {
+                renderLog('Configured node identity unavailable. Cached content hidden.', false);
+                el('nodeStatus').textContent = 'Settings unavailable; reload to verify configured identity.';
+            } else updateDeviceOptions(new Map());
+        }
+    }
+
+    // Snapshot framing is shared with pull_node_logs.sh. A body has exactly
+    // one separator newline before its footer. Never interpret logs as HTML.
+    function parseSnapshot(text, identity) {
+        if (typeof text !== 'string' || text.includes('\0') || !text.endsWith('\n') || text.length > 332000) throw new Error('Invalid snapshot');
+        const lines = text.split('\n');
+        let pos = 0;
+        const header = /^NL1 manual ([1-9]|10) (\S+) (none|(?:[0-9A-F]{2}:){5}[0-9A-F]{2}) (\d+) (SHA256:[A-Za-z0-9+/]{43}) (\d{1,12})$/.exec(lines[pos++]);
+        if (!header || !isIPv4(header[2]) || lines[pos++] !== 'NL1') throw new Error('Invalid snapshot header');
+        if (header[1] !== identity.slot || header[2] !== identity.ip || header[3] !== identity.mac || header[4] !== identity.port) throw new Error('Cached identity mismatch');
+        const sections = {};
+        for (const name of ['apply','manager','boot']) {
+            const h = /^@NL1 (apply|manager|boot) (ok|shortened|empty|missing|unavailable) (\S+) (\S+)$/.exec(lines[pos++] || '');
+            if (!h || h[1] !== name) throw new Error('Invalid section header');
+            const hasRun = name === 'apply' && !['missing','unavailable'].includes(h[2]);
+            if (hasRun ? !/^\d+-\d+$/.test(h[3]) || h[3].length > 40 || !['complete','failed'].includes(h[4]) : h[3] !== '-' || h[4] !== '-') throw new Error('Invalid run identity');
+            const body = [];
+            while (pos < lines.length && !lines[pos].startsWith('@NL1')) body.push(lines[pos++]);
+            const footer = /^@NL1 end (apply|manager|boot) (ok|unavailable)$/.exec(lines[pos++] || '');
+            if (!footer || footer[1] !== name || !body.length) throw new Error('Invalid section footer');
+            let content = body.join('\n');
+            const limit = name === 'boot' ? 65536 : 131072;
+            // Backend validates raw byte lengths; decoded UTF-8 may contain
+            // replacement characters at a truncated leading line boundary.
+            if (content.length > limit || (['empty','missing','unavailable'].includes(h[2]) && content.length) || (footer[2] === 'ok' && ['ok','shortened'].includes(h[2]) && !content.length)) throw new Error('Invalid section length');
+            let state = footer[2] === 'unavailable' ? 'unavailable' : h[2];
+            if (state === 'shortened') { const first = content.indexOf('\n'); content = first < 0 ? '' : content.slice(first+1); }
+            if (!['ok','shortened'].includes(state)) content = '';
+            sections[name] = {state, content, run:h[3], result:h[4]};
+        }
+        if (lines.length-pos !== 2 || lines[pos] !== '@NL1 done' || lines[pos+1] !== '') throw new Error('Invalid snapshot terminator');
+        return {sections, epoch:Number(header[6]), provenance:`Historical manual pull: ${new Date(Number(header[6])*1000).toLocaleString()} · ${header[2]} · MAC ${header[3]} · SSH ${header[4]} · ${header[5]} (not live identity verification)`};
+    }
+    function setSnapshot(snapshot = null) {
+        snapshotProvenance = snapshot ? snapshot.provenance : '';
+        snapshotEpoch = snapshot ? snapshot.epoch : null;
+        el('nodeDetails').hidden = !nodeMode() || !snapshot;
+        el('nodeSummary').textContent = snapshot ? `Last pulled: ${new Date(snapshot.epoch*1000).toLocaleString()} · Cached` : '';
+        el('nodeProvenance').textContent = snapshotProvenance;
+        if (!snapshot) el('nodeDetails').open = false;
+    }
+    function nodeText(snapshot, category) {
+        const names = category === 'boot' ? ['boot'] : ['apply','manager'];
+        const titles = {apply:'Latest retained terminal remote Apply',manager:'Ordinary NODE VLAN Manager history',boot:'Boot & Startup'};
+        const messages = {missing:'Source missing (no retained log found)',empty:'Source log is empty',unavailable:'Source unavailable or changed during retrieval',shortened:'Shortened — recent tail; leading fragment discarded',ok:'Historical snapshot'};
+        let valid = false;
+        const text = names.map(name => {
+            const section = snapshot.sections[name];
+            if (section.content) valid = true;
+            const run = name === 'apply' && section.run !== '-' && section.state !== 'unavailable' ? ` · run ${section.run} · ${section.result}` : '';
+            return `=== ${titles[name]}${run} ===\n[${messages[section.state]}]\n${section.content || (section.state === 'shortened' ? '(No complete line in retained tail)' : '')}`;
+        }).join('\n\n');
+        return {text,valid};
+    }
+    function renderLog(content, valid, worker = '') {
+        const target = el('logContent');
+        const shouldScroll = autoScroll && isAtBottom(target);
+        if (content !== lastContent) {
+            target.textContent = content;
+            lastContent = content;
+            if (shouldScroll) scrollToBottom(target);
+            updateTimestamp();
+        }
+        downloadableText = valid ? content : '';
+        downloadWorker = valid ? worker : '';
+        el('downloadNode').disabled = !downloadableText;
+    }
+    function updateNodeControls() {
+        const node = nodeMode();
+        ['refreshControl','refreshNow','mainStatus'].forEach(id => el(id).hidden = node);
+        ['pullNode','reloadNode','clearNode','nodeStatus'].forEach(id => el(id).hidden = !node);
+        el('pullNode').textContent = `Pull ${currentDevice} Logs`;
+        el('pullNode').disabled = pendingAction;
+        el('clearNode').disabled = pendingAction;
+        el('downloadNode').disabled = !downloadableText;
+        document.querySelectorAll('.tab').forEach(tab => {
+            const type = tab.getAttribute('data-log');
+            tab.hidden = node && ['cli','worker'].includes(type);
+            tab.classList.toggle('active', type === currentLog);
+        });
+        el('workerLog').style.display = !node && currentLog === 'worker' ? 'block' : 'none';
+    }
+    function invalidateView() {
+        ++viewVersion; ++requestVersion; ++selectionVersion;
+        if (selectionTimer !== null) clearTimeout(selectionTimer);
+        selectionTimer = null; selectionCopied = false; isUserSelecting = false;
+        el('mainStatus').classList.toggle('selection-paused', false);
+        downloadableText = ''; downloadWorker = ''; lastContent = ''; setSnapshot(); displayedIdentity = '';
+        el('logContent').textContent = 'Loading...';
+        el('nodeStatus').textContent = '';
+        updateNodeControls(); setupAutoRefresh();
+    }
+    function switchDevice(device) {
+        if (device !== 'MAIN' && !configuredNodes.has(device)) device = 'MAIN';
+        if (device === currentDevice) return;
+        currentDevice = device; el('logDevice').value = device;
+        if (nodeMode() && !['vlanmgr','boot'].includes(currentLog)) currentLog = 'vlanmgr';
+        invalidateView(); loadLog();
+    }
+    function downloadLog() {
+        if (!downloadableText) return;
+        const now = new Date();
+        const stamp = [now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-') + '_' + [now.getHours(),now.getMinutes(),now.getSeconds()].map(v=>String(v).padStart(2,'0')).join('-');
+        const text = nodeMode() && snapshotProvenance ? `${snapshotProvenance}\n\n${downloadableText}` : downloadableText;
+        const url = URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+        const link = document.createElement('a'); link.href = url;
+        link.download = `MerVLAN_${currentDevice}_${currentLog}${downloadWorker ? '_'+downloadWorker : ''}_${stamp}.log`;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+    function actionToken() {
+        const bytes = new Uint8Array(16);
+        if (window.crypto && typeof window.crypto.getRandomValues === 'function') window.crypto.getRandomValues(bytes);
+        else { for (let i=0;i<bytes.length;i++) bytes[i] = Math.floor(Math.random()*256); }
+        return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    function nodeTransport() {
+        try {
+            const opener = window.opener;
+            if (!opener || opener.closed || !opener.parent || typeof opener.parent.MVM_nodeLogAsync !== 'function') return null;
+            return opener.parent;
+        } catch (_) { return null; }
+    }
+    async function knownApplyActive() {
+        // Same public marker used by the existing client-refresh guard.
+        // Advisory only: absence does not prove that Heal or Apply is idle.
+        try {
+            const status = JSON.parse(await boundedFetch(`tmp/results/vlan_action_status.json?_=${Date.now()}`));
+            return status.state === 'running' && ['apply_vlanmgr','executenodes_vlanmgr','executenodesonly_vlanmgr'].includes(status.action);
+        } catch (_) { return false; }
+    }
+    async function nodeLogAction(clear) {
+        if (!nodeMode() || pendingAction) return;
+        if (clear && !window.confirm('Clear all local cached node snapshots? Actual remote logs are untouched.')) return;
+        const version = viewVersion, device = currentDevice;
+        const parent = nodeTransport();
+        if (!parent) { el('nodeStatus').textContent = 'Action transport unavailable. Reopen this viewer from MerVLAN.'; return; }
+        pendingAction = true; updateNodeControls();
+        let message = '';
+        try {
+            const nodes = await readDevices();
+            if (!currentView(version)) return;
+            updateDeviceOptions(nodes);
+            if (!nodes.has(device)) { switchDevice('MAIN'); return; }
+            if (displayedIdentity && displayedIdentity !== identityKey(nodes.get(device))) {
+                renderLog('Configured identity changed; old cached content hidden.', false);
+                setSnapshot(); displayedIdentity = '';
+            }
+            if (!clear && await knownApplyActive()) {
+                message = 'Apply is active. Try pulling logs after it finishes.'; return;
+            }
+            if (!currentView(version)) return;
+            const previousEpoch = snapshotEpoch;
+            const token = actionToken();
+            const action = `pulllogs_vlanmgr_${clear?'clear':'n'+nodes.get(device).slot}_vrt_${token}`;
+            el('nodeStatus').textContent = clear ? 'Clearing local cache…' : `Pulling ${device} logs…`;
+            let refused = false;
+            try {
+                const transport = parent.MVM_nodeLogAsync(action);
+                if (transport && transport.accepted === false) refused = true;
+                Promise.resolve(transport).then(result => { if (result && result.accepted === false) refused = true; }, () => {});
+            } catch (_) { message = 'Unknown completion (transport interrupted). Reload cached or retry manually.'; return; }
+            const deadline = Date.now() + (clear ? 10000 : 30000);
+            let ack = null;
+            while (Date.now() < deadline && !refused) {
+                try {
+                    const data = JSON.parse(await boundedFetch(`tmp/results/node_log_actions/${token}.json?_=${Date.now()}`,Math.min(2500,Math.max(1,deadline-Date.now()))));
+                    if (data.request_token === token && data.action === action && ['ok','error','busy'].includes(data.status) && typeof data.message === 'string') { ack=data; break; }
+                } catch (_) { /* Missing or transient ack: continue bounded polling. */ }
+                if (Date.now() < deadline) await new Promise(resolve=>setTimeout(resolve,Math.min(750,deadline-Date.now())));
+            }
+            if (refused && !ack) message = 'Action submission refused; cached logs unchanged.';
+            else if (!ack) message = 'Unknown completion (ack timeout). If Apply or Heal is active, wait until it finishes. Reload cached or retry manually.';
+            else message = `${ack.status === 'ok' ? 'Acknowledged' : ack.status === 'busy' ? 'Busy' : 'Failure'}: ${ack.message}` +
+                (!clear && ack.status === 'error' && ack.message.includes('SSH or local capture failed') ? ' Try again after Apply or Heal finishes.' : '');
+            if (currentView(version) && ack && ack.status === 'ok') {
+                const loaded = await loadLog(true, !clear);
+                if (clear) {
+                    if (!loaded || loaded.state !== 'missing') message = 'Clear acknowledged; cache removal not confirmed. Reload Cached.';
+                } else if (!loaded || loaded.state !== 'loaded' ||
+                    (previousEpoch !== null && loaded.epoch <= previousEpoch)) {
+                    message = 'Pull acknowledged; a fresh snapshot was not confirmed. Reload Cached or retry after Apply or Heal finishes.';
+                } else message = previousEpoch === null ? 'Pull acknowledged; snapshot loaded.' : 'Snapshot loaded.';
+            }
+            else if (currentView(version)) {
+                // A failed/unknown pull does not erase the last good cache,
+                // but a changed or unverifiable configuration must hide it.
+                let currentIdentity = null;
+                try { currentIdentity = (await readDevices()).get(device); } catch (_) { /* fail closed */ }
+                if (currentView(version) && (!currentIdentity || (displayedIdentity && identityKey(currentIdentity) !== displayedIdentity))) {
+                    renderLog('Configured identity unavailable or changed; cached content hidden.', false);
+                    setSnapshot(); displayedIdentity = '';
+                }
+            }
+        } catch (_) {
+            message = 'Node settings unavailable; no action started.';
+            if (currentView(version)) { renderLog('Configured identity unavailable; cached content hidden.', false); setSnapshot(); displayedIdentity = ''; }
+        }
+        finally {
+            pendingAction = false; updateNodeControls();
+            if (currentView(version) && message) el('nodeStatus').textContent = message;
+        }
+    }
+
+    async function loadWorkerIndex(guard) {
         const response = await fetch(LOG_PATHS.workerIndex, { cache: 'no-store' });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         if (!data || data.format_version !== 1 || !Array.isArray(data.jobs)) {
             throw new Error('Invalid worker log index');
         }
+        if (!guard()) return false;
         workerLogs = data.jobs.filter(item =>
             item && item.phase === 'sync' && typeof item.node_id === 'string' &&
             typeof item.state === 'string' && typeof item.cli === 'string' && typeof item.vlan === 'string' && typeof item.stdout === 'string' &&
@@ -344,12 +677,12 @@ Loading log content...
         if (previous && [...select.options].some(option => option.value === previous)) {
             select.value = previous;
         }
-        workerIndexLoaded = true;
+        return true;
     }
 
-    async function currentLogPath() {
-        if (currentLog !== 'worker') return LOG_PATHS[currentLog];
-        await loadWorkerIndex();
+    async function currentLogPath(category, guard) {
+        if (category !== 'worker') return LOG_PATHS[category];
+        if (!await loadWorkerIndex(guard) || !guard()) return null;
         const select = document.getElementById('workerLog');
         if (!select.value) throw new Error('No worker logs are available yet');
         return `tmp/logs/node_workers/${select.value}`;
@@ -369,159 +702,123 @@ Loading log content...
         el.scrollTop = el.scrollHeight;
     }
     
-    async function loadLog() {
-        // Don't load if we're in the middle of switching tabs or user is selecting text
-        if (isTabSwitching || isUserSelecting) {
-            return;
-        }
-        
+    async function loadLog(force = false, preserveCache = false) {
+        if (isUserSelecting && !force) return;
+        const version = viewVersion, request = ++requestVersion;
+        const device = currentDevice, category = currentLog;
+        const guard = () => currentView(version) && request === requestVersion && (!isUserSelecting || force);
+        let verifiedIdentity = null;
         try {
-            // Avoid stale ASUS/browser cache without adding query strings that
-            // can create noisy access-log variants.
-            const response = await fetch(await currentLogPath(), { cache: 'no-store' });
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}`);
+            if (device !== 'MAIN') {
+                const nodes = await readDevices();
+                if (!guard()) return;
+                updateDeviceOptions(nodes);
+                const identity = nodes.get(device);
+                if (!identity) { switchDevice('MAIN'); return; }
+                verifiedIdentity = identityKey(identity);
+                const text = await boundedFetch(`tmp/logs/node_logs/${device}.json?_=${Date.now()}`);
+                if (!guard()) return;
+                const snapshot = parseSnapshot(text, identity);
+                if (preserveCache && displayedIdentity === verifiedIdentity && snapshotEpoch !== null && snapshot.epoch < snapshotEpoch)
+                    return {state:'stale'};
+                const result = nodeText(snapshot, category);
+                renderLog(result.text, result.valid);
+                setSnapshot(snapshot); displayedIdentity = identityKey(identity);
+                el('nodeStatus').textContent = '';
+                return {state:'loaded', epoch:snapshot.epoch};
             }
+            const path = await currentLogPath(category, guard);
+            if (!path || !guard()) return;
+            const response = await fetch(path, {cache:'no-store'});
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const content = await response.text();
-            
-            const logContent = document.getElementById('logContent');
-            const shouldScroll = autoScroll && isAtBottom(logContent);
-            
-            if (content !== lastContent) {
-                logContent.textContent = content || '(Log file is empty)';
-                lastContent = content;
-                
-                if (shouldScroll) {
-                    scrollToBottom(logContent);
-                }
-                
-                updateTimestamp();
-            }
+            if (!guard()) return;
+            // Bind the worker filename to the fetched path, not a later selector value.
+            const worker = category === 'worker' ? path.slice('tmp/logs/node_workers/'.length).replace(/\.(json|log)$/, '').replace(/[^A-Za-z0-9._-]/g, '_').slice(-120) : '';
+            renderLog(content || '(Log file is empty)', content.length > 0, worker);
         } catch (error) {
-            const logContent = document.getElementById('logContent');
-            if (error.message.includes('No worker logs')) {
-                logContent.textContent = 'No worker logs are available yet. Start a node synchronization to create them.';
+            if (!guard()) return;
+            if (device !== 'MAIN') {
+                const missing = verifiedIdentity !== null && error.message === 'HTTP 404';
+                if (preserveCache && snapshotEpoch !== null && displayedIdentity === verifiedIdentity && !missing && error.message !== 'Cached identity mismatch')
+                    return {state:'error'};
+                const message = missing ? 'No cached snapshot (never pulled, cleared, or projection unavailable).' : error.message === 'Cached identity mismatch' ? 'Cached identity mismatch. Old content hidden; pull logs for the current configured node.' : `Node cache unavailable: ${error.message}`;
+                renderLog(message, false); setSnapshot(); displayedIdentity = ''; el('nodeStatus').textContent = message;
+                return {state:missing ? 'missing' : 'error'};
+            } else if (error.message.includes('No worker logs')) {
+                renderLog('No worker logs are available yet. Start a node synchronization to create them.', false);
             } else if (error.message.includes('404')) {
-                logContent.textContent = 'Log file not found. The system may not be fully initialized.';
-            } else {
-                logContent.textContent = `Error loading log: ${error.message}`;
-            }
-            updateTimestamp();
+                renderLog('Log file not found. The system may not be fully initialized.', false);
+            } else renderLog(`Error loading log: ${error.message}`, false);
         }
     }
-    
-    function refreshLogs() {
-        loadLog();
-    }
-    
+    function refreshLogs() { loadLog(true); }
     function setupAutoRefresh() {
-        if (refreshInterval) {
-            clearInterval(refreshInterval);
-        }
-        
-        // Don't setup refresh if user is selecting text
-        if (isUserSelecting) {
-            return;
-        }
-        
-        const rate = parseInt(document.getElementById('refreshRate').value);
-        refreshInterval = setInterval(loadLog, rate);
+        if (refreshInterval) clearInterval(refreshInterval);
+        refreshInterval = null;
+        if (isUserSelecting || nodeMode()) return;
+        refreshInterval = setInterval(loadLog, parseInt(el('refreshRate').value,10));
     }
-    
     function pauseAutoRefresh() {
-        if (refreshInterval) {
-            clearInterval(refreshInterval);
-            refreshInterval = null;
-        }
-        document.getElementById('selectionStatus').style.display = 'inline';
+        if (refreshInterval) clearInterval(refreshInterval);
+        refreshInterval = null;
+        if (!nodeMode()) el('mainStatus').classList.toggle('selection-paused', true);
     }
-    
     function resumeAutoRefresh() {
-        document.getElementById('selectionStatus').style.display = 'none';
-        setupAutoRefresh();
+        el('mainStatus').classList.toggle('selection-paused', false); setupAutoRefresh();
     }
-    
     function switchTab(logType) {
-        if (logType === currentLog) return;
-        
-        isTabSwitching = true;
-        currentLog = logType;
-        document.getElementById('workerLog').style.display = logType === 'worker' ? 'block' : 'none';
-        
-        // Update tabs immediately for responsive UI
-        document.querySelectorAll('.tab').forEach(tab => {
-            tab.classList.remove('active');
-        });
-        document.querySelector(`.tab[data-log="${logType}"]`).classList.add('active');
-        
-        // Show loading message immediately
-        const logContent = document.getElementById('logContent');
-        logContent.textContent = 'Loading...';
-        
-        // Clear current content and load new log with a small delay to allow UI to update
-        lastContent = '';
-        
-        // Use setTimeout to allow UI to update before fetching
-        setTimeout(() => {
-            isTabSwitching = false;
-            loadLog();
-        }, 50);
+        if (logType === currentLog || (nodeMode() && !['vlanmgr','boot'].includes(logType))) return;
+        currentLog = logType; invalidateView(); loadLog();
     }
-    
-    // Event listeners for text selection support
+    function hasLogSelection() {
+        const selection = typeof window.getSelection === 'function' ? window.getSelection() : null;
+        const log = el('logContent');
+        return !!(selection && !selection.isCollapsed &&
+            ((selection.anchorNode && log.contains(selection.anchorNode)) ||
+             (selection.focusNode && log.contains(selection.focusNode))));
+    }
+    function pauseSelection() {
+        ++selectionVersion; ++requestVersion;
+        if (selectionTimer !== null) clearTimeout(selectionTimer);
+        selectionTimer = null; selectionCopied = false; isUserSelecting = true;
+        pauseAutoRefresh();
+    }
+    function resumeSelectionLater() {
+        if (selectionTimer !== null) clearTimeout(selectionTimer);
+        const version = viewVersion, selection = ++selectionVersion;
+        selectionTimer = setTimeout(() => {
+            if (!currentView(version) || selection !== selectionVersion) return;
+            selectionTimer = null;
+            // Native selection handles can stay active long after pointerup.
+            if (hasLogSelection() && !selectionCopied) return;
+            isUserSelecting = false; selectionCopied = false; resumeAutoRefresh();
+        }, SELECTION_GRACE_MS);
+    }
+
     function setupSelectionSupport() {
-        const logContent = document.getElementById('logContent');
-        
-        logContent.addEventListener('mousedown', function() {
-            // Set a short timeout - if mouse is still down after 100ms, assume selection
-            mouseDownTimeout = setTimeout(() => {
-                isUserSelecting = true;
-                pauseAutoRefresh();
-            }, 100);
+        const logContent = el('logContent');
+        logContent.addEventListener('pointerdown', pauseSelection);
+        ['pointerup', 'pointercancel'].forEach(event => document.addEventListener(event, () => {
+            if (isUserSelecting) resumeSelectionLater();
+        }));
+        document.addEventListener('selectionchange', () => {
+            if (hasLogSelection()) pauseSelection();
+            else if (isUserSelecting) resumeSelectionLater();
         });
-        
-        logContent.addEventListener('mouseup', function() {
-            // Clear the timeout if mouse is released quickly (click without selection)
-            if (mouseDownTimeout) {
-                clearTimeout(mouseDownTimeout);
-                mouseDownTimeout = null;
-            }
-            
-            // If user was selecting, wait a moment before resuming to allow for text copying
-            if (isUserSelecting) {
-                setTimeout(() => {
-                    isUserSelecting = false;
-                    resumeAutoRefresh();
-                }, 2000); // Resume after 2 seconds of inactivity
-            }
+        document.addEventListener('copy', () => {
+            if (!hasLogSelection()) return;
+            isUserSelecting = true; selectionCopied = true;
+            pauseAutoRefresh(); resumeSelectionLater();
         });
-        
-        logContent.addEventListener('keydown', function(e) {
-            // If user presses keys that might indicate text selection (Shift, Ctrl, Arrow keys)
-            if (e.shiftKey || e.ctrlKey || e.key.includes('Arrow')) {
-                isUserSelecting = true;
-                pauseAutoRefresh();
-            }
+        logContent.addEventListener('keydown', e => {
+            if (e.shiftKey || e.ctrlKey || e.metaKey || e.key.includes('Arrow')) pauseSelection();
         });
-        
-        logContent.addEventListener('keyup', function() {
-            if (isUserSelecting) {
-                setTimeout(() => {
-                    isUserSelecting = false;
-                    resumeAutoRefresh();
-                }, 2000);
-            }
-        });
-        
-        // Also resume when user clicks elsewhere
-        document.addEventListener('mousedown', function(e) {
-            if (!logContent.contains(e.target) && isUserSelecting) {
-                isUserSelecting = false;
-                resumeAutoRefresh();
-            }
+        logContent.addEventListener('keyup', () => {
+            if (isUserSelecting) resumeSelectionLater();
         });
     }
-    
+
     // Event listeners
     document.getElementById('autoScroll').addEventListener('change', function() {
         autoScroll = this.checked;
@@ -537,17 +834,20 @@ Loading log content...
         });
     });
 
+    el('logDevice').addEventListener('change', function() { switchDevice(this.value); });
     document.getElementById('workerLog').addEventListener('change', function() {
-        if (currentLog === 'worker') {
-            lastContent = '';
+        if (currentLog === 'worker' && !nodeMode()) {
+            invalidateView();
             loadLog();
         }
     });
     
     // Initialize
     document.addEventListener('DOMContentLoaded', function() {
+        updateNodeControls();
         setupAutoRefresh();
         setupSelectionSupport();
+        refreshDevices();
         loadLog();
         
         // Make log content focusable for keyboard selection
@@ -558,9 +858,7 @@ Loading log content...
             if (refreshInterval) {
                 clearInterval(refreshInterval);
             }
-            if (mouseDownTimeout) {
-                clearTimeout(mouseDownTimeout);
-            }
+            if (selectionTimer !== null) clearTimeout(selectionTimer);
         });
     });
   </script>

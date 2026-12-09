@@ -42,6 +42,11 @@ All optimizations retain existing validation, security checks, inventory freshne
   - Developer Tools can temporarily disable or immediately restore MAIN MAC Shield enforcement without changing saved settings, node state, or the Shield database.
   - The volatile override preserves MERV_MAC chain topology while clearing only its per-client DROP rules, and survives normal Heal/Apply reconstruction until reboot or explicit restoration.
 
+> MAIN and NODE Log Viewer
+ - Added manual retrieval of VLAN Manager and Boot & Startup logs from configured nodes using the existing authenticated SSH connection.
+ - Added device selection, temporary node log caching, and client-side log downloads for all log categories.
+ - Node log retrieval is performed on demand, without introducing additional background polling or automatic SSH activity.
+
 ===[ IMPROVED ]=========================================
 
 > Update and Automatic Recovery (#55) *⁹
@@ -82,6 +87,9 @@ All optimizations retain existing validation, security checks, inventory freshne
   - Reduced repetitive admission error messages while the health cron waits for VLAN Manager to finish during startup.
   - Improved reporting and propagation of genuine cron activation failures.
   - Consolidated boot wrapper messages and child-script output into boot_wrap.log for easier troubleshooting.
+
+> Log Viewer
+  - Improved text selection by pausing automatic refresh while selecting or copying log content.
 
 ===[ FIXED ]============================================
 

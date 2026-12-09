@@ -1,5 +1,5 @@
 #!/bin/sh
-#              - File: lib_action_ack.sh || version="0.02"                    #
+#              - File: lib_action_ack.sh || version="0.03"                    #
 # Generic correlated action acknowledgements for MerVLAN UI operations.
 
 [ -n "${LIB_ACTION_ACK_LOADED:-}" ] && return 0 2>/dev/null
@@ -294,5 +294,37 @@ action_ack_ssh_trust_required() {
   [ -n "$_aa_wrapper_warnings" ] || _aa_wrapper_warnings='[]'
   action_ack_write "$1" "$2" ssh_trust_required "$_aa_wrapper_result" "${4:-SSH host-key verification is required before node changes.}" "$_aa_wrapper_warnings" ssh-trust-required
 }
+
+# NL1 uses the wire hex token directly (no decoding or persistent settings).
+node_log_action_valid() {
+  printf '%s\n' "$1" | grep -Eq '^pulllogs_vlanmgr_(n([1-9]|10)|clear)_vrt_[0-9a-f]{2,64}$' &&
+    case "$1" in *[!a-z0-9_]*) return 1 ;; *) return 0 ;; esac
+}
+
+# Isolated volatile result: no parent creation, ordinary latest or JFFS writes.
+# cd pins the existing directory even if the public projection is removed.
+node_log_ack() (
+  _nla_action="$1"; _nla_status="$2"; _nla_message="$3"
+  node_log_action_valid "$_nla_action" || exit 2
+  _nla_token=${_nla_action##*_vrt_}
+  action_ack_token_valid "$_nla_token" || exit 2
+  case "$_nla_status" in ok|busy|error) ;; *) exit 2 ;; esac
+  ACTION_ACK_DIR="$PUBLIC_MERV_BASE/tmp/results/node_log_actions"
+  [ -d "$ACTION_ACK_DIR" ] && [ ! -L "$ACTION_ACK_DIR" ] || exit 1
+  cd "$ACTION_ACK_DIR" || exit 1
+  [ -z "${4:-}" ] || [ "$4" -ef . ] || exit 1
+  _nla_tmp=".${_nla_token}.tmp.$$"
+  _nla_dest="${_nla_token}.json"
+  [ ! -L "$_nla_dest" ] && { [ ! -e "$_nla_dest" ] || [ -f "$_nla_dest" ]; } || exit 1
+  umask 077; set -C
+  exec 3> "$_nla_tmp" || exit 1
+  set +C
+  trap 'rm -f "$_nla_tmp"' EXIT
+  _action_ack_render "$_nla_token" "$_nla_action" "$_nla_status" '{}' "$_nla_message" '[]' '' >&3 || exit 1
+  exec 3>&-
+  chmod 644 "$_nla_tmp" && [ "$ACTION_ACK_DIR" -ef . ] && mv -f "$_nla_tmp" "$_nla_dest" || exit 1
+  ACTION_ACK_DIR=.
+  _action_ack_prune
+)
 
 LIB_ACTION_ACK_LOADED=1

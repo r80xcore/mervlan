@@ -630,9 +630,40 @@ Use <kbd>View Logs</kbd> for the full log viewer or <kbd>Clear</kbd> to clear th
 
 ### Full Log Viewer (Separate Window)
 
-Click <kbd>View Logs</kbd> for timestamped **VLAN Manager**, **CLI Output**, and **Boot & Startup** tabs. Health activity is included in the VLAN Manager and CLI logs.
+Click <kbd>View Logs</kbd> to open the MerVLAN Log Viewer.
 
-Log files on the router:
+Use the device selector to switch between MAIN and configured nodes.
+
+**MAIN logs:**
+- **VLAN Manager** — detailed operational and troubleshooting information.
+- **CLI Output** — a concise summary of MerVLAN operations.
+- **Boot & Startup** — startup and boot-related diagnostics.
+- **Node worker logs** — individual node worker execution logs.
+
+**NODE logs:**
+- **VLAN Manager** — the node's local Manager log and its latest retained completed or failed remote Apply log, when available.
+- **Boot & Startup** — startup and boot-related diagnostics from the selected node.
+
+#### Retrieving node logs
+
+Select a node and click <kbd>Pull NODE Logs</kbd> to retrieve its current available logs using the existing authenticated SSH connection.
+
+Retrieved logs are temporarily cached on MAIN. They are historical snapshots, not live streams, and are not refreshed automatically.
+
+- <kbd>Reload Cached</kbd> reloads the locally stored snapshot without contacting the node.
+- <kbd>Clear Cache</kbd> removes cached node logs from MAIN without deleting the original logs on the nodes.
+- <kbd>Download Log</kbd> downloads the currently displayed log as a text file.
+
+Failed retrievals preserve previously valid cached logs. Cached snapshots are cleared on reboot and are subject to bounded size limits.
+
+> [!IMPORTANT]
+> Retrieve node logs after Apply, Auto-Heal, or other network reconfiguration operations have completed. Temporary network isolation may prevent SSH communication during these operations.
+
+#### Selecting and copying logs
+
+Automatic refresh pauses while selecting text, allowing you to copy log content without losing your selection. Normal refresh resumes after a short delay when copying or deselecting the text.
+
+Log file locations on the router:
 
 ```text
 /tmp/mervlan_tmp/logs/vlan_manager.log

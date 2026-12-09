@@ -1,7 +1,7 @@
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
-  <!-- mervlan.asp version="0.57" -->
+  <!-- mervlan.asp version="0.58" -->
 <meta http-equiv="X-UA-Compatible" content="IE=Edge">
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
 <meta http-equiv="Pragma" content="no-cache">
@@ -265,9 +265,10 @@ function _mvmPrepareAction(actionName, settingsObjOrNull, opts) {
   // accepting arbitrary dynamic action names.
   var isDevToolsAction = /^devtools_vlanmgr_(?:status|cronenable|crondisable|macshieldoff|macshieldon)_rid_[a-z0-9-]+$/.test(encodedAction) ||
     /^devtools_vlanmgr_selftest_(?!all_rid_)[a-z0-9-]+_rid_[a-z0-9-]+$/.test(encodedAction);
+  var isNodeLogAction = !/[^a-z0-9_]/.test(encodedAction) && /^pulllogs_vlanmgr_(?:n(?:[1-9]|10)|clear)_vrt_[0-9a-f]{2,64}$/.test(encodedAction);
   if (encodedAction.length > 120 ||
       (typeof MVM_ALLOWED_ACTIONS !== "undefined" && !MVM_ALLOWED_ACTIONS.has(encodedAction) &&
-       !isEncodedUpdateRef && !isMaintenanceAction && !isVerifiedAction && !isProgressAction && !isDevToolsAction)) {
+       !isEncodedUpdateRef && !isMaintenanceAction && !isVerifiedAction && !isProgressAction && !isDevToolsAction && !isNodeLogAction)) {
     return { accepted: false, transportState: "submit-error", error: "disallowed-action" };
   }
   var now = (typeof Date.now === "function") ? Date.now() : new Date().getTime();
@@ -553,6 +554,12 @@ function MVM_triggerVerified(actionScriptName, requestToken, payload, opts) {
   }
   var verifiedActionName = actionScriptName + "_vrt_" + tokenHex;
   return MVM_exec(verifiedActionName, verifiedPayload, mvmOptsFor(actionScriptName, opts));
+}
+function MVM_nodeLogAsync(action) {
+  if (/[^a-z0-9_]/.test(action) || !/^pulllogs_vlanmgr_(?:n(?:[1-9]|10)|clear)_vrt_[0-9a-f]{2,64}$/.test(action)) {
+    return Promise.resolve({ accepted: false, error: "invalid-node-log-action" });
+  }
+  return MVM_execAsync(action, null, {loading:false, skipRefresh:true, waitSec:0, minLoadingMs:0});
 }
 function MVM_triggerVerifiedAsync(actionScriptName, requestToken, payload, opts) {
   var verifiedPayload = {};

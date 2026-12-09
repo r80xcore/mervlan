@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: service-event-handler.sh || version="0.68"                  #
+#          - File: service-event-handler.sh || version="0.69"                  #
 # ============================================================================ #
 # - Purpose:    Event handler for http and service events                      #
 # ============================================================================ #
@@ -396,7 +396,7 @@ case "${TYPE}_${EVENT}" in
   hwprobe_vlanmgr|hwprobe_vlanmgr_vrt_*|macrefresh_vlanmgr|macrefresh_vlanmgr_pgt_*|\
   sshtrustprobe_vlanmgr|sshtrustprobe_vlanmgr_pgt_*|sshtrustprobe_vlanmgr_vrt_*|sshtrustenroll_vlanmgr_vrt_*|sshtrustresume_vlanmgr_vrt_*|\
   sshtruststatus_vlanmgr|sshtruststatus_vlanmgr_pgt_*|sshtruststatus_vlanmgr_vrt_*|sshtrustrevoke_vlanmgr_vrt_*|sshtrustabort_vlanmgr_vrt_*|\
-  macclientmeta_vlanmgr|macclientmeta_vlanmgr_pgt_*)
+  pulllogs_vlanmgr|pulllogs_vlanmgr_*|macclientmeta_vlanmgr|macclientmeta_vlanmgr_pgt_*)
     APP_EVENT=1
     ;;
 esac
@@ -853,6 +853,37 @@ fi
 # ========================================================================== #
 # DEBOUNCE & LOCK SETUP — Initialize locking for concurrent execution        #
 # ========================================================================== #
+
+# NL1 is a read-only diagnostic, not an ordinary mutating action. Route before
+# lock-parent creation; use the raw spelling to reject normalized aliases.
+case "$RAW" in
+  pulllogs_vlanmgr|pulllogs_vlanmgr_*)
+    node_log_action_valid "$DEVTOOLS_RAW_ACTION" || exit 1
+    [ "$APP_EVENT" = 1 ] && devtools_main_settings_valid "$SETTINGS_FILE" &&
+      [ "${MERV_NODE_CONTEXT:-0}" = 0 ] && [ ! -e "$MERV_BASE/.is_node" ] &&
+      [ ! -L "$MERV_BASE/.is_node" ] || exit 1
+    _nl_action="$DEVTOOLS_RAW_ACTION"
+    _nl_token=${_nl_action##*_vrt_}
+    _nl_target=${_nl_action#pulllogs_vlanmgr_}; _nl_target=${_nl_target%_vrt_*}
+    if [ ! -x "$MERV_BASE/functions/pull_node_logs.sh" ]; then
+      node_log_ack "$_nl_action" error 'Node log viewer worker unavailable; reinstall or Update.' >/dev/null 2>&1 || :
+      exit 0
+    fi
+    (
+      trap - EXIT INT TERM
+      unset MERV_ACTION_LOCK_PARENT_HELD MERV_ACTION_LOCK_PARENT_PID \
+        MERV_ACTION_LOCK_PARENT_START MERV_ACTION_LOCK_PARENT_NONCE \
+        MERV_PROGRESS_TOKEN MERV_ACTION_ACK_STAGE
+      exec </dev/null >/dev/null 2>&1
+      if [ "$_nl_target" = clear ]; then
+        exec sh "$MERV_BASE/functions/pull_node_logs.sh" clear "$_nl_token"
+      else
+        exec sh "$MERV_BASE/functions/pull_node_logs.sh" manual "${_nl_target#n}" "$_nl_token"
+      fi
+    ) &
+    exit 0
+    ;;
+esac
 
 # Prepare the durable lock parent. The action lock library owns all lock state;
 # this handler does not reclaim locks by age or by raw directory presence.

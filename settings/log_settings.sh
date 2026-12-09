@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: log_settings.sh || version="0.72.2"                   #
+#             - File: log_settings.sh || version="0.72.3"                   #
 # ============================================================================ #
 # - Purpose:    Define logging settings and environment variables used         #
 #               throughout the MerVLAN addon. Enables colored output,          #
@@ -274,11 +274,80 @@ log_maintenance_due() {
     fi
 }
 
+# Remove only worker-owned names in a pinned staging directory. No recursive
+# deletion; cap the number of entries acted on in a damaged namespace.
+_log_remove_node_stage_batches() (
+    [ -d "$1" ] && [ ! -L "$1" ] && cd "$1" || exit 0
+    _nl_count=0
+    for _nl_batch in batch.*; do
+        _nl_count=$((_nl_count + 1))
+        [ "$_nl_count" -le 128 ] || break
+        _nl_name=${_nl_batch#batch.}
+        # The existing identity producer emits epoch.pid.start.sequence.
+        case "$_nl_name" in ''|*[!0-9.]*|*..*|*.*.*.*.*) continue ;; esac
+        case "$_nl_name" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) ;; *) continue ;; esac
+        [ -d "$_nl_batch" ] && [ ! -L "$_nl_batch" ] || continue
+        for _nl_n in 1 2 3 4 5 6 7 8 9 10; do
+            rm -f "$_nl_batch/NODE$_nl_n.json" 2>/dev/null || :
+        done
+        rmdir "$_nl_batch" 2>/dev/null || :
+    done
+)
+
+# Invalidate the unique staging namespace before deleting published snapshots.
+# If rename fails, unlink known staging files and remove empty directories.
+# An open FD can still write but cannot publish an unlinked pathname. A second
+# bounded pass covers a batch/file created during the first pass. Persistent
+# filesystem errors or an obstructed namespace remain diagnostic-only.
+_log_clear_node_cache() (
+    [ -d "$LOGROOT" ] && [ ! -L "$LOGROOT" ] || exit 0
+    cd "$LOGROOT" || exit 0
+    _nl_restore=0
+    if [ -d .node_logs_stage ] && [ ! -L .node_logs_stage ]; then
+        _nl_seq=0
+        while [ "$_nl_seq" -lt 16 ]; do
+            _nl_old=".node_logs_clearing.$$.$_nl_seq"
+            if [ ! -e "$_nl_old" ] && [ ! -L "$_nl_old" ]; then
+                if mv .node_logs_stage "$_nl_old"; then
+                    _nl_restore=1
+                    _log_remove_node_stage_batches "$_nl_old"
+                    rmdir "$_nl_old" 2>/dev/null || :
+                fi
+                break
+            fi
+            _nl_seq=$((_nl_seq + 1))
+        done
+        if [ "$_nl_restore" = 0 ]; then
+            for _nl_pass in 1 2; do
+                if rmdir .node_logs_stage 2>/dev/null; then
+                    _nl_restore=1; break
+                fi
+                _log_remove_node_stage_batches .node_logs_stage
+                if rmdir .node_logs_stage 2>/dev/null; then
+                    _nl_restore=1; break
+                fi
+            done
+        fi
+    fi
+    if [ -d node_logs ] && [ ! -L node_logs ]; then
+        for _nl_slot in 1 2 3 4 5 6 7 8 9 10; do
+            rm -f "node_logs/NODE$_nl_slot.json" 2>/dev/null || :
+        done
+    fi
+    # Keep admission closed until snapshot removal is attempted. Restore only
+    # the staging directory of the still-current runtime, never its parents.
+    if [ "$_nl_restore" = 1 ] && [ "$LOGROOT" -ef . ]; then
+        ( umask 077; mkdir .node_logs_stage ) || :
+    fi
+    exit 0
+)
+
 # Truncate managed logs in place so public symlinks remain valid.  The caller
 # writes the first post-clear audit entry after this returns.
 log_clear_all() {
     _log_maintenance_lock_acquire || return 1
     _lca_failed=0
+    _log_clear_node_cache >/dev/null 2>&1 || :
     for _lca_file in "$LOGROOT"/*.log; do
         [ -f "$_lca_file" ] || continue
         : > "$_lca_file" 2>/dev/null || _lca_failed=1

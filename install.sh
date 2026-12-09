@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                    - File: install.sh || version="0.73"                      #
+#                    - File: install.sh || version="0.74"                      #
 # ============================================================================ #
 # - Purpose:    Enable the MerVLAN addon and set up necessary files            #
 #                                                                              #
@@ -3763,6 +3763,24 @@ create_link "$TMP_DIR/logs/cli_output.log"              "$PUBLIC_DIR/tmp/logs/cl
 create_link "$TMP_DIR/logs/vlan_manager.log"            "$PUBLIC_DIR/tmp/logs/vlan_manager.json" || :
 create_link "$TMP_DIR/logs/boot_wrap.log"                "$PUBLIC_DIR/tmp/logs/boot_wrap.json" || :
 create_link "$TMP_DIR/logs/node_workers"                 "$PUBLIC_DIR/tmp/logs/node_workers" || :
+# NL1 is optional: never make installation fail for diagnostics.
+if [ "$INSTALL_LOG_POLICY" = reset ]; then
+    ( LOGROOT="$TMP_DIR/logs"; unset LOG_SETTINGS_LOADED
+      . "$MERV_BASE/settings/log_settings.sh" && _log_clear_node_cache
+    ) >/dev/null 2>&1 || :
+fi
+if [ ! -L "$TMP_DIR/logs/node_logs" ] && [ ! -L "$TMP_DIR/logs/.node_logs_stage" ] &&
+   mkdir -p "$TMP_DIR/logs/node_logs" "$TMP_DIR/logs/.node_logs_stage" 2>/dev/null; then
+    chmod 755 "$TMP_DIR/logs/node_logs" 2>/dev/null || :
+    chmod 700 "$TMP_DIR/logs/.node_logs_stage" 2>/dev/null || :
+    if [ ! -e "$PUBLIC_DIR/tmp/logs/node_logs" ] || [ -L "$PUBLIC_DIR/tmp/logs/node_logs" ]; then
+        create_link "$TMP_DIR/logs/node_logs" "$PUBLIC_DIR/tmp/logs/node_logs" || :
+    fi
+fi
+if [ ! -L "$PUBLIC_DIR/tmp/results/node_log_actions" ]; then
+    mkdir "$PUBLIC_DIR/tmp/results/node_log_actions" 2>/dev/null || :
+    chmod 755 "$PUBLIC_DIR/tmp/results/node_log_actions" 2>/dev/null || :
+fi
 create_link "$TMP_DIR/results/vlan_clients.json"        "$PUBLIC_DIR/tmp/results/vlan_clients.json" || :
 create_link "$TMP_DIR/progress"                          "$PUBLIC_DIR/tmp/progress" || :
 # settings.json symlink is created above with the static asset copies
