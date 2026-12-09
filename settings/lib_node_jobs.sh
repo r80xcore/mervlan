@@ -492,22 +492,57 @@ mnj_pool_run() {
   cat "$MNJ_POOL_NODES" > "$MNJ_POOL_INPUT" || return 2
   mnj_nodes_validate "$MNJ_POOL_INPUT" || return 2
   MNJ_POOL_ACTIVE=1
+  _mnj_usleep=""
+  if type merv_cmd >/dev/null 2>&1; then
+    _mnj_usleep=$(merv_cmd usleep 2>/dev/null || printf '')
+  fi
+  [ -n "$_mnj_usleep" ] || ! type usleep >/dev/null 2>&1 || _mnj_usleep="usleep"
+  _mnj_wait_idx=0
+  _mnj_prog_ms=0
   while IFS=' ' read -r MNJ_POOL_NODE MNJ_POOL_IP MNJ_POOL_EXTRA || [ -n "$MNJ_POOL_NODE" ]; do
     _mnj_slot=""
     while :; do
+      _mnj_slots_before="$MNJ_S1_PID:$MNJ_S2_PID:$MNJ_S3_PID:$MNJ_S4_PID:$MNJ_S5_PID"
       if ! mnj_pool_poll_all; then
         MNJ_POOL_SETUP_FAILED=1
         break
       fi
-      mnj_pool_progress
+      _mnj_slots_after="$MNJ_S1_PID:$MNJ_S2_PID:$MNJ_S3_PID:$MNJ_S4_PID:$MNJ_S5_PID"
+      if [ "$_mnj_slots_after" != "$_mnj_slots_before" ]; then
+        _mnj_wait_idx=0
+        _mnj_prog_ms=1000
+      fi
       _mnj_slot=""
       for _mnj_try_slot in 1 2 3 4 5; do
         [ "$_mnj_try_slot" -le "$MNJ_POOL_PAR" ] 2>/dev/null || break
         mnj_slot_get "$_mnj_try_slot"
         if [ -z "$MNJ_GP" ]; then _mnj_slot="$_mnj_try_slot"; break; fi
       done
-      [ -n "$_mnj_slot" ] && break
-      sleep 1
+      if [ -n "$_mnj_slot" ]; then
+        if [ "$_mnj_slots_after" != "$_mnj_slots_before" ]; then
+          mnj_pool_progress
+          _mnj_prog_ms=0
+        fi
+        break
+      fi
+      if [ "$_mnj_prog_ms" -ge 1000 ]; then
+        mnj_pool_progress
+        _mnj_prog_ms=0
+      fi
+      case "$_mnj_wait_idx" in
+        0|1) _mnj_step_us=250000; _mnj_step_ms=250 ;;
+        2) _mnj_step_us=500000; _mnj_step_ms=500 ;;
+        *) _mnj_step_us=1000000; _mnj_step_ms=1000 ;;
+      esac
+      if [ "$_mnj_step_ms" -lt 1000 ] && [ -n "$_mnj_usleep" ] && "$_mnj_usleep" "$_mnj_step_us" 2>/dev/null; then
+        _mnj_wait_idx=$((_mnj_wait_idx + 1))
+        _mnj_prog_ms=$((_mnj_prog_ms + _mnj_step_ms))
+      else
+        [ "$_mnj_step_ms" -lt 1000 ] && _mnj_usleep=""
+        sleep 1
+        _mnj_wait_idx=3
+        _mnj_prog_ms=$((_mnj_prog_ms + 1000))
+      fi
     done
     [ "$MNJ_POOL_SETUP_FAILED" -eq 0 ] && [ -n "$_mnj_slot" ] || break
     if ! MNJ_POOL_DIR=$(mnj_job_dir "$MNJ_POOL_ROOT" "$MNJ_POOL_NODE" "$MNJ_POOL_PHASE"); then
@@ -555,18 +590,43 @@ mnj_pool_run() {
     fi
     mnj_slot_set "$_mnj_slot" "$_mnj_pid" "$_mnj_start" "$MNJ_POOL_DIR" "$MNJ_POOL_NODE" $((_mnj_now + MNJ_POOL_TIMEOUT))
     MNJ_POOL_PENDING_PID=''; MNJ_POOL_PENDING_START=''; MNJ_POOL_PENDING_DIR=''; MNJ_POOL_PENDING_NODE=''
+    _mnj_wait_idx=0
   done < "$MNJ_POOL_INPUT"
   if [ "$MNJ_POOL_SETUP_FAILED" -eq 1 ]; then
     mnj_pool_abort_active failed pool-setup-failed || :
     return 2
   fi
   while [ -n "$MNJ_S1_PID$MNJ_S2_PID$MNJ_S3_PID$MNJ_S4_PID$MNJ_S5_PID" ]; do
+    _mnj_slots_before="$MNJ_S1_PID:$MNJ_S2_PID:$MNJ_S3_PID:$MNJ_S4_PID:$MNJ_S5_PID"
     if ! mnj_pool_poll_all; then
       mnj_pool_abort_active failed pool-poll-failed || :
       return 2
     fi
-    mnj_pool_progress
-    [ -n "$MNJ_S1_PID$MNJ_S2_PID$MNJ_S3_PID$MNJ_S4_PID$MNJ_S5_PID" ] && sleep 1
+    if [ -n "$MNJ_S1_PID$MNJ_S2_PID$MNJ_S3_PID$MNJ_S4_PID$MNJ_S5_PID" ]; then
+      _mnj_slots_after="$MNJ_S1_PID:$MNJ_S2_PID:$MNJ_S3_PID:$MNJ_S4_PID:$MNJ_S5_PID"
+      if [ "$_mnj_slots_after" != "$_mnj_slots_before" ]; then
+        _mnj_wait_idx=0
+        _mnj_prog_ms=1000
+      fi
+      if [ "$_mnj_prog_ms" -ge 1000 ]; then
+        mnj_pool_progress
+        _mnj_prog_ms=0
+      fi
+      case "$_mnj_wait_idx" in
+        0|1) _mnj_step_us=250000; _mnj_step_ms=250 ;;
+        2) _mnj_step_us=500000; _mnj_step_ms=500 ;;
+        *) _mnj_step_us=1000000; _mnj_step_ms=1000 ;;
+      esac
+      if [ "$_mnj_step_ms" -lt 1000 ] && [ -n "$_mnj_usleep" ] && "$_mnj_usleep" "$_mnj_step_us" 2>/dev/null; then
+        _mnj_wait_idx=$((_mnj_wait_idx + 1))
+        _mnj_prog_ms=$((_mnj_prog_ms + _mnj_step_ms))
+      else
+        [ "$_mnj_step_ms" -lt 1000 ] && _mnj_usleep=""
+        sleep 1
+        _mnj_wait_idx=3
+        _mnj_prog_ms=$((_mnj_prog_ms + 1000))
+      fi
+    fi
   done
   mnj_pool_progress
   MNJ_POOL_ACTIVE=0

@@ -394,4 +394,116 @@ if merv_settings_reconcile_read; then
 fi
 pass malformed-state-fails-closed
 
+# Q: capture reuses validated current digests from successful normalization
+# without duplicate digest calls, rejects stale/invalid current vars, handles
+# normalize rc=1/rc=2 fail-closed, and preserves fresh finish verification.
+CAP_ROOT="$ROOT/capture-reuse"
+CAP_BASE="$CAP_ROOT/addon"
+mkdir -p "$CAP_ROOT/state" "$CAP_BASE" || fail capture-reuse-root
+cp -R "$BASE_DIR/settings" "$CAP_BASE/settings" || fail capture-reuse-libs
+cat > "$CAP_BASE/settings/settings.json" <<'EOF'
+{
+  "General": {
+    "AUTO_SYNC_SETTINGS": "1"
+  },
+  "Nodes": {
+    "NODE1": "192.0.2.10",
+    "NODE1_ROLE": "aimesh"
+  },
+  "VLAN": {
+    "VLAN_01": "10"
+  }
+}
+EOF
+MERV_BASE="$CAP_BASE" \
+MERV_STATE_ROOT="$CAP_ROOT/state" \
+MERV_SETTINGS_RECONCILE_FILE="$CAP_ROOT/state/settings_reconcile.state" \
+SYNC_HELPERS="$SYNC_HELPERS" \
+CAP_ROOT="$CAP_ROOT" \
+sh -c '
+  set -eu
+  . "$MERV_BASE/settings/var_settings.sh"
+  . "$MERV_BASE/settings/lib_json.sh"
+  . "$MERV_BASE/settings/lib_settings_reconcile.sh"
+  . "$SYNC_HELPERS"
+  WARN_LOG="$CAP_ROOT/warn.log"
+  SD_LOG="$CAP_ROOT/sd.log"
+  ND_LOG="$CAP_ROOT/nd.log"
+  : > "$WARN_LOG"; : > "$SD_LOG"; : > "$ND_LOG"
+  warn() { printf "%s\n" "$*" >> "$WARN_LOG"; }
+
+  merv_settings_reconcile_normalize_current publish || exit 11
+  merv_settings_reconcile_read || exit 12
+  expected_sd="$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST"
+  expected_nd="$MERV_SETTINGS_RECONCILE_NODE_LIST_DIGEST"
+
+  # Wrap real digest helpers to count exact invocations.
+  eval "_real_sd() { $(sed -n "/^merv_settings_node_sync_digest() {/,/^}/p" "$MERV_BASE/settings/lib_json.sh" | sed "1d;\$d"); }"
+  eval "_real_nd() { $(sed -n "/^merv_node_list_digest() {/,/^}/p" "$MERV_BASE/settings/lib_json.sh" | sed "1d;\$d"); }"
+  merv_settings_node_sync_digest() { printf "1\n" >> "$SD_LOG"; _real_sd "$@"; }
+  merv_node_list_digest() { printf "1\n" >> "$ND_LOG"; _real_nd "$@"; }
+
+  DRY_RUN=no
+  SYNC_RECONCILE_ACTIVE=0
+  SYNC_RECONCILE_VERIFIED=0
+  MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS="md5:stale-before-capture"
+  MERV_SETTINGS_RECONCILE_CURRENT_NODES="cksum:999.9"
+  MERV_SETTINGS_RECONCILE_QUARANTINED="/tmp/stale-quarantine"
+  sync_settings_reconcile_capture || exit 13
+  test "$SYNC_RECONCILE_ACTIVE" = 1 || exit 14
+  test "$SYNC_RECONCILE_SETTINGS_DIGEST" = "$expected_sd" || exit 15
+  test "$SYNC_RECONCILE_CURRENT_NODE_LIST_DIGEST" = "$expected_nd" || exit 16
+  test "$(wc -l < "$SD_LOG" | tr -d " ")" = 1 || exit 17
+  test "$(wc -l < "$ND_LOG" | tr -d " ")" = 1 || exit 18
+  ! grep -q "quarantined" "$WARN_LOG" || exit 19
+  merv_settings_reconcile_read || exit 20
+  test "$MERV_SETTINGS_RECONCILE_STATUS" = running || exit 21
+
+  # Fresh post-sync verification must still recompute both digests.
+  SYNC_RECONCILE_VERIFIED=1
+  sync_settings_reconcile_finish || exit 22
+  test "$(wc -l < "$SD_LOG" | tr -d " ")" = 2 || exit 23
+  test "$(wc -l < "$ND_LOG" | tr -d " ")" = 2 || exit 24
+  test ! -e "$MERV_SETTINGS_RECONCILE_FILE" || exit 25
+
+  # Re-publish pending marker for injected failure / fallback checks.
+  merv_settings_reconcile_publish "$expected_sd" "$expected_nd" pending 0 0 || exit 26
+
+  # Injected normalize failure (rc=1) must warn and stay inactive.
+  : > "$WARN_LOG"
+  SYNC_RECONCILE_ACTIVE=0
+  MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS="$expected_sd"
+  MERV_SETTINGS_RECONCILE_CURRENT_NODES="$expected_nd"
+  merv_settings_reconcile_normalize_current() { return 1; }
+  sync_settings_reconcile_capture || exit 27
+  test "$SYNC_RECONCILE_ACTIVE" = 0 || exit 28
+  grep -q "could not be normalized" "$WARN_LOG" || exit 29
+  merv_settings_reconcile_read || exit 30
+  test "$MERV_SETTINGS_RECONCILE_STATUS" = pending || exit 31
+
+  # Injected normalize rc=2 (absent marker) must return inactive without digest calls.
+  : > "$SD_LOG"; : > "$ND_LOG"
+  SYNC_RECONCILE_ACTIVE=0
+  merv_settings_reconcile_normalize_current() { return 2; }
+  sync_settings_reconcile_capture || exit 32
+  test "$SYNC_RECONCILE_ACTIVE" = 0 || exit 33
+  test "$(wc -l < "$SD_LOG" | tr -d " ")" = 0 || exit 34
+  test "$(wc -l < "$ND_LOG" | tr -d " ")" = 0 || exit 35
+
+  # Invalid current tokens from normalization must fall back to fresh digest helpers.
+  : > "$SD_LOG"; : > "$ND_LOG"
+  SYNC_RECONCILE_ACTIVE=0
+  merv_settings_reconcile_normalize_current() {
+    MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS="md5:bad token"
+    MERV_SETTINGS_RECONCILE_CURRENT_NODES="cksum:bad token"
+    return 0
+  }
+  sync_settings_reconcile_capture || exit 36
+  test "$SYNC_RECONCILE_ACTIVE" = 1 || exit 37
+  test "$(wc -l < "$SD_LOG" | tr -d " ")" = 1 || exit 38
+  test "$(wc -l < "$ND_LOG" | tr -d " ")" = 1 || exit 39
+  test "$SYNC_RECONCILE_CURRENT_NODE_LIST_DIGEST" = "$expected_nd" || exit 40
+' || { _cap_rc=$?; fail "capture-reuse-and-fallback-contract rc=$_cap_rc"; }
+pass capture-reuse-and-fallback-contract
+
 printf 'SETTINGS_CONVERGENCE_CONTRACT_OK\n'

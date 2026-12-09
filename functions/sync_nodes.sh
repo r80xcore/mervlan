@@ -166,17 +166,31 @@ sync_settings_reconcile_capture() {
     # This action already owns the normal global action serialization. Repair
     # stale topology metadata or quarantine/rebuild malformed metadata here,
     # never from the periodic observer without that ownership.
-    merv_settings_reconcile_normalize_current existing
-    _ssrc_normalize_rc=$?
+    MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS=""
+    MERV_SETTINGS_RECONCILE_CURRENT_NODES=""
+    MERV_SETTINGS_RECONCILE_QUARANTINED=""
+    _ssrc_normalize_rc=0
+    merv_settings_reconcile_normalize_current existing || _ssrc_normalize_rc=$?
     case "$_ssrc_normalize_rc" in
-        0|2) ;;
+        0) ;;
+        2) return 0 ;;
         *) warn -c vlan "Sync: settings convergence metadata could not be normalized"; return 0 ;;
     esac
     [ -z "${MERV_SETTINGS_RECONCILE_QUARANTINED:-}" ] || \
         warn -c vlan "Sync: malformed settings convergence metadata was quarantined and rebuilt from current settings"
     merv_settings_reconcile_read || return 0
-    _ssrc_settings=$(merv_settings_node_sync_digest "$SETTINGS_FILE" 2>/dev/null || printf '')
-    _ssrc_nodes=$(merv_node_list_digest 2>/dev/null || printf '')
+    # Reuse the current authoritative digests computed by successful
+    # normalization under this same action lock; fall back to fresh computation
+    # if a value is absent or fails token validation. Never substitute persisted
+    # marker values for current digests.
+    _ssrc_settings="${MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS:-}"
+    _ssrc_nodes="${MERV_SETTINGS_RECONCILE_CURRENT_NODES:-}"
+    if [ -z "$_ssrc_settings" ] || ! merv_settings_reconcile_token_valid "$_ssrc_settings"; then
+        _ssrc_settings=$(merv_settings_node_sync_digest "$SETTINGS_FILE" 2>/dev/null || printf '')
+    fi
+    if [ -z "$_ssrc_nodes" ] || ! merv_settings_reconcile_token_valid "$_ssrc_nodes"; then
+        _ssrc_nodes=$(merv_node_list_digest 2>/dev/null || printf '')
+    fi
     [ -n "$_ssrc_settings" ] && [ -n "$_ssrc_nodes" ] || return 0
     [ "$_ssrc_settings" = "$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST" ] || return 0
     SYNC_RECONCILE_GENERATION="$MERV_SETTINGS_RECONCILE_GENERATION"

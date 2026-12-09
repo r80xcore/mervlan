@@ -26,9 +26,13 @@ This release focuses on resolving regressions introduced in v0.53.28, while impr
 - NODE Apply Preparation: Consolidated remote readiness, directory preparation, and Manager launch operations, reducing authenticated SSH sessions from seven to five during preparation and launch*⁶.
 - Settings-only Sync: Combined settings transfer and integrity verification into a single remote operation, eliminating a separate SSH verification session while preserving verified staging and activation.
 - SSH Host-Key Preflight: 2.5× faster*⁷ in real NODE connection testing, reducing median probe time from 2.5 seconds to 1.0 second through bounded, condition-based waiting and faster process cleanup.
+- NODE Worker-Pool Processing: Reduced redundant progress reporting and introduced adaptive polling for faster worker completion detection and queued job dispatch. Native benchmarks showed approximately 6–29% lower pool execution times*¹⁰ while retaining complete process identity verification, timeout handling, and cleanup safeguards.
+- Settings Reconciliation: Eliminated redundant settings and node-list digest calculations during synchronization startup, reducing reconciliation capture time by approximately 31–34%*¹¹ while preserving fresh final verification and generation integrity.
 - VLAN Manager: Cumulative optimizations reduced MAIN Manager execution from approximately 149 seconds to 102 seconds (32% less time)*⁸.
-- Parallel Apply: Cumulative optimizations reduced complete Apply time from approximately 281 seconds to 229 seconds (19% less time)*⁸, including post-Apply observation and client collection.
-- Save and Automatic NODE Sync: Cumulative optimizations reduced the observed complete operation from approximately 89 seconds to 44 seconds (51% less time)*⁸. Settings-only Sync itself now takes approximately 25–26 seconds, compared with earlier runs of 30–32 seconds.
+- Parallel Apply: Cumulative optimizations reduced complete Apply time from approximately 281 seconds to 211 seconds (25% runtime reduction)*⁸, including post-Apply observation and client collection.
+- Save and Automatic NODE Sync: Cumulative optimizations reduced the observed complete operation from approximately 89 seconds to 43 seconds (52% runtime reduction)*⁸. Settings-only Sync itself now takes approximately 24–28 seconds, compared with earlier observed runs of 30–32 seconds.
+- Full Sync: Cumulative optimizations reduced complete Full Sync time from approximately 69 seconds to 61 seconds (12% runtime reduction)*⁸.
+- Boot Manager: Cumulative optimizations reduced Boot Manager execution from approximately 177 seconds to 132 seconds (25% runtime reduction)*⁸.
 
 All optimizations retain existing validation, security checks, inventory freshness requirements, compatibility, and data integrity safeguards.
 
@@ -161,9 +165,13 @@ All optimizations retain existing validation, security checks, inventory freshne
 
 *⁷ Median of three alternating original/candidate real Dropbear host-key probe comparisons on ASUS ZenWiFi XT8 with one configured NODE. All returned host-key tuples matched exactly. The improvement applies to the host-key probe, not the entire SSH connection or Sync operation.
 
-*⁸ Observed live operation timings on ASUS ZenWiFi XT8 with one wired AiMesh NODE. These are cumulative, approximate results from development checkpoints, not controlled attribution to an individual optimization. Sync invocation and background activity may differ between runs. Actual improvements depend on hardware, configuration, node count, wireless restart behavior, and concurrent activity.
+*⁸ Observed live operation timings on ASUS ZenWiFi XT8 with one wired AiMesh NODE. These are cumulative, approximate observed live timings, distinct from controlled component benchmarks and not attributable to any single optimization. Sync invocation and background activity may differ between runs. Actual improvements depend on hardware, configuration, node count, wireless restart behavior, and concurrent activity.
 
 *⁹ Update, Emergency Repair, and Recovery include additional integrity checks, safety mechanisms, and runtime verification. Operation times may vary, and some operations may take longer than in previous releases. These changes prioritize system stability, configuration integrity, and reliable operation across MAIN and all configured nodes.
+
+*¹⁰ Isolated native XT8 worker-pool benchmarks, using three paired repetitions of four synthetic workloads covering single, queued, parallel, and long-running workers. Median execution times improved by approximately 6–29%, with 40–78% fewer progress callbacks. CPU consumption varied by workload. These measurements do not represent complete Apply or Sync operation timings.
+
+*¹¹ Isolated native XT8 reconciliation capture benchmarks using three paired repetitions with one and two configured nodes. Median capture times improved from 2.58 to 1.78 seconds and from 3.09 to 2.04 seconds respectively. The measurements cover reconciliation capture, not the complete synchronization startup or Save-to-Sync transition.
 
 ################ END OF CURRENT CHANGELOG
 
