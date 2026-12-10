@@ -5,6 +5,22 @@ set -u
 BASE_DIR=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 TEST_ROOT="${TMPDIR:-/tmp}/mervlan_tmp/selftest.mac-refresh-wait.$$"
 
+# Route nested production `sh` calls through the requested interpreter.
+case "${1:-}" in
+  dash|busybox)
+    _shell_path=$(command -v "$1") || exit 1
+    mkdir -p "$TEST_ROOT/bin" || exit 1
+    if [ "$1" = busybox ]; then
+      printf '#!/bin/sh\nexec "%s" ash "$@"\n' "$_shell_path" >"$TEST_ROOT/bin/sh"
+    else
+      printf '#!/bin/sh\nexec "%s" "$@"\n' "$_shell_path" >"$TEST_ROOT/bin/sh"
+    fi
+    chmod 700 "$TEST_ROOT/bin/sh" || exit 1
+    PATH="$TEST_ROOT/bin:$PATH"
+    export PATH
+    ;;
+esac
+
 cleanup() {
   rm -rf "$TEST_ROOT"
 }
@@ -91,6 +107,7 @@ set -u
 _action=${1:-status}
 _trace="$MERV_TEST_ROOT/worker.trace"
 _attempt_file="$MERV_TEST_ROOT/attempts"
+printf '%s\n' "$_action" >>"$MERV_TEST_ROOT/worker.initializations"
 
 _run_attempt() {
   _attempt=0
@@ -173,6 +190,21 @@ case "$_action" in
     : >"$MERV_TEST_ROOT/collection.requested"
     exit 0
     ;;
+  request-wait)
+    [ "${2:-}" = 2 ] && [ "${3:-}" = snapshot-reset ] && \
+      [ "${4:-}" = collect ] || exit 2
+    printf 'request-wait %s %s %s\n' "$2" "$3" "$4" >>"$_trace"
+    if [ "${MERV_WORKER_SCENARIO:-immediate}" = request-failure ]; then
+      printf 'request failed\n' >>"$_trace"
+      exit 76
+    fi
+    : >"$MERV_TEST_ROOT/snapshot.requested"
+    : >"$MERV_TEST_ROOT/collection.requested"
+    printf 'snapshot_requested=1 collection_requested=1\n'
+    printf 'live observation output\n'
+    _run_wait "$2"
+    exit $?
+    ;;
   run)
     _run_attempt
     exit $?
@@ -214,10 +246,33 @@ run_case() {
 
   [ "$_rc" -eq "$_expected_rc" ] || \
     fail "$_scenario returned $_rc, expected $_expected_rc (see $_case_root/output)"
-  assert_contains "request snapshot-reset collect" "$_case_root/worker.trace"
+  assert_contains "request-wait 2 snapshot-reset collect" "$_case_root/worker.trace"
+  [ "$(wc -l <"$_case_root/worker.initializations")" -eq 2 ] || \
+    fail "$_scenario initialized more than one coordinator plus status"
+  [ "$(sed -n '1p' "$_case_root/worker.initializations")" = request-wait ] || \
+    fail "$_scenario did not use one combined coordinator invocation"
+  [ "$(sed -n '2p' "$_case_root/worker.initializations")" = status ] || \
+    fail "$_scenario omitted the final status read"
   [ -f "$_case_root/snapshot.requested" ] || fail "snapshot request was not published"
   [ -f "$_case_root/collection.requested" ] || fail "collection request was not published"
+  assert_contains 'live observation output' "$_case_root/output"
 }
+
+setup_case request_failure
+_request_failure_rc=0
+MERV_BASE="$TEST_ROOT/request_failure" \
+  MERV_TEST_ROOT="$TEST_ROOT/request_failure" \
+  MERV_WORKER_SCENARIO=request-failure \
+  MERV_OBS_AUTOSTART_WAIT_SEC=2 \
+  sh "$TEST_ROOT/request_failure/functions/mac_refresh.sh" \
+  >"$TEST_ROOT/request_failure/output" 2>&1 || _request_failure_rc=$?
+[ "$_request_failure_rc" -eq 1 ] || fail "request failure returned $_request_failure_rc, expected 1"
+assert_contains 'failed to publish observation generations' "$TEST_ROOT/request_failure/action.log"
+[ ! -f "$TEST_ROOT/request_failure/snapshot.requested" ] || fail 'failed request published snapshot generation'
+[ "$(wc -l <"$TEST_ROOT/request_failure/worker.initializations")" -eq 1 ] || \
+  fail 'failed request launched a separate wait or status process'
+
+printf '%s\n' 'PASS: request failure remains distinct from observation execution failure'
 
 run_case immediate immediate 0
 assert_contains 'success' "$TEST_ROOT/immediate/progress-final"
@@ -249,5 +304,9 @@ assert_contains 'failure' "$TEST_ROOT/genuine_failure/progress-final"
 assert_contains 'run-wait 2' "$TEST_ROOT/genuine_failure/worker.trace"
 assert_contains 'run attempt=1 rc=1' "$TEST_ROOT/genuine_failure/worker.trace"
 [ ! -f "$TEST_ROOT/genuine_failure/snapshot.completed" ] || fail "failed run completed snapshot unexpectedly"
+assert_contains 'deferred/failed (rc=1); pending generation retained' "$TEST_ROOT/genuine_failure/action.log"
+
+_failed_snapshot_line=$(line_number 'progress-fail' "$TEST_ROOT/genuine_failure/timeline")
+[ -n "$_failed_snapshot_line" ] || fail 'execution failure did not terminally fail progress'
 
 printf '%s\n' 'MAC_REFRESH_WAIT_CONTRACT_OK'

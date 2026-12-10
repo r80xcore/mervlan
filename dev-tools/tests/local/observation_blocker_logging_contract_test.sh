@@ -76,6 +76,17 @@ setup_case() {
     fail "unable to copy observation worker for $_sc_name"
   chmod 700 "$_sc_root/functions/post_apply_worker.sh" ||
     fail "unable to mark observation worker executable for $_sc_name"
+  cp "$BASE_DIR/functions/mac_refresh.sh" "$_sc_root/functions/mac_refresh.sh" ||
+    fail "unable to copy MAC refresh entrypoint for $_sc_name"
+  chmod 700 "$_sc_root/functions/mac_refresh.sh" ||
+    fail "unable to mark MAC refresh entrypoint executable for $_sc_name"
+  cat >"$_sc_root/functions/ssh_trust_action.sh" <<'EOF'
+#!/bin/sh
+printf '%s\n' trust-probe >>"$MERV_TEST_ROOT/timeline"
+exit 0
+EOF
+  chmod 700 "$_sc_root/functions/ssh_trust_action.sh" ||
+    fail "unable to mark trust probe fixture executable for $_sc_name"
 
   cat >"$_sc_root/settings/var_settings.sh" <<'EOF'
 VAR_SETTINGS_LOADED=1
@@ -86,6 +97,7 @@ LIB_IDENTITY_LOADED=1
 LIB_OWNER_LOCK_LOADED=1
 LIB_MERVQT_LOADED=1
 LIB_UPDATE_STATE_LOADED=1
+LIB_ACTION_PROGRESS_LOADED=1
 LIB_SSID_FILTER_LOADED=1
 LIB_MAC_SHIELD_SNAPSHOT_LOADED=1
 LIB_PROGRESS_LOADED=1
@@ -111,6 +123,16 @@ export MERV_DHCP_HOLD_TEST_ROOT MERV_DHCP_HOLD_STATE_ROOT
 export SETTINGS_FILE HW_SETTINGS_FILE MAX_SSIDS MERV_NODE_ID
 export MERV_PROGRESS_TOKEN
 
+merv_progress_update() {
+  printf 'progress-update %s %s\n' "$6" "$9" >>"$MERV_TEST_ROOT/timeline"
+}
+
+merv_action_progress_init() { :; }
+merv_action_progress_phase() { :; }
+merv_action_progress_update() { :; }
+merv_action_progress_complete() { :; }
+merv_action_progress_fail() { :; }
+
 info() {
   if [ "${1:-}" = '-c' ]; then
     shift 2
@@ -118,8 +140,8 @@ info() {
   printf '[INFO] %s\n' "$*" >>"$MERV_TEST_ROOT/observation.log"
   printf '%s\n' "$*" >>"$MERV_TEST_ROOT/timeline"
 }
-warn() { :; }
-error() { :; }
+warn() { printf '[WARN] %s\n' "$*" >>"$MERV_TEST_ROOT/observation.log"; }
+error() { printf '[ERROR] %s\n' "$*" >>"$MERV_TEST_ROOT/observation.log"; }
 
 merv_cap_ssids() { printf '%s\n' "$1"; }
 ssid_filter_init() { :; }
@@ -142,6 +164,10 @@ merv_lock_state() {
 
 merv_owner_lock_acquire() {
   _mola_lock=$1
+  if [ "$_mola_lock" = "$MERV_TEST_ROOT/observation/request.lock" ] &&
+     [ "${MERV_TEST_SCENARIO:-}" = manual-request-failure ]; then
+    return 1
+  fi
   if [ "$_mola_lock" = "$MERV_TEST_ROOT/observation/worker.lock" ] &&
      [ -f "$MERV_TEST_ROOT/worker-busy" ]; then
     return 1
@@ -156,6 +182,7 @@ merv_owner_lock_release() {
   rmdir "$1" 2>/dev/null || return 1
   if [ "$1" = "$MERV_OBSERVATION_ROOT/request.lock" ]; then
     case "${MERV_TEST_SCENARIO:-}" in
+      manual) printf '%s\n' request-published >>"$MERV_TEST_ROOT/timeline" ;;
       maintenance-after-request) : >"$MERV_TEST_ROOT/update-active" ;;
       fresh-target)
         if grep -Fqx 'collection_requested_generation=1' "$MERV_OBSERVATION_ROOT/request.state"; then
@@ -203,7 +230,8 @@ EOF
 #!/bin/sh
 printf '%s\n' snapshot-action >>"$MERV_TEST_ROOT/timeline"
 printf 'snapshot-reset=%s\n' "$OBS_SNAPSHOT_RESET_CURRENT" >>"$MERV_TEST_ROOT/timeline"
-exit 0
+sleep "${MERV_TEST_SNAPSHOT_DELAY:-0}"
+exit "${MERV_TEST_SNAPSHOT_RC:-0}"
 EOF
   cat >"$_sc_root/collection_cmd" <<'EOF'
 #!/bin/sh
@@ -237,8 +265,11 @@ run_worker() {
   MERV_TEST_ROOT="$_rw_root" \
   MERV_TEST_SLEEP_SCENARIO="${MERV_TEST_SLEEP_SCENARIO:-}" \
   MERV_TEST_SCENARIO="${MERV_TEST_SCENARIO:-}" \
+  MERV_TEST_SNAPSHOT_DELAY="${MERV_TEST_SNAPSHOT_DELAY:-0}" \
+  MERV_TEST_SNAPSHOT_RC="${MERV_TEST_SNAPSHOT_RC:-0}" \
   MERV_TEST_ROLE="${MERV_TEST_ROLE:-}" \
   MERV_TEST_PROGRESS_TOKEN="${MERV_TEST_PROGRESS_TOKEN:-}" \
+  MERV_MAC_REFRESH_PROGRESS="${MERV_MAC_REFRESH_PROGRESS:-0}" \
   MERV_OBS_NO_AUTOSTART="${MERV_TEST_NO_AUTOSTART:-1}" \
   MERV_OBS_SNAPSHOT_CMD="$_rw_root/snapshot_cmd" \
   MERV_OBS_COLLECTION_CMD="$_rw_collection" \
@@ -257,6 +288,107 @@ run_rc() {
     fail "$_rr_root $* returned $_rr_actual, expected $_rr_expected"
   fi
 }
+
+run_manual_refresh() {
+  _rmr_root=$1 _rmr_wait=$2 _rmr_delay=$3 _rmr_snapshot_rc=$4
+  _rmr_scenario=${5:-manual}
+  _rmr_rc=0
+  MERV_BASE="$_rmr_root" \
+  MERV_TEST_ROOT="$_rmr_root" \
+  MERV_TEST_ROLE=main \
+  MERV_TEST_SCENARIO="$_rmr_scenario" \
+  MERV_TEST_PROGRESS_TOKEN=manual-token \
+  MERV_TEST_SNAPSHOT_DELAY="$_rmr_delay" \
+  MERV_TEST_SNAPSHOT_RC="$_rmr_snapshot_rc" \
+  MERV_OBS_AUTOSTART_WAIT_SEC="$_rmr_wait" \
+  MERV_OBS_SNAPSHOT_CMD="$_rmr_root/snapshot_cmd" \
+  MERV_OBS_COLLECTION_CMD="$_rmr_root/collection_cmd" \
+    sh "$_rmr_root/functions/mac_refresh.sh" >"$_rmr_root/manual.output" 2>&1 || _rmr_rc=$?
+  printf '%s\n' "$_rmr_rc" >"$_rmr_root/manual.rc"
+}
+
+if [ "${2:-}" = focused ]; then
+  setup_case manual-snapshot-success
+  _root="$TEST_ROOT/manual-snapshot-success"
+  run_manual_refresh "$_root" 5 2 0
+  [ "$(cat "$_root/manual.rc")" -eq 0 ] || fail 'manual snapshot success returned failure'
+  [ "$(awk '{print $1}' "$_root/initializations")" = "$(printf 'status\nrequest-wait\nrun\nstatus')" ] || \
+    fail 'manual refresh did not use one combined coordinator plus its independent worker and status read'
+  [ "$(awk '{print $2}' "$_root/initializations" | sort -u | wc -l)" -eq 4 ] || \
+    fail 'manual entrypoint, combined coordinator, independent worker, and status did not use separate processes'
+  _published_line=$(line_number request-published "$_root/timeline")
+  _preflight_line=$(line_number 'progress-update preflight 15' "$_root/timeline")
+  [ -n "$_published_line" ] && [ -n "$_preflight_line" ] && \
+    [ "$_preflight_line" -gt "$_published_line" ] || \
+    fail '15% worker-start progress did not follow successful request publication'
+  assert_contains 'MAC Refresh: rebuilding MAC Shield snapshot' "$_root/observation.log"
+  _duration=$(sed -n 's/^.*MAC Refresh: MAC Shield snapshot completed (\([0-9][0-9]*\)s).*$/\1/p' \
+    "$_root/observation.log")
+  case "$_duration" in ''|*[!0-9]*) fail "snapshot elapsed duration was not measured: $_duration" ;; esac
+  [ "$_duration" -ge 2 ] || fail "snapshot elapsed duration $_duration did not include the two-second execution"
+  _start_line=$(line_number 'MAC Refresh: rebuilding MAC Shield snapshot' "$_root/timeline")
+  _exec_line=$(line_number snapshot-action "$_root/timeline")
+  [ "$((_exec_line - _start_line))" -eq 1 ] || fail 'snapshot start log was not at its execution boundary'
+  _complete_line=$(line_number 'MAC Refresh: MAC Shield snapshot completed' "$_root/timeline")
+  _collect_line=$(line_number collection-action "$_root/timeline")
+  [ -n "$_complete_line" ] && [ -n "$_collect_line" ] && \
+    [ "$_complete_line" -lt "$_collect_line" ] || fail 'snapshot completion log did not precede collection'
+  printf '%s\n' 'PASS: manual snapshot logs actual execution and measured elapsed duration'
+
+  setup_case manual-request-failure
+  _root="$TEST_ROOT/manual-request-failure"
+  run_manual_refresh "$_root" 5 0 0 manual-request-failure
+  [ "$(cat "$_root/manual.rc")" -eq 1 ] || fail 'request publication failure returned the wrong status'
+  assert_contains 'failed to publish observation generations' "$_root/observation.log"
+  assert_not_contains request-published "$_root/timeline"
+  assert_not_contains 'progress-update preflight 15' "$_root/timeline"
+  [ "$(awk '{print $1}' "$_root/initializations")" = "$(printf 'status\nrequest-wait')" ] || \
+    fail 'request failure launched a worker or final status coordinator'
+  printf '%s\n' 'PASS: request failure keeps the 15% stage unpublished'
+
+  setup_case manual-snapshot-failure
+  _root="$TEST_ROOT/manual-snapshot-failure"
+  run_manual_refresh "$_root" 5 0 1
+  [ "$(cat "$_root/manual.rc")" -eq 1 ] || fail 'snapshot failure returned the wrong status'
+  assert_contains 'MAC Refresh: rebuilding MAC Shield snapshot' "$_root/observation.log"
+  assert_not_contains 'MAC Refresh: MAC Shield snapshot completed' "$_root/observation.log"
+  assert_contains 'MAC Refresh: deferred/failed (rc=1)' "$_root/observation.log"
+  assert_not_contains collection-action "$_root/timeline"
+  printf '%s\n' 'PASS: failed snapshot logs its start but no successful completion'
+
+  setup_case manual-snapshot-deferred
+  _root="$TEST_ROOT/manual-snapshot-deferred"
+  mkdir "$_root/config-locks/mervlan_manager.lock" || fail 'could not install deferral lock'
+  run_manual_refresh "$_root" 0 0 0
+  [ "$(cat "$_root/manual.rc")" -eq 75 ] || fail 'deferred snapshot returned the wrong status'
+  assert_not_contains 'MAC Refresh: rebuilding MAC Shield snapshot' "$_root/observation.log"
+  assert_not_contains 'MAC Refresh: MAC Shield snapshot completed' "$_root/observation.log"
+  assert_contains 'MAC Refresh: deferred/failed (rc=75)' "$_root/observation.log"
+  assert_not_contains snapshot-action "$_root/timeline"
+  printf '%s\n' 'PASS: deferred snapshot logs no execution or completion'
+
+  setup_case background-snapshot
+  _root="$TEST_ROOT/background-snapshot"
+  MERV_MAC_REFRESH_PROGRESS=0 run_rc 0 "$_root" request snapshot
+  MERV_MAC_REFRESH_PROGRESS=0 run_rc 0 "$_root" run
+  assert_not_contains 'MAC Refresh: rebuilding MAC Shield snapshot' "$_root/observation.log"
+  assert_not_contains 'MAC Refresh: MAC Shield snapshot completed' "$_root/observation.log"
+  printf '%s\n' 'PASS: background snapshot logging remains unchanged'
+
+  setup_case focused-node
+  _root="$TEST_ROOT/focused-node"
+  MERV_TEST_ROLE=1 MERV_OBS_CLIENT_ROUTER=192.0.2.11 \
+    run_rc 0 "$_root" request-wait 3 collect
+  [ "$(awk '{print $1}' "$_root/initializations")" = "$(printf 'request-wait\nrun')" ] || \
+    fail 'NODE request-wait did not retain an independent run worker'
+  [ "$(awk '{print $2}' "$_root/initializations" | sort -u | wc -l)" -eq 2 ] || \
+    fail 'NODE combined request-wait reused one coordinator process'
+  assert_contains 'collection:collect_local_clients.sh:192.0.2.11:192.0.2.11:' "$_root/timeline"
+  printf '%s\n' 'PASS: NODE combined request-wait behavior is preserved'
+
+  printf '%s\n' 'FOCUSED_OBSERVATION_CASES_OK'
+  exit 0
+fi
 
 # Use the observation fixture's shell routing and locks with the real MAIN
 # snapshot, trust records and collector. Only hardware and remote I/O are fake.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # ============================================================================
-# - File: mac_refresh.sh || version="0.23"
+# - File: mac_refresh.sh || version="0.25"
 # - Purpose: Request a destructive-safe MAC reset snapshot and client refresh.
 # ============================================================================
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -61,21 +61,21 @@ fi
 info -c cli,vlan "MAC Refresh: requesting reset snapshot and client collection"
 merv_action_progress_update prepare 0 0 10 \
   "Queuing MAC Shield rebuild and client collection..."
-if ! MERV_OBS_NO_AUTOSTART=1 sh "$WORKER" request snapshot-reset collect >/dev/null 2>&1; then
+
+MERV_OBS_NO_AUTOSTART=1 sh "$WORKER" request-wait \
+  "${MERV_OBS_AUTOSTART_WAIT_SEC:-120}" snapshot-reset collect
+_rc=$?
+if [ "$_rc" -eq 76 ]; then
   error -c cli,vlan "MAC Refresh: failed to publish observation generations"
   exit 1
 fi
 
-merv_action_progress_update preflight 0 0 15 \
-  "Starting MAC Shield observation worker..."
-if sh "$WORKER" run-wait "${MERV_OBS_AUTOSTART_WAIT_SEC:-120}"; then
+if [ "$_rc" -eq 0 ]; then
   _status=$(sh "$WORKER" status 2>/dev/null | tr '\n' ';' | sed 's/;*$//')
   info -c cli,vlan "MAC Refresh: complete - ${_status:-observation generations complete}"
   merv_action_progress_update finish 1 1 98 \
     "Finalizing MAC Shield refresh..."
   exit 0
-else
-  _rc=$?
 fi
 
 _status=$(sh "$WORKER" status 2>/dev/null | tr '\n' ';' | sed 's/;*$//')

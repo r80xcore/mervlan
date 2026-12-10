@@ -1,9 +1,17 @@
 #!/bin/sh
 # ============================================================================
-# - File: post_apply_worker.sh || version="0.9"
+# - File: post_apply_worker.sh || version="0.11"
 # - Purpose: Serialize and coalesce post-apply MAC snapshots/client collection.
 # ============================================================================
 : "${MERV_BASE:=/jffs/addons/mervlan}"
+OBS_ACTION="${1:-status}"
+obs_request_wait_request_failure() {
+  _orwfr_rc="$1"
+  if [ "$OBS_ACTION" = request-wait ] && [ "${MERV_MAC_REFRESH_PROGRESS:-0}" = 1 ]; then
+    return 76
+  fi
+  return "$_orwfr_rc"
+}
 if { [ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -z "${LOG_SETTINGS_LOADED:-}" ]; } || \
    { [ -z "${VAR_SETTINGS_LOADED:-}" ] && [ -n "${LOG_SETTINGS_LOADED:-}" ]; }; then
   unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_JSON_LOADED LIB_MERVQT_LOADED
@@ -13,10 +21,19 @@ fi
 [ -n "${LOG_SETTINGS_LOADED:-}" ] || . "$MERV_BASE/settings/log_settings.sh"
 [ -n "${LIB_JSON_LOADED:-}" ] || . "$MERV_BASE/settings/lib_json.sh"
 [ -n "${LIB_ACTION_ACK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_ack.sh" 2>/dev/null || :
-[ -n "${LIB_IDENTITY_LOADED:-}" ] || . "$MERV_BASE/settings/lib_identity.sh" 2>/dev/null || exit 75
-[ -n "${LIB_OWNER_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_owner_lock.sh" 2>/dev/null || exit 75
+[ -n "${LIB_IDENTITY_LOADED:-}" ] || . "$MERV_BASE/settings/lib_identity.sh" 2>/dev/null || {
+  obs_request_wait_request_failure 75
+  exit $?
+}
+[ -n "${LIB_OWNER_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_owner_lock.sh" 2>/dev/null || {
+  obs_request_wait_request_failure 75
+  exit $?
+}
 [ -n "${LIB_MERVQT_LOADED:-}" ] || . "$MERV_BASE/settings/lib_mervqt.sh"
-[ -n "${LIB_UPDATE_STATE_LOADED:-}" ] || . "$MERV_BASE/settings/lib_update_state.sh" 2>/dev/null || exit 75
+[ -n "${LIB_UPDATE_STATE_LOADED:-}" ] || . "$MERV_BASE/settings/lib_update_state.sh" 2>/dev/null || {
+  obs_request_wait_request_failure 75
+  exit $?
+}
 [ -n "${LIB_SSID_FILTER_LOADED:-}" ] || . "$MERV_BASE/settings/lib_ssid_filter.sh"
 [ -n "${LIB_MAC_SHIELD_SNAPSHOT_LOADED:-}" ] || . "$MERV_BASE/settings/mac_shield_snapshot.sh" 2>/dev/null || true
 [ -n "${LIB_PROGRESS_LOADED:-}" ] || [ ! -f "$MERV_BASE/settings/lib_progress.sh" ] || . "$MERV_BASE/settings/lib_progress.sh" 2>/dev/null || :
@@ -45,8 +62,14 @@ obs_update_admit() {
   fi
 }
 
-OBS_ACTION="${1:-status}"
-[ "$OBS_ACTION" = status ] || obs_update_admit || exit $?
+if [ "$OBS_ACTION" != status ]; then
+  obs_update_admit
+  _obs_admit_rc=$?
+  if [ "$_obs_admit_rc" -ne 0 ]; then
+    obs_request_wait_request_failure "$_obs_admit_rc"
+    exit $?
+  fi
+fi
 OBS_ROOT="${MERV_OBSERVATION_ROOT:-$LOCKDIR/observation}"
 OBS_STATE="$OBS_ROOT/request.state"
 OBS_WORKER_LOCK="$OBS_ROOT/worker.lock"
@@ -298,19 +321,42 @@ obs_collection_failure_notice() {
 }
 
 obs_snapshot_run() {
+  _osr_manual=0
+  _osr_started=
+  if [ "${MERV_MAC_REFRESH_PROGRESS:-0}" = 1 ]; then
+    _osr_manual=1
+    _osr_started=$(date +%s 2>/dev/null || :)
+    case "$_osr_started" in ''|*[!0-9]*) _osr_started= ;; esac
+    info -c cli,vlan "MAC Refresh: rebuilding MAC Shield snapshot"
+  fi
+
   if [ -n "${MERV_OBS_SNAPSHOT_CMD:-}" ]; then
     "$MERV_OBS_SNAPSHOT_CMD"
-    return $?
+    _osr_rc=$?
+  else
+    type merv_mac_snapshot >/dev/null 2>&1 || return 1
+    if [ "${OBS_SNAPSHOT_RESET_CURRENT:-0}" = 1 ]; then
+      MERV_MAC_SNAPSHOT_RESET=1
+      MERV_MAC_SNAPSHOT_ALLOW_EMPTY=1
+      MERV_MAC_SNAPSHOT_FORCE_RELOAD=1
+      export MERV_MAC_SNAPSHOT_RESET MERV_MAC_SNAPSHOT_ALLOW_EMPTY MERV_MAC_SNAPSHOT_FORCE_RELOAD
+    fi
+    merv_mac_snapshot "$@"
+    _osr_rc=$?
+    if [ "$_osr_rc" -eq 0 ]; then
+      case "${MERV_MAC_LAST_STATUS:-}" in changed|reloaded|unchanged|empty) ;; *) _osr_rc=1 ;; esac
+    fi
   fi
-  type merv_mac_snapshot >/dev/null 2>&1 || return 1
-  if [ "${OBS_SNAPSHOT_RESET_CURRENT:-0}" = 1 ]; then
-    MERV_MAC_SNAPSHOT_RESET=1
-    MERV_MAC_SNAPSHOT_ALLOW_EMPTY=1
-    MERV_MAC_SNAPSHOT_FORCE_RELOAD=1
-    export MERV_MAC_SNAPSHOT_RESET MERV_MAC_SNAPSHOT_ALLOW_EMPTY MERV_MAC_SNAPSHOT_FORCE_RELOAD
+
+  if [ "$_osr_rc" -eq 0 ] && [ "$_osr_manual" -eq 1 ] && [ -n "$_osr_started" ]; then
+    _osr_finished=$(date +%s 2>/dev/null || :)
+    case "$_osr_finished" in ''|*[!0-9]*) _osr_finished= ;; esac
+    if [ -n "$_osr_finished" ] && [ "$_osr_finished" -ge "$_osr_started" ] 2>/dev/null; then
+      _osr_elapsed=$((_osr_finished - _osr_started))
+      info -c cli,vlan "MAC Refresh: MAC Shield snapshot completed (${_osr_elapsed}s)"
+    fi
   fi
-  merv_mac_snapshot "$@" || return $?
-  case "${MERV_MAC_LAST_STATUS:-}" in changed|reloaded|unchanged|empty) return 0 ;; *) return 1 ;; esac
+  return "$_osr_rc"
 }
 
 obs_collection_run() {
@@ -690,10 +736,23 @@ obs_run_wait() {
 obs_request_wait() {
   _orq_wait="${1:-}"
   # Require decimal seconds without an octal prefix or oversized operand.
-  case "$_orq_wait" in ''|*[!0-9]*|0?*) return 2 ;; esac
-  [ "$_orq_wait" -le 2147483647 ] 2>/dev/null || return 2
+  case "$_orq_wait" in
+    ''|*[!0-9]*|0?*) obs_request_wait_request_failure 2; return $? ;;
+  esac
+  if ! [ "$_orq_wait" -le 2147483647 ] 2>/dev/null; then
+    obs_request_wait_request_failure 2
+    return $?
+  fi
   shift
-  obs_request "$@" || return $?
+  obs_request "$@"
+  _orq_request_rc=$?
+  if [ "$_orq_request_rc" -ne 0 ]; then
+    obs_request_wait_request_failure "$_orq_request_rc"
+    return $?
+  fi
+  if [ "${MERV_MAC_REFRESH_PROGRESS:-0}" = 1 ]; then
+    obs_mac_refresh_progress preflight 15 "Starting MAC Shield observation worker..."
+  fi
   # Recheck admission after publishing, where the split wait used to start.
   obs_update_admit || return $?
   obs_run_wait "$_orq_wait"
@@ -708,7 +767,12 @@ obs_status() {
   if [ -d "$OBS_WORKER_LOCK" ]; then printf 'worker=active\n'; else printf 'worker=idle\n'; fi
 }
 
-obs_init || exit $?
+obs_init
+_obs_init_rc=$?
+if [ "$_obs_init_rc" -ne 0 ]; then
+  obs_request_wait_request_failure "$_obs_init_rc"
+  exit $?
+fi
 case "$OBS_ACTION" in
   request) shift; obs_request "$@" ;;
   request-wait) shift; obs_request_wait "$@" ;;
