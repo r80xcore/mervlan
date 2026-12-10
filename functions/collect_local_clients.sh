@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: collect_local_clients.sh || version="0.50"            #
+#                - File: collect_local_clients.sh || version="0.51"            #
 # ============================================================================ #
 # - Purpose:    Collect VLAN→client info via bridge FDB (MAC-only) on local    #
 #               node so it can be collected by collect_clients.sh.             #
@@ -61,9 +61,9 @@ NODE_IP="${3:-}"
 # Whether to attempt reverse-DNS lookup for MAC addresses (disabled by default)
 RESOLVE_HOSTNAMES="${RESOLVE_HOSTNAMES:-0}"
 
-# Number of retries when reading bridge FDB (retry if incomplete read)
+# Number of FDB sampling rounds (repeat in case a read is incomplete)
 FDB_RETRIES="${FDB_RETRIES:-2}"
-# Sleep duration (seconds) between FDB read retry attempts
+# Sleep duration (seconds) between FDB sampling rounds
 FDB_RETRY_SLEEP="${FDB_RETRY_SLEEP:-1}"
 
 # Cleanup handler for temp files on exit/interrupt
@@ -239,32 +239,14 @@ type init_trunk_detection >/dev/null 2>&1 || init_trunk_detection() {
 }
 
 # ============================================================================ #
-# collect_macs_for_bridge                                                      #
-# Query bridge FDB and extract non-local (learned) MAC addresses together with #
-# the bridge port number and FDB ageing timer they were learned on. Retry      #
-# multiple times in case FDB is incomplete on first read. Per MAC the freshest #
-# observation (smallest ageing timer) wins. Output lines: "mac port_no age".   #
+# finalize_macs_for_bridge                                                     #
+# Deduplicate the accumulated FDB observations and sort by MAC. The freshest   #
+# observation wins, with equal ages keeping the first observation.             #
+# Output lines: "mac port_no age".                                              #
 # ============================================================================ #
-collect_macs_for_bridge() {
-  local bridge="$1"
-  local out="$2"
-  local i=0
-  local tmp
-  # Temporary file for accumulating MACs across retries
-  tmp="${out}.tmp"
-  info -c vlan "collect_local_clients: collecting bridge='$bridge' out='$out' tmp='$tmp'"
-  # Initialize temporary file as empty
-  : > "$tmp"
-  # Retry loop: collect FDB multiple times to handle transient reads
-  while [ $i -lt "$FDB_RETRIES" ]; do
-    # brctl showmacs format: port_no mac_addr is_local age_in_secs
-    # Keep only non-local (learned) entries; emit "mac port_no age".
-    brctl showmacs "$bridge" 2>/dev/null \
-      | awk '$3=="no"{printf "%s %s %s\n", tolower($2), $1, $4}' >> "$tmp"
-    i=$((i+1))
-    # Sleep between retries if more attempts remain
-    [ $i -lt "$FDB_RETRIES" ] && sleep "$FDB_RETRY_SLEEP"
-  done
+finalize_macs_for_bridge() {
+  local out="$1"
+  local tmp="${out}.tmp"
   # Deduplicate by MAC keeping the freshest (smallest ageing timer) observation,
   # preserving the port number that observation was learned on.
   awk '{
@@ -490,15 +472,30 @@ OWN_FILTERED=0
 build_own_mac_exclude "$OWN_MACS_FILE"
 
 # ============================================================================ #
-# PASS 1: Gather MACs per bridge                                               #
-# For each VLAN bridge, collect non-local MACs and store in per-bridge file.   #
+# PASS 1: Gather MACs in rounds and finalize per bridge                        #
+# Read each bridge once per round with one full delay between rounds.          #
 # ============================================================================ #
 for BR in $BR_LIST; do
-  # Per-bridge MAC list file (will be deduplicated within collect_macs_for_bridge)
   MACS_FILE="$COLLECTDIR/mac_${BR}.lst"
   info -c vlan "collect_local_clients: bridge=$BR macs_file='$MACS_FILE'"
-  # Collect MACs from this bridge's FDB with retries
-  collect_macs_for_bridge "$BR" "$MACS_FILE"
+  info -c vlan "collect_local_clients: collecting bridge='$BR' out='$MACS_FILE' tmp='${MACS_FILE}.tmp'"
+  : > "${MACS_FILE}.tmp"
+done
+
+FDB_ROUND=0
+while [ -n "$BR_LIST" ] && [ "$FDB_ROUND" -lt "$FDB_RETRIES" ]; do
+  for BR in $BR_LIST; do
+    # brctl showmacs format: port_no mac_addr is_local age_in_secs
+    # Keep only non-local (learned) entries; emit "mac port_no age".
+    brctl showmacs "$BR" 2>/dev/null \
+      | awk '$3=="no"{printf "%s %s %s\n", tolower($2), $1, $4}' >> "$COLLECTDIR/mac_${BR}.lst.tmp"
+  done
+  FDB_ROUND=$((FDB_ROUND + 1))
+  [ "$FDB_ROUND" -lt "$FDB_RETRIES" ] && sleep "$FDB_RETRY_SLEEP"
+done
+
+for BR in $BR_LIST; do
+  finalize_macs_for_bridge "$COLLECTDIR/mac_${BR}.lst"
 done
 
 # ============================================================================ #
