@@ -6,6 +6,7 @@ set -u
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 SOURCE="$ROOT/functions/collect_clients.sh"
+TEST_SHELL="${1:-sh}"
 TMP_ROOT=${TMPDIR:-/tmp}/mervlan-client-timeout-hierarchy.$$
 FAKE_BASE="$TMP_ROOT/addon"
 umask 077
@@ -60,19 +61,12 @@ extract_default_assignment() {
     ' "$SOURCE"
 }
 
-extract_remote_run_wait() {
-    awk '
-        /^[[:space:]]*remote_cmd=.*run-wait/ {
-            _occ_line=$0
-            _occurrences=gsub(/run-wait/, "&", _occ_line)
-            count += _occurrences
-            if (_occurrences != 1) invalid=1
-            _token=$0
-            sub(/^.*run-wait[[:space:]]+/, "", _token)
-            split(_token, _parts, /[[:space:]]+/)
-            _token=_parts[1]
-            if (_token !~ /^[0-9][0-9]*$/) invalid=1
-            else if (count == 1) result=_token
+extract_remote_wait() {
+    awk -v action="$1" '
+        $1 == "sh" && $3 == action {
+            count++
+            if ($4 !~ /^[0-9][0-9]*$/) invalid=1
+            else result=$4
         }
         END {
             if (count != 1 || invalid || result == "") exit 1
@@ -81,7 +75,8 @@ extract_remote_run_wait() {
     ' "$SOURCE"
 }
 
-REMOTE_WAIT=$(extract_remote_run_wait) || fail 'remote run-wait source contract is missing, malformed, or ambiguous'
+REMOTE_WAIT=$(extract_remote_wait request-wait) || fail 'combined wait source contract is missing, malformed, or ambiguous'
+LEGACY_WAIT=$(extract_remote_wait run-wait) || fail 'split wait source contract is missing, malformed, or ambiguous'
 SSH_TIMEOUT=$(extract_integer_assignment NODE_RESULT_SSH_TIMEOUT) ||
     fail 'NODE_RESULT_SSH_TIMEOUT source contract is missing, malformed, or ambiguous'
 POOL_TIMEOUT=$(extract_default_assignment WAIT_TIMEOUT COLLECT_WAIT_TIMEOUT) ||
@@ -89,13 +84,14 @@ POOL_TIMEOUT=$(extract_default_assignment WAIT_TIMEOUT COLLECT_WAIT_TIMEOUT) ||
 MAIN_TIMEOUT=$(extract_default_assignment MAIN_TIMEOUT COLLECT_MAIN_TIMEOUT) ||
     fail 'MAIN_TIMEOUT source contract is missing, malformed, or ambiguous'
 [ "$REMOTE_WAIT" -eq 120 ] || fail "remote run-wait default is $REMOTE_WAIT, expected 120"
+[ "$LEGACY_WAIT" -eq "$REMOTE_WAIT" ] || fail "split wait $LEGACY_WAIT differs from combined wait $REMOTE_WAIT"
 [ "$SSH_TIMEOUT" -eq 150 ] || fail "collection SSH default is $SSH_TIMEOUT, expected 150"
 [ "$POOL_TIMEOUT" -eq 180 ] || fail "node worker default is $POOL_TIMEOUT, expected 180"
 [ "$MAIN_TIMEOUT" -eq 90 ] || fail "MAIN timeout default is $MAIN_TIMEOUT, expected 90"
 [ "$REMOTE_WAIT" -lt "$SSH_TIMEOUT" ] || fail 'remote wait is not below collection SSH timeout'
 [ "$SSH_TIMEOUT" -lt "$POOL_TIMEOUT" ] || fail 'collection SSH timeout is not below node worker timeout'
-printf 'PASS source hierarchy run-wait=%s ssh=%s worker=%s main=%s with 120<150<180\n' \
-    "$REMOTE_WAIT" "$SSH_TIMEOUT" "$POOL_TIMEOUT" "$MAIN_TIMEOUT"
+printf 'PASS source hierarchy request-wait=%s run-wait=%s ssh=%s worker=%s main=%s with 120<150<180\n' \
+    "$REMOTE_WAIT" "$LEGACY_WAIT" "$SSH_TIMEOUT" "$POOL_TIMEOUT" "$MAIN_TIMEOUT"
 
 cat > "$FAKE_BASE/settings/var_settings.sh" <<'EOF'
 VAR_SETTINGS_LOADED=1
@@ -222,8 +218,13 @@ run_collection() {
     : > "$SSH_KEY"
     : > "$SSH_PUBKEY"
     COLLECTION_PREVIOUS_HASH=$(cksum "$TEST_RUNTIME/results/vlan_clients.json" | awk '{print $1 ":" $2}')
+    case "$TEST_SHELL" in
+        busybox) set -- busybox ash "$SOURCE" ;;
+        dash) set -- dash "$SOURCE" ;;
+        *) set -- sh "$SOURCE" ;;
+    esac
     if [ "$_cth_mode" = delayed ]; then
-        sh "$ROOT/functions/collect_clients.sh" > "$TEST_RUNTIME/collector.out" 2>&1 &
+        "$@" > "$TEST_RUNTIME/collector.out" 2>&1 &
         COLLECTION_PID=$!
         _cth_seen=0
         _cth_tick=0
@@ -249,7 +250,7 @@ run_collection() {
         wait "$COLLECTION_PID"
         COLLECTION_RC=$?
     else
-        if sh "$ROOT/functions/collect_clients.sh" > "$TEST_RUNTIME/collector.out" 2>&1; then
+        if "$@" > "$TEST_RUNTIME/collector.out" 2>&1; then
             COLLECTION_RC=0
         else
             COLLECTION_RC=$?
@@ -266,8 +267,8 @@ assert_contains "$TEST_TRACE" 'timeout=150 mode=delayed' \
     'delayed NODE did not receive the 150s SSH timeout'
 assert_contains "$TEST_TRACE" 'post_apply_worker.sh' \
     'delayed NODE did not receive the observation worker command'
-assert_contains "$TEST_TRACE" 'run-wait 120' \
-    'delayed NODE did not receive run-wait 120'
+assert_contains "$TEST_TRACE" 'request-wait 120 collect' \
+    'delayed NODE did not receive request-wait 120 collect'
 assert_contains "$TEST_TRACE" 'symbolic-duration=46s scaled-duration=1s' \
     'delayed NODE fixture did not exercise the scaled busy interval'
 assert_contains "$TEST_RUNTIME/results/vlan_clients.json" '"router":"NODE-delayed"' \

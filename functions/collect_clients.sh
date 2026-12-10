@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: collect_clients.sh || version="0.56"                  #
+#                - File: collect_clients.sh || version="0.58"                  #
 # ============================================================================ #
 # - Purpose:    Orchestrate collection of VLAN bridges and client MAC          # 
 #               addresses from main and nodes to be stored in JSON format      #
@@ -383,9 +383,19 @@ collect_from_node() {
   # This prevents the main cluster merge from bypassing/overlapping the node's
   # own snapshot or health-cron collection worker.
   # Keep the remote artifact's router identity equal to the configured IP.
-  # The environment is exported once for both request and run-wait because the
-  # coordinator executes the local collector only during the latter command.
-  remote_cmd="export MERV_OBS_CLIENT_ROUTER='$configured_ip'; MERV_OBS_NO_AUTOSTART=1 sh '$MERV_BASE/functions/post_apply_worker.sh' request collect >/dev/null 2>&1 && sh '$MERV_BASE/functions/post_apply_worker.sh' run-wait 120 >/dev/null 2>&1 && cat $COLLECTDIR/clients_local.json"
+  # Select the installed dispatch arm before publishing any request.
+  remote_cmd="obs_worker='$MERV_BASE/functions/post_apply_worker.sh'
+[ -f \"\$obs_worker\" ] || exit 2
+export MERV_OBS_CLIENT_ROUTER='$configured_ip'
+if grep -q '^[[:space:]]*request-wait)' \"\$obs_worker\"; then
+  sh \"\$obs_worker\" request-wait 120 collect
+elif grep -q '^[[:space:]]*request)' \"\$obs_worker\" &&
+     grep -q '^[[:space:]]*run-wait)' \"\$obs_worker\"; then
+  MERV_OBS_NO_AUTOSTART=1 sh \"\$obs_worker\" request collect &&
+    sh \"\$obs_worker\" run-wait 120
+else
+  exit 2
+fi >/dev/null 2>&1 && cat '$COLLECTDIR/clients_local.json'"
   
   _result_tmp="${MERV_NODE_JOB_DIR:-$COLLECTDIR}/remote_result.$$"
   result=""

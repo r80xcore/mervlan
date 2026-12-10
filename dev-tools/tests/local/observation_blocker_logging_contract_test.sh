@@ -91,6 +91,7 @@ LIB_MAC_SHIELD_SNAPSHOT_LOADED=1
 LIB_PROGRESS_LOADED=1
 
 : "${MERV_TEST_ROOT:?}"
+printf '%s %s\n' "${1:-status}" "$$" >>"$MERV_TEST_ROOT/initializations"
 TMPDIR="$MERV_TEST_ROOT/tmp"
 LOCKDIR="$MERV_TEST_ROOT/locks"
 RESULTDIR="$MERV_TEST_ROOT/results"
@@ -102,8 +103,8 @@ MERV_DHCP_HOLD_STATE_ROOT="$MERV_TEST_ROOT/dhcp"
 SETTINGS_FILE="$MERV_TEST_ROOT/settings/settings.json"
 HW_SETTINGS_FILE="$MERV_TEST_ROOT/settings/hw.json"
 MAX_SSIDS=1
-MERV_NODE_ID=main
-MERV_PROGRESS_TOKEN=""
+MERV_NODE_ID=${MERV_TEST_ROLE:-main}
+MERV_PROGRESS_TOKEN=${MERV_TEST_PROGRESS_TOKEN:-}
 export TMPDIR LOCKDIR RESULTDIR MERV_OBSERVATION_ROOT
 export MERV_OBSERVATION_CONFIG_LOCKDIR MERV_DHCP_HOLD_TEST_MODE
 export MERV_DHCP_HOLD_TEST_ROOT MERV_DHCP_HOLD_STATE_ROOT
@@ -122,7 +123,9 @@ error() { :; }
 
 merv_cap_ssids() { printf '%s\n' "$1"; }
 ssid_filter_init() { :; }
-merv_update_mutation_blocked() { return 1; }
+merv_update_mutation_blocked() { [ -f "$MERV_TEST_ROOT/update-active" ]; }
+merv_mac_is_main() { [ "$MERV_NODE_ID" = main ]; }
+merv_node_list_digest() { printf '%s\n' cksum:1.2; }
 merv_identity_nonce_next() {
   MERV_IDENTITY_NONCE="fixture.$$"
   return 0
@@ -151,7 +154,28 @@ merv_owner_lock_acquire() {
 
 merv_owner_lock_release() {
   rmdir "$1" 2>/dev/null || return 1
+  if [ "$1" = "$MERV_OBSERVATION_ROOT/request.lock" ]; then
+    case "${MERV_TEST_SCENARIO:-}" in
+      maintenance-after-request) : >"$MERV_TEST_ROOT/update-active" ;;
+      fresh-target)
+        if grep -Fqx 'collection_requested_generation=1' "$MERV_OBSERVATION_ROOT/request.state"; then
+          sed -e 's/^collection_requested_generation=1$/collection_requested_generation=2/' \
+            -e 's/^collection_completed_generation=0$/collection_completed_generation=1/' \
+            "$MERV_OBSERVATION_ROOT/request.state" >"$MERV_TEST_ROOT/concurrent.state" &&
+            command mv "$MERV_TEST_ROOT/concurrent.state" "$MERV_OBSERVATION_ROOT/request.state"
+        fi
+        ;;
+    esac
+  fi
   return 0
+}
+
+mv() {
+  if [ "${MERV_TEST_SCENARIO:-}" = publish-failure ] &&
+     [ "$2" = "$MERV_OBSERVATION_ROOT/request.state" ]; then
+    return 1
+  fi
+  command mv "$@"
 }
 
 sleep() {
@@ -168,6 +192,8 @@ sleep() {
       printf 'collection_requested_generation=0\n'
       printf 'collection_completed_generation=0\n'
     } >"$MERV_TEST_ROOT/observation/request.state"
+  elif [ "${MERV_TEST_SCENARIO:-}" = fresh-target ]; then
+    rm -f "$MERV_TEST_ROOT/worker-busy"
   fi
   command sleep "$@"
 }
@@ -176,13 +202,28 @@ EOF
   cat >"$_sc_root/snapshot_cmd" <<'EOF'
 #!/bin/sh
 printf '%s\n' snapshot-action >>"$MERV_TEST_ROOT/timeline"
+printf 'snapshot-reset=%s\n' "$OBS_SNAPSHOT_RESET_CURRENT" >>"$MERV_TEST_ROOT/timeline"
 exit 0
 EOF
   cat >"$_sc_root/collection_cmd" <<'EOF'
 #!/bin/sh
+[ ! -d "$MERV_OBSERVATION_ROOT/request.lock" ] || exit 91
+[ -d "$MERV_OBSERVATION_ROOT/worker.lock" ] || exit 92
 printf '%s\n' collection-action >>"$MERV_TEST_ROOT/timeline"
+printf 'collection:%s:%s:%s:%s\n' "${0##*/}" "${2:-}" "${3:-}" \
+  "${MERV_OBS_TRUST_GATE_DIGEST:-}" >>"$MERV_TEST_ROOT/timeline"
+case "${MERV_TEST_SCENARIO:-}" in
+  collection-failure) exit 1 ;;
+  TERM|INT)
+    worker=$(awk '$1 == "run" { print $2 }' "$MERV_TEST_ROOT/initializations")
+    kill -s "$MERV_TEST_SCENARIO" "$worker" || exit 93
+    ;;
+esac
 exit 0
 EOF
+  cp "$_sc_root/collection_cmd" "$_sc_root/functions/collect_clients.sh" &&
+    cp "$_sc_root/collection_cmd" "$_sc_root/functions/collect_local_clients.sh" ||
+    fail "unable to install role-specific collection fixtures for $_sc_name"
   chmod 700 "$_sc_root/snapshot_cmd" "$_sc_root/collection_cmd" ||
     fail "unable to mark observation fixtures executable for $_sc_name"
 }
@@ -190,12 +231,17 @@ EOF
 run_worker() {
   _rw_root=$1
   shift
+  _rw_collection="$_rw_root/collection_cmd"
+  [ -z "${MERV_TEST_ROLE:-}" ] || _rw_collection=""
   MERV_BASE="$_rw_root" \
   MERV_TEST_ROOT="$_rw_root" \
   MERV_TEST_SLEEP_SCENARIO="${MERV_TEST_SLEEP_SCENARIO:-}" \
-  MERV_OBS_NO_AUTOSTART=1 \
+  MERV_TEST_SCENARIO="${MERV_TEST_SCENARIO:-}" \
+  MERV_TEST_ROLE="${MERV_TEST_ROLE:-}" \
+  MERV_TEST_PROGRESS_TOKEN="${MERV_TEST_PROGRESS_TOKEN:-}" \
+  MERV_OBS_NO_AUTOSTART="${MERV_TEST_NO_AUTOSTART:-1}" \
   MERV_OBS_SNAPSHOT_CMD="$_rw_root/snapshot_cmd" \
-  MERV_OBS_COLLECTION_CMD="$_rw_root/collection_cmd" \
+  MERV_OBS_COLLECTION_CMD="$_rw_collection" \
     sh "$_rw_root/functions/post_apply_worker.sh" "$@"
 }
 
@@ -438,5 +484,139 @@ done
 run_worker "$_root" status | grep -Fxq 'collection requested=0 completed=0 pending=0' ||
   fail 'cron requested client collection'
 printf '%s\n' 'PASS: repeated cron dispatch settled all snapshot generations with two snapshot calls'
+
+exercise_request_wait() (
+  scenario=$1 mode=$2
+  setup_case "$scenario-$mode"
+  root="$TEST_ROOT/$scenario-$mode"
+  wait_sec=3 request_rc=0 terminal_rc=0 completed=1 requested=1
+  set -- collect
+  case "$scenario" in
+    healthy-node)
+      export MERV_TEST_ROLE=1 MERV_OBS_CLIENT_ROUTER=192.0.2.11
+      ;;
+    healthy-main)
+      export MERV_TEST_ROLE=main MERV_TEST_PROGRESS_TOKEN=fixture
+      export MERV_OBS_TRUST_GATE_EPOCH=123 MERV_OBS_TRUST_GATE_DIGEST=cksum:9.9
+      printf '#!/bin/sh\nprintf "trust-probe\\n" >>"$MERV_TEST_ROOT/timeline"\n' \
+        >"$root/functions/ssh_trust_action.sh" || fail 'cannot install trust probe fixture'
+      ;;
+    pending)
+      run_rc 0 "$root" request snapshot collect
+      set -- snapshot-reset snapshot collect
+      completed=2 requested=2
+      ;;
+    fresh-target)
+      : >"$root/worker-busy"
+      completed=2 requested=2
+      ;;
+    retry|expiry)
+      mkdir "$root/config-locks/mervlan_manager.lock" || fail 'cannot install configuration blocker'
+      if [ "$scenario" = retry ]; then
+        MERV_TEST_SLEEP_SCENARIO=clear-blocker-after-defer
+      else
+        wait_sec=2 terminal_rc=75 completed=0
+      fi
+      ;;
+    publish-failure) request_rc=2 terminal_rc=2 requested=0 completed=0 ;;
+    collection-failure) terminal_rc=1 completed=0 ;;
+    maintenance-before-request)
+      : >"$root/update-active"
+      request_rc=75 terminal_rc=75 requested=0 completed=0
+      ;;
+    maintenance-after-request) terminal_rc=75 completed=0 ;;
+    TERM) terminal_rc=143 completed=0 ;;
+    INT) terminal_rc=130 completed=0 ;;
+  esac
+  MERV_TEST_SCENARIO=$scenario
+  : >"$root/initializations"
+  : >"$root/timeline"
+  if [ "$mode" = split ]; then
+    run_rc "$request_rc" "$root" request "$@"
+    [ "$request_rc" != 0 ] || run_rc "$terminal_rc" "$root" run-wait "$wait_sec"
+  else
+    MERV_TEST_NO_AUTOSTART=0 run_rc "$terminal_rc" "$root" request-wait "$wait_sec" "$@"
+  fi
+  [ ! -d "$root/observation/request.lock" ] && [ ! -d "$root/observation/worker.lock" ] ||
+    fail "$scenario $mode retained lock ownership"
+  if [ "$requested" = 0 ]; then
+    [ ! -e "$root/observation/request.state" ] || fail "$scenario $mode published a request"
+    [ "$(wc -l <"$root/initializations")" -eq 1 ] || fail "$scenario $mode launched a wait or worker"
+  else
+    assert_contains "collection_requested_generation=$requested" "$root/observation/request.state"
+    assert_contains "collection_completed_generation=$completed" "$root/observation/request.state"
+  fi
+  case "$scenario" in
+    healthy-node|healthy-main)
+      if [ "$mode" = split ]; then
+        expected=$(printf 'request\nrun-wait\nrun')
+      else
+        expected=$(printf 'request-wait\nrun')
+      fi
+      [ "$(awk '{print $1}' "$root/initializations")" = "$expected" ] &&
+        [ "$(awk '{print $2}' "$root/initializations" | sort -u | wc -l)" -eq "$(wc -l <"$root/initializations")" ] ||
+        fail "$scenario $mode did not initialize the expected distinct coordinator processes"
+      if [ "$scenario" = healthy-main ]; then
+        assert_contains trust-probe "$root/timeline"
+        assert_contains 'collection:collect_clients.sh:::cksum:9.9' "$root/timeline"
+      else
+        assert_contains 'collection:collect_local_clients.sh:192.0.2.11:192.0.2.11:' "$root/timeline"
+      fi
+      ;;
+    pending)
+      [ "$(grep -Fxc snapshot-action "$root/timeline")" -eq 1 ] &&
+        [ "$(grep -Fxc collection-action "$root/timeline")" -eq 1 ] &&
+        [ "$(line_number snapshot-action "$root/timeline")" -lt "$(line_number collection-action "$root/timeline")" ] &&
+        [ ! -e "$root/observation/snapshot.reset.generation" ] || fail "$mode did not coalesce snapshot and collection"
+      assert_contains 'snapshot-reset=1' "$root/timeline"
+      assert_contains 'snapshot_completed_generation=3' "$root/observation/request.state"
+      ;;
+    fresh-target|retry|expiry)
+      [ "$(grep -c '^run ' "$root/initializations")" -ge 2 ] || fail "$scenario $mode did not retry"
+      if [ "$scenario" = expiry ]; then
+        assert_contains 'blocked by VLAN manager' "$root/timeline"
+        assert_not_contains collection-action "$root/timeline"
+      fi
+      ;;
+    collection-failure)
+      set -- "$root/observation/faults/collection-1-"*
+      [ "$#" -eq 1 ] && [ -f "$1" ] || fail "$mode did not record the collection fault"
+      ;;
+    maintenance-after-request)
+      assert_contains 'Update maintenance is active' "$root/worker.output"
+      assert_not_contains 'run ' "$root/initializations"
+      ;;
+  esac
+)
+
+for _scenario in healthy-node healthy-main pending fresh-target retry expiry publish-failure \
+  collection-failure maintenance-before-request maintenance-after-request TERM INT; do
+  exercise_request_wait "$_scenario" split && exercise_request_wait "$_scenario" combined || exit 1
+  _split_state="$TEST_ROOT/$_scenario-split/observation/request.state"
+  _combined_state="$TEST_ROOT/$_scenario-combined/observation/request.state"
+  if [ -e "$_split_state" ] || [ -e "$_combined_state" ]; then
+    cmp -s "$_split_state" "$_combined_state" || fail "$_scenario diverged from split observation state"
+  fi
+  if [ "$_scenario" != expiry ]; then
+    cmp -s "$TEST_ROOT/$_scenario-split/timeline" "$TEST_ROOT/$_scenario-combined/timeline" ||
+      fail "$_scenario diverged from split execution order"
+  fi
+  printf 'PASS: request-wait matches split for %s\n' "$_scenario"
+done
+printf '%s\n' 'PASS: healthy MAIN and NODE each initialize 3 split processes versus 2 combined'
+
+setup_case invalid-request-wait
+_root="$TEST_ROOT/invalid-request-wait"
+run_rc 1 "$_root" request
+run_rc 1 "$_root" request collect bogus
+run_rc 2 "$_root" request-wait
+for _bad_wait in '' -1 08 1s 2147483648; do
+  run_rc 2 "$_root" request-wait "$_bad_wait" collect
+done
+run_rc 1 "$_root" request-wait 1
+run_rc 1 "$_root" request-wait 1 collect bogus
+[ ! -e "$_root/observation/request.state" ] || fail 'invalid arguments published a generation'
+assert_not_contains 'run ' "$_root/initializations"
+printf '%s\n' 'PASS: invalid request-wait arguments stop before publication or worker launch'
 
 printf '%s\n' 'OBSERVATION_BLOCKER_LOGGING_CONTRACT_OK'

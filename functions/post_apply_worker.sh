@@ -1,6 +1,6 @@
 #!/bin/sh
 # ============================================================================
-# - File: post_apply_worker.sh || version="0.6"
+# - File: post_apply_worker.sh || version="0.7"
 # - Purpose: Serialize and coalesce post-apply MAC snapshots/client collection.
 # ============================================================================
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -38,16 +38,15 @@ fi
 ssid_filter_init "${MERV_NODE_ID:-none}"
 export MAX_SSIDS MERV_NODE_ID
 
+obs_update_admit() {
+  if merv_update_mutation_blocked; then
+    printf '%s\n' 'Observation request refused: Update maintenance is active' >&2
+    return 75
+  fi
+}
+
 OBS_ACTION="${1:-status}"
-case "$OBS_ACTION" in
-  status) : ;;
-  *)
-    if merv_update_mutation_blocked; then
-      printf '%s\n' 'Observation request refused: Update maintenance is active' >&2
-      exit 75
-    fi
-    ;;
-esac
+[ "$OBS_ACTION" = status ] || obs_update_admit || exit $?
 OBS_ROOT="${MERV_OBSERVATION_ROOT:-$LOCKDIR/observation}"
 OBS_STATE="$OBS_ROOT/request.state"
 OBS_WORKER_LOCK="$OBS_ROOT/worker.lock"
@@ -134,6 +133,9 @@ obs_trust_gate_grant() {
     cksum:[0-9]*.[0-9]*|md5:[0-9A-Fa-f][0-9A-Fa-f]*) ;;
     *) return 1 ;;
   esac
+  # A split request's grant cannot reach the subsequent run-wait. Keep the
+  # combined wait's inherited grant context the same as in the split path.
+  [ "$OBS_ACTION" != request-wait ] || return 0
   MERV_OBS_TRUST_GATE_EPOCH="$_otg_now"
   MERV_OBS_TRUST_GATE_DIGEST="$_otg_digest"
   export MERV_OBS_TRUST_GATE_EPOCH MERV_OBS_TRUST_GATE_DIGEST
@@ -500,7 +502,6 @@ obs_collection_trust_gate() {
 }
 
 obs_request() {
-  shift
   [ "$#" -gt 0 ] || return 1
   _or_needs_collection=0
   for _or_kind in "$@"; do
@@ -545,7 +546,7 @@ obs_request() {
   obs_lock_release "$OBS_REQUEST_LOCK" "$_or_nonce" || return 2
   [ "$_or_rc" -eq 0 ] || return "$_or_rc"
   printf 'snapshot_requested=%s collection_requested=%s\n' "$OBS_SR" "$OBS_CR"
-  if [ "${MERV_OBS_NO_AUTOSTART:-0}" != 1 ]; then
+  if [ "$OBS_ACTION" = request ] && [ "${MERV_OBS_NO_AUTOSTART:-0}" != 1 ]; then
     # Requests often arrive before the manager releases its mutation lock.
     # A one-shot worker correctly deferred in that state, but nothing retried
     # it afterward and the generation remained pending until another event.
@@ -669,6 +670,18 @@ obs_run_wait() {
   return 75
 }
 
+obs_request_wait() {
+  _orq_wait="${1:-}"
+  # Require decimal seconds without an octal prefix or oversized operand.
+  case "$_orq_wait" in ''|*[!0-9]*|0?*) return 2 ;; esac
+  [ "$_orq_wait" -le 2147483647 ] 2>/dev/null || return 2
+  shift
+  obs_request "$@" || return $?
+  # Recheck admission after publishing, where the split wait used to start.
+  obs_update_admit || return $?
+  obs_run_wait "$_orq_wait"
+}
+
 obs_status() {
   obs_state_load
   printf 'snapshot requested=%s completed=%s pending=%s\n' \
@@ -680,9 +693,10 @@ obs_status() {
 
 obs_init || exit $?
 case "$OBS_ACTION" in
-  request) obs_request "$@" ;;
+  request) shift; obs_request "$@" ;;
+  request-wait) shift; obs_request_wait "$@" ;;
   run) obs_run ;;
   run-wait) obs_run_wait "${2:-120}" ;;
   status) obs_status ;;
-  *) printf 'Usage: %s request snapshot|collect [...] | run | run-wait [seconds] | status\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s request snapshot|collect [...] | request-wait seconds snapshot|collect [...] | run | run-wait [seconds] | status\n' "$0" >&2; exit 2 ;;
 esac
