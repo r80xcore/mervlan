@@ -50,8 +50,8 @@ merv_node_resolve_endpoint() { printf '%s\n' "$2"; }
 merv_ssh_precheck() { printf 'precheck\n' >> "$TRACE"; return 0; }
 merv_ssh_exec() {
   case "$3" in
-    *node-not-provisioned*|*node-control-plane-incomplete*|*node-ready*)
-      printf 'readiness:%s\n' "$REMOTE_MODE" >> "$TRACE"
+    *node-prepared*)
+      printf 'prepare:%s\n' "$REMOTE_MODE" >> "$TRACE"
       printf '%s\n' "$REMOTE_MODE"
       return 0
       ;;
@@ -82,14 +82,13 @@ run_case() {
     node-not-provisioned|node-control-plane-incomplete)
       [ "$_rn_rc" -ne 0 ] || fail "$_rn_mode was accepted"
       [ "$(grep -c '^precheck$' "$TRACE" 2>/dev/null || :)" -eq 1 ] || fail "$_rn_mode did not precheck"
-      [ "$(grep -c '^readiness:' "$TRACE" 2>/dev/null || :)" -eq 1 ] || fail "$_rn_mode did not perform readiness check"
+      [ "$(grep -c '^prepare:' "$TRACE" 2>/dev/null || :)" -eq 1 ] || fail "$_rn_mode did not attempt preparation"
       ! grep -qE '^(mkdir|stream-db|stream-override|reload)$' "$TRACE" || fail "$_rn_mode mutated the node"
       ;;
-    node-ready)
+    node-prepared)
       [ "$_rn_rc" -eq 0 ] || fail "ready node push failed"
       expected='precheck
-readiness:node-ready
-mkdir
+prepare:node-prepared
 stream-db
 stream-override
 reload'
@@ -101,5 +100,5 @@ reload'
 
 run_case node-not-provisioned
 run_case node-control-plane-incomplete
-run_case node-ready
+run_case node-prepared
 printf 'MAC_NODE_READINESS_CONTRACT_OK\n'

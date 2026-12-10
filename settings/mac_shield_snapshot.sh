@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.43"                #
+#               - File: mac_shield_snapshot.sh || version="0.44"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -2021,22 +2021,24 @@ merv_mac_node_operation_lock_leave() {
   return "$_mmnol_release_rc"
 }
 
-# Readiness is deliberately checked through the authenticated SSH command
-# path, but the command itself is read-only.  The exact files below are the
-# settings/libs sourced by the remote Shield reload.  An empty/partial addon
-# directory is therefore not treated as an installed node.
-merv_mac_node_control_plane_check() {
+# Verify the reload prerequisites before creating either database directory.
+# Report remote outcomes on stdout so mkdir failure cannot trigger SSH fallback.
+merv_mac_node_prepare() {
   _mmcp_nid="$1" _mmcp_nip="$2"
-  _mmcp_status=$(merv_ssh_exec "$_mmcp_nid" "$_mmcp_nip" \
-    "base='$MERV_BASE'; if [ ! -d \"\$base\" ]; then printf 'node-not-provisioned\\n'; elif [ ! -s \"\$base/settings/var_settings.sh\" ] || [ ! -s \"\$base/settings/log_settings.sh\" ] || [ ! -s \"\$base/settings/lib_mervqt.sh\" ]; then printf 'node-control-plane-incomplete\\n'; else printf 'node-ready\\n'; fi" \
+  _mmcp_status=$(MERV_SSH_EXEC_RETRY_SAFE=0 merv_ssh_exec "$_mmcp_nid" "$_mmcp_nip" \
+    "base='$MERV_BASE'; if [ ! -d \"\$base\" ]; then printf 'node-not-provisioned\\n'; elif [ ! -s \"\$base/settings/var_settings.sh\" ] || [ ! -s \"\$base/settings/log_settings.sh\" ] || [ ! -s \"\$base/settings/lib_mervqt.sh\" ]; then printf 'node-control-plane-incomplete\\n'; elif mkdir -p '${MERV_MAC_DB_ACTIVE%/*}' '${MERV_MAC_OVERRIDE_DB%/*}' 2>/dev/null; then printf 'node-prepared\\n'; else printf 'node-prepare-failed\\n'; fi" \
     2>/dev/null) || {
     _merv_mac_log warn "MERV_MAC: node ${_mmcp_nip} readiness check failed; db not pushed"
     return 1
   }
   _mmcp_status=$(printf '%s\n' "$_mmcp_status" | tail -n 1 | tr -d '\r')
   case "$_mmcp_status" in
-    node-ready)
+    node-prepared)
       return 0
+      ;;
+    node-prepare-failed)
+      _merv_mac_log warn "MERV_MAC: node ${_mmcp_nip} directory preparation failed; db not pushed"
+      return 1
       ;;
     node-not-provisioned)
       _merv_mac_log info "MERV_MAC: node ${_mmcp_nip} is not provisioned; skipping db/override push"
@@ -2068,10 +2070,7 @@ merv_mac_push_node() {
     _merv_mac_log warn "MERV_MAC: node ${_mmpp_nip} precheck failed — db not pushed"
     return 1
   fi
-  merv_mac_node_control_plane_check "$_mmpp_nid" "$_mmpp_nip" || return $?
-  if ! merv_ssh_exec "$_mmpp_nid" "$_mmpp_nip" "mkdir -p '${MERV_MAC_DB_ACTIVE%/*}' '${MERV_MAC_OVERRIDE_DB%/*}'" >/dev/null 2>&1; then
-    return 1
-  fi
+  merv_mac_node_prepare "$_mmpp_nid" "$_mmpp_nip" || return $?
   if ! merv_ssh_stream_file "$_mmpp_nid" "$_mmpp_nip" "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_ACTIVE"; then
     _merv_mac_log warn "MERV_MAC: ✗ db push failed to node ${_mmpp_nip}"
     return 1
