@@ -258,6 +258,299 @@ run_rc() {
   fi
 }
 
+# Use the observation fixture's shell routing and locks with the real MAIN
+# snapshot, trust records and collector. Only hardware and remote I/O are fake.
+grant_case() (
+  scenario=$1 age=$2 max_age=$3 expected_probes=$4 expected_rc=${5:-0}
+  setup_case "$scenario"
+  root="$TEST_ROOT/$scenario"
+  export MERV_BASE="$root" MERV_TEST_ROOT="$root" MERV_TEST_GRANT_AGE="$age"
+  export MERV_TEST_SCENARIO="$scenario" MERV_TEST_PUBLIC_KEY="$TEST_ROOT/host.pub"
+  export MERV_OBS_TRUST_GATE_MAX_AGE_SEC="$max_age" MERV_OBS_NO_AUTOSTART=1
+  unset MERV_OBS_TRUST_GATE_DIGEST MERV_OBS_TRUST_GATE_EPOCH
+  sources=$BASE_DIR
+  case "$scenario" in original*) sources=${MERV_TEST_PREFLIGHT_BASELINE:?} ;; esac
+  for lib in lib_action_lock lib_identity lib_json lib_ssh_trust; do
+    ln -s "$BASE_DIR/settings/$lib.sh" "$root/settings/$lib.sh" || fail "link $lib"
+  done
+  snapshot_sources=$sources
+  [ "$scenario" != old-snapshot-producer ] || snapshot_sources=${MERV_TEST_PREFLIGHT_R1:?}
+  ln -s "$snapshot_sources/settings/mac_shield_snapshot.sh" "$root/settings/mac_shield_snapshot.sh" || fail snapshot
+  sed 's/^merv_ssh_preflight_grant_fresh()/fixture_grant_fresh()/' "$sources/settings/lib_ssh.sh" >"$root/settings/lib_ssh.sh" || fail ssh
+  { printf '%s\n' "$WORKER_SHEBANG"; sed '1d' "$sources/functions/post_apply_worker.sh"; } >"$root/functions/post_apply_worker.sh" || fail worker
+  cp "$BASE_DIR/functions/collect_clients.sh" "$root/functions/collect_clients.sh" || fail collector
+  role=standalone main_wan=none node_wan=none wan_address=none expected_endpoint=192.0.2.1
+  case "$scenario" in
+    alternate|aimesh-*|standalone-wan-*|recovery-only) wan_address=192.0.2.101 ;;
+  esac
+  case "$scenario" in
+    aimesh-enabled) role=aimesh main_wan=190 expected_endpoint=$wan_address ;;
+    aimesh-disabled) role=aimesh node_wan=190 ;;
+    standalone-wan-enabled) node_wan=190 expected_endpoint=$wan_address ;;
+    standalone-wan-disabled) main_wan=190 ;;
+    recovery-only) node_wan=190 ;;
+  esac
+  cat >"$root/settings/settings.json" <<SETTINGS
+{
+  "General": {
+    "NODE_SSH_PORT": "22",
+    "SSH_KEYS_INSTALLED": "1"
+  },
+  "VLAN": {
+    "WAN_Native": {
+      "WAN_NATIVE_MAIN": "$main_wan",
+      "WAN_NATIVE_NODE1": "$node_wan"
+    }
+  },
+  "Nodes": {
+    "NODE1": "192.0.2.1",
+    "NODE1_ROLE": "$role",
+    "NODE1_WAN_NATIVE_IP": "$wan_address",
+    "NODE2": "192.0.2.2",
+    "AUTO_NODE1_MAC": "aa:bb:cc:dd:ee:01",
+    "AUTO_NODE2_MAC": "aa:bb:cc:dd:ee:02"
+  }
+}
+SETTINGS
+  test_port=22
+  case "$scenario" in
+    port) sed -i 's/"NODE_SSH_PORT": "22"/"NODE_SSH_PORT": "2222"/' "$root/settings/settings.json"
+          test_port=2222 ;;
+    fleet) sed -i '/"NODE1":/d; /"NODE2":/a\    "NODE1": "192.0.2.1",' "$root/settings/settings.json" ;;
+    pin-expiry) export MERV_SSH_TRUST_TTL_SEC=30 ;;
+  esac
+  printf '%s\n' 10000 >"$root/clock"
+  : >"$root/trace"
+  cat >>"$root/settings/var_settings.sh" <<'SETUP'
+unset LIB_JSON_LOADED
+. "$MERV_BASE/settings/lib_json.sh"
+export MERV_STATE_ROOT="$MERV_TEST_ROOT/state"
+export MERV_SSH_HOSTKEY_PROBE_CMD="$MERV_TEST_ROOT/probe"
+export MERV_SSH_BASE_HOME="$MERV_TEST_ROOT/tmp"
+export MERV_SSH_RETRIES=1 MERV_MAX_NODES=2
+export SSH_KEY="$MERV_TEST_ROOT/id" SSH_PUBKEY="$MERV_TEST_PUBLIC_KEY"
+. "$MERV_BASE/settings/lib_ssh.sh"
+unset LIB_MAC_SHIELD_SNAPSHOT_LOADED
+LIB_ACTION_LOCK_LOADED=1
+LIB_NODE_JOBS_LOADED=1
+. "$MERV_BASE/settings/mac_shield_snapshot.sh"
+MERV_MAC_SNAPSHOT_VERBOSE=0
+MERV_MAC_DB_ACTIVE="$MERV_TEST_ROOT/active.db"
+MERV_MAC_DB_JFFS="$MERV_TEST_ROOT/jffs.db"
+FUNCDIR="$MERV_BASE/functions"
+COLLECTDIR="$MERV_TEST_ROOT/clients" OUT_FINAL="$RESULTDIR/client.json"
+LOG_chan_cli="$MERV_TEST_ROOT/cli.log"
+merv_proc_start_time() { printf '%s\n' 1; }
+merv_process_identity_matches() { return 1; }
+merv_mac_snapshot_preconditions_ok() { "$MERV_TEST_HOST_DATE" +%s%N >"$MERV_TEST_ROOT/snapshot-start"; }
+merv_mac_node_operation_lock_enter() { :; }
+merv_mac_node_operation_lock_leave() { :; }
+_merv_ping_ok() { [ "$MERV_TEST_SCENARIO:$1" != recovery-only:192.0.2.101 ]; }
+nvram() { printf '%s\n' 192.0.2.254; }
+date() {
+  if [ "${1:-}" = +%s ]; then cat "$MERV_TEST_ROOT/clock"; else "$MERV_TEST_HOST_DATE" "$@"; fi
+}
+merv_ssh_preflight_grant_fresh() {
+  case "$0" in */collect_clients.sh) ;; *) fixture_grant_fresh; return $? ;; esac
+  start_ns=$("$MERV_TEST_HOST_DATE" +%s%N)
+  printf '%s\n' "$start_ns" >"$MERV_TEST_ROOT/collection-start"
+  fixture_grant_fresh; grant_rc=$?
+  end_ns=$("$MERV_TEST_HOST_DATE" +%s%N)
+  epoch=${MERV_OBS_TRUST_GATE_EPOCH:-$(date +%s)}
+  printf 'grant age=%s had_epoch=%s rc=%s ms=%s\n' "$(( $(date +%s) - epoch ))" "${MERV_OBS_TRUST_GATE_EPOCH:+yes}" \
+    "$grant_rc" "$(( (end_ns - start_ns) / 1000000 ))" >>"$MERV_TEST_ROOT/trace"
+  return "$grant_rc"
+}
+merv_mac_build_snapshot() {
+  end_ns=$("$MERV_TEST_HOST_DATE" +%s%N)
+  printf 'snapshot-admission ms=%s\n' "$(( (end_ns - $(cat "$MERV_TEST_ROOT/snapshot-start")) / 1000000 ))" >>"$MERV_TEST_ROOT/trace"
+  printf '%s\n' "$((10000 + MERV_TEST_GRANT_AGE))" >"$MERV_TEST_ROOT/clock"
+  case "$MERV_TEST_SCENARIO" in
+    config) sed -i 's/aa:bb:cc:dd:ee:01/aa:bb:cc:dd:ee:09/' "$SETTINGS_FILE" ;;
+    revoke) sed -i '3d' "$MERV_SSH_TRUST_FILE" ;;
+    defer) mkdir "$MERV_OBSERVATION_CONFIG_LOCKDIR/vlan_event.lock" ;;
+    newer-generation) sed -i 's/^collection_requested_generation=1$/collection_requested_generation=2/' "$MERV_OBSERVATION_ROOT/request.state" ;;
+  esac
+  : >"$1"
+  printf '0\n'
+}
+merv_ssh_client_run() {
+  [ "$3" = -i ] && [ "$4" = "$SSH_KEY" ] && [ -s "$MERV_SSH_KNOWN_HOME/.ssh/known_hosts" ] || return 1
+  if [ "$MERV_TEST_SCENARIO:${5#*@}" = recovery-only:192.0.2.101 ]; then
+    printf 'Connection refused\n' >&2
+    return 1
+  fi
+  printf 'authenticated-command\n' >>"$MERV_TEST_ROOT/trace"
+  printf 'authenticated-endpoint %s\n' "${5#*@}" >>"$MERV_TEST_ROOT/trace"
+  case "$MERV_TEST_SCENARIO" in
+    auth-fail) printf 'Permission denied\n' >&2; return 1 ;;
+    hostkey-fail) printf 'Host key mismatch\n' >&2; return 1 ;;
+  esac
+  printf '{"router":"%s","vlans":[]}\n' "${5#*@}"
+}
+mnj_pool_run() {
+  while read -r slot addr; do
+    work="$1/node_$slot"
+    mkdir -p "$work" || return 1
+    case "$0" in
+      */collect_clients.sh) MERV_NODE_JOB_DIR="$work" "$6" "$slot" "$addr" || return 1 ;;
+      *) : >"$work/payload" ;;
+    esac
+  done <"$5"
+}
+mnj_result_validate() { MNJ_RESULT_STATE=ok; }
+SETUP
+  cat >"$root/probe" <<'PROBE'
+#!/bin/sh
+printf 'probe %s %s\n' "$2" "$3" >>"$MERV_TEST_ROOT/trace"
+case "$MERV_TEST_SCENARIO:$2" in
+  snapshot-fail:*|partial-snapshot:192.0.2.2) exit 12 ;;
+  recovery-only:192.0.2.101) exit 10 ;;
+esac
+awk '{printf "%s\t%s\n",$1,$2}' "$MERV_TEST_PUBLIC_KEY"
+PROBE
+  cat >"$root/functions/collect_local_clients.sh" <<'LOCAL'
+now_ns=$("$MERV_TEST_HOST_DATE" +%s%N)
+start_ns=$(cat "$MERV_TEST_ROOT/collection-start")
+printf 'collection-admission ms=%s\n' "$(( (now_ns - start_ns) / 1000000 ))" >>"$MERV_TEST_ROOT/trace"
+printf '{"router":"Main Router","vlans":[]}\n' >"$1"
+LOCAL
+  chmod 700 "$root/probe" || fail probe
+  : >"$root/id"
+  trust_dir="$root/state/ssh_trust"
+  if [ -f "$TEST_ROOT/pins-$test_port" ]; then
+    mkdir -p "$trust_dir/staging" && cp "$TEST_ROOT/pins-$test_port" "$trust_dir/known_hosts.v1" || fail 'copy trust fixture'
+  else
+    sh -c '
+      . "$MERV_BASE/settings/var_settings.sh"
+      key=$(cut -d " " -f 2 "$SSH_PUBKEY") || exit 1
+      fp=$(ssh-keygen -lf "$SSH_PUBKEY" | cut -d " " -f 2) || exit 1
+      for slot in 1 2; do
+        stage=$(merv_ssh_trust_stage_record "$slot" "aa:bb:cc:dd:ee:0$slot" "192.0.2.$slot" "$1" ssh-ed25519 "$key" "$fp") || exit 1
+        merv_ssh_trust_publish_stage "$stage" || exit 1
+      done
+    ' sh "$test_port" >"$root/seed.log" 2>&1 || { cat "$root/seed.log"; fail 'seed trust'; }
+    cp "$trust_dir/known_hosts.v1" "$TEST_ROOT/pins-$test_port" || fail 'save trust fixture'
+  fi
+  case "$scenario" in
+    inherited)
+      MERV_OBS_TRUST_GATE_DIGEST=$(sh -c '. "$MERV_BASE/settings/var_settings.sh"; merv_node_list_digest') || fail 'legacy grant'
+      export MERV_OBS_TRUST_GATE_DIGEST MERV_OBS_TRUST_GATE_EPOCH=10000 ;;
+    old-snapshot-grant)
+      digest=$(sh -c '. "$MERV_BASE/settings/var_settings.sh"; merv_ssh_snapshot_preferred_digest') || fail 'snapshot grant digest'
+      export MERV_OBS_TRUST_GATE_DIGEST="snapshot:${digest#*:}" MERV_OBS_TRUST_GATE_EPOCH=10000 ;;
+  esac
+
+  worker="$root/functions/post_apply_worker.sh"
+  rc=0
+  case "$scenario" in
+    standalone-snapshot) sh "$worker" request snapshot >"$root/run.log" 2>&1 && sh "$worker" run >>"$root/run.log" 2>&1 || rc=$? ;;
+    standalone-collection|old-snapshot-grant) sh "$root/functions/collect_clients.sh" >"$root/run.log" 2>&1 || rc=$? ;;
+    *)
+      sh "$worker" request snapshot collect >"$root/run.log" 2>&1 || fail request
+      sh "$worker" run >>"$root/run.log" 2>&1 || rc=$?
+      if [ "$scenario" = defer ]; then
+        [ "$rc" -eq 75 ] && [ "$(grep -c '^probe ' "$root/trace")" -eq 2 ] || fail 'snapshot did not defer collection'
+        rmdir "$root/config-locks/vlan_event.lock" || fail 'release config blocker'
+        rc=0
+        sh "$worker" run >>"$root/run.log" 2>&1 || rc=$?
+      fi
+      ;;
+  esac
+  probes=$(grep -c '^probe ' "$root/trace")
+  if [ "$rc" -ne "$expected_rc" ] || [ "$probes" -ne "$expected_probes" ]; then
+    cat "$root/run.log" "$root/timeline" "$root/trace" >&2
+    fail "$scenario returned $rc with $probes probes, expected $expected_rc and $expected_probes"
+  fi
+  case "$scenario" in
+    standalone-snapshot|snapshot-fail|partial-snapshot|config|revoke|port|pin-expiry) ;;
+    auth-fail|hostkey-fail)
+      [ "$(grep -c '^authenticated-command$' "$root/trace")" -ge 1 ] || fail 'missing independent SSH failure'
+      assert_contains 'grant age=15 had_epoch=yes rc=0' "$root/trace"
+      [ ! -e "$root/results/client.json" ] || fail 'published failed inventory'
+      ;;
+    *) [ "$(grep -c '^authenticated-command$' "$root/trace")" -eq 2 ] &&
+       [ -s "$root/results/client.json" ] || fail 'missing authenticated inventory' ;;
+  esac
+  case "$scenario" in
+    alternate|aimesh-*|standalone-wan-*)
+      [ "$(grep '^probe ' "$root/trace" | head -n 1)" = "probe $expected_endpoint 22" ] || fail 'incorrect preferred probe'
+      assert_contains 'grant age=15 had_epoch=yes rc=0' "$root/trace"
+      grep -Fqx "authenticated-endpoint $expected_endpoint" "$root/trace" || fail 'incorrect authenticated endpoint' ;;
+    recovery-only)
+      order=$(sed -n 's/^probe \([^ ]*\) 22$/\1/p' "$root/trace" | paste -sd ',' -)
+      [ "$order" = '192.0.2.101,192.0.2.1,192.0.2.2,192.0.2.101,192.0.2.1,192.0.2.2' ] || fail 'incorrect recovery order'
+      assert_contains 'grant age=0 had_epoch= rc=1' "$root/trace"
+      grep -Fqx 'authenticated-endpoint 192.0.2.1' "$root/trace" || fail 'recovery SSH did not reach ASUS endpoint' ;;
+    old-snapshot-grant) assert_contains 'grant age=0 had_epoch=yes rc=1' "$root/trace" ;;
+    old-snapshot-producer) assert_contains 'grant age=0 had_epoch= rc=1' "$root/trace" ;;
+  esac
+  [ ! -e "$root/observation/worker.lock" ] || fail 'retained worker lock'
+  if [ "$scenario" != standalone-collection ] && [ "$scenario" != old-snapshot-grant ]; then
+    state="$root/observation/request.state"
+    case "$scenario" in
+      snapshot-fail|partial-snapshot) assert_contains 'snapshot_completed_generation=0' "$state" ;;
+      *) assert_contains 'snapshot_completed_generation=1' "$state" ;;
+    esac
+    if [ "$expected_rc" -ne 0 ] || [ "$scenario" = standalone-snapshot ]; then
+      assert_contains 'collection_completed_generation=0' "$state"
+    elif [ "$scenario" = newer-generation ]; then
+      assert_contains 'collection_completed_generation=2' "$state"
+    else
+      assert_contains 'collection_completed_generation=1' "$state"
+    fi
+  fi
+  printf 'PASS %s probes=%s rc=%s %s\n' "$scenario" "$probes" "$rc" \
+    "$(grep -E '^(snapshot-admission|grant|collection-admission) ' "$root/trace" | paste -sd ' ' -)"
+)
+
+if [ "${2:-}" = grants ] || [ "${2:-}" = grant-policy ]; then
+  MERV_TEST_HOST_DATE=$(/bin/sh -c 'command -v date') || exit 1
+  case "$("$MERV_TEST_HOST_DATE" +%s%N)" in ''|*[!0-9]*) fail 'host date requires nanosecond formatting' ;; esac
+  export MERV_TEST_HOST_DATE
+  ssh-keygen -q -t ed25519 -N '' -f "$TEST_ROOT/host" || exit 1
+  if [ "$2" = grant-policy ]; then
+    grant_case scoped-limit 120 '' 2 &&
+    grant_case scoped-expiry 121 '' 4 &&
+    grant_case explicit-limit 31 30 4 &&
+    grant_case inherited 45 '' 2 || exit 1
+    printf '%s\n' 'SNAPSHOT_COLLECTION_GRANT_POLICY_OK'
+    exit 0
+  fi
+  if [ -n "${MERV_TEST_PREFLIGHT_BASELINE:-}" ]; then grant_case original 15 '' 4 || exit 1; fi
+  if [ -n "${MERV_TEST_PREFLIGHT_R1:-}" ]; then grant_case old-snapshot-producer 15 '' 4 || exit 1; fi
+  grant_case fresh 15 '' 2 &&
+  grant_case alternate 15 '' 2 &&
+  grant_case aimesh-enabled 15 '' 2 &&
+  grant_case aimesh-disabled 15 '' 2 &&
+  grant_case standalone-wan-enabled 15 '' 2 &&
+  grant_case standalone-wan-disabled 15 '' 2 &&
+  grant_case recovery-only 15 '' 6 &&
+  grant_case old-snapshot-grant 0 '' 2 &&
+  grant_case limit30 30 30 2 &&
+  grant_case expired30 31 30 4 &&
+  grant_case fresh120 45 120 2 &&
+  grant_case limit120 120 120 2 &&
+  grant_case expired120 121 120 4 &&
+  grant_case invalidmax 45 300 4 &&
+  grant_case standalone-snapshot 0 '' 2 &&
+  grant_case standalone-collection 0 '' 2 &&
+  grant_case config 15 '' 3 1 &&
+  grant_case revoke 15 '' 3 1 &&
+  grant_case pin-expiry 31 120 3 1 &&
+  grant_case port 15 '' 3 1 &&
+  grant_case fleet 15 '' 4 &&
+  grant_case defer 15 '' 4 &&
+  grant_case newer-generation 15 '' 4 &&
+  grant_case inherited 45 '' 2 &&
+  grant_case auth-fail 15 '' 2 1 &&
+  grant_case hostkey-fail 15 '' 2 1 &&
+  grant_case snapshot-fail 15 '' 1 1 &&
+  grant_case partial-snapshot 15 '' 2 1 || exit 1
+  printf '%s\n' 'SNAPSHOT_COLLECTION_PREFLIGHT_CONTRACT_OK'
+  exit 0
+fi
+
 # Case 1: manager lock blocks both pending operations.
 setup_case vlan-manager
 _root="$TEST_ROOT/vlan-manager"

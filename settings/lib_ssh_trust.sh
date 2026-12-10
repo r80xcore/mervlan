@@ -915,6 +915,7 @@ merv_ssh_require_verified_node() {
 }
 
 merv_ssh_preflight_node_set() {
+  MERV_SSH_PREFLIGHT_ALL_PREFERRED=""
   _msp_file="$1"; _msp_settings="${2:-${SETTINGS_FILE:-}}"; [ -f "$_msp_file" ] || return 2
   _msp_endpoint_map="${MERV_SSH_PREFLIGHT_ENDPOINT_MAP:-}"
   if [ -n "$_msp_endpoint_map" ]; then
@@ -927,7 +928,7 @@ merv_ssh_preflight_node_set() {
     esac
     ( umask 077; : > "$_msp_endpoint_map" ) 2>/dev/null || return 2
   fi
-  _msp_nodes=' '; _msp_eps=' '; _msp_lines=''
+  _msp_nodes=' '; _msp_eps=' '; _msp_remaining=0
   while IFS=' ' read -r _msp_slot _msp_host _msp_mac _msp_extra || [ -n "$_msp_slot" ]; do
     [ -z "$_msp_extra" ] || return 2
     case "$_msp_slot" in ''|*[!0-9]*) return 2 ;; esac
@@ -940,9 +941,11 @@ merv_ssh_preflight_node_set() {
     _msp_node=$(merv_ssh_trust_node_id "$_msp_slot" "$_msp_mac" "$_msp_host" "$_msp_port") || return 2
     case "$_msp_nodes" in *" $_msp_node "*) return 2 ;; esac
     case "$_msp_eps" in *" $_msp_host:$_msp_port "*) return 2 ;; esac
-    _msp_nodes="$_msp_nodes$_msp_node "; _msp_eps="$_msp_eps$_msp_host:$_msp_port "; _msp_lines="$_msp_lines$_msp_slot $_msp_host $_msp_mac\n"
-  done < "$_msp_file"
-  [ -n "$_msp_lines" ] || return 0
+    _msp_nodes="$_msp_nodes$_msp_node "; _msp_eps="$_msp_eps$_msp_host:$_msp_port "
+    _msp_remaining=$((_msp_remaining + 1))
+  done < "$_msp_file" || return $?
+  [ "$_msp_remaining" -gt 0 ] || return 0
+  _msp_all_preferred=1
   # Keep the probe loop in this shell.  A pipeline would run it in a
   # subshell on BusyBox ash, which loses MERV_SSH_TRUST_LAST_REASON and
   # MERV_SSH_TRUST_LAST_STATUS at the exact point callers need to publish a
@@ -958,13 +961,15 @@ merv_ssh_preflight_node_set() {
     else
       _msp_candidates="$_msp_host"
     fi
-    _msp_ok=0
+    _msp_ok=0; _msp_preferred=""
     while IFS= read -r _msp_endpoint || [ -n "$_msp_endpoint" ]; do
       [ -n "$_msp_endpoint" ] || continue
+      [ -n "$_msp_preferred" ] || _msp_preferred="$_msp_endpoint"
       merv_ssh_hostkey_probe "$_msp_slot" "$_msp_endpoint" "${MERV_NODE_SSH_PORT:-22}" "$_msp_mac" "$_msp_canonical"
       _msp_probe_rc=$?
       if [ "$_msp_probe_rc" -eq 0 ] && [ "${MERV_SSH_TRUST_LAST_STATUS:-}" = verified ]; then
         _msp_ok=1
+        [ "$_msp_endpoint" = "$_msp_preferred" ] || _msp_all_preferred=0
         break
       fi
       # Only a proven pre-session transport failure may try the configured
@@ -1001,7 +1006,11 @@ EOF
       [ "$_msp_map_canonical" = "$_msp_canonical" ] || return 2
       printf '%s %s %s\n' "$_msp_slot" "$_msp_map_canonical" "$_msp_endpoint" >> "$_msp_endpoint_map" 2>/dev/null || return 1
     fi
-  done < "$_msp_file"
+    _msp_remaining=$((_msp_remaining - 1))
+  done < "$_msp_file" || return $?
+  # Publish only after every requested NODE has verified.
+  [ "$_msp_remaining" -eq 0 ] || return 2
+  MERV_SSH_PREFLIGHT_ALL_PREFERRED="$_msp_all_preferred"
 }
 
 # Convert the canonical settings node list (<slot> <host>) into the complete
@@ -1010,6 +1019,7 @@ EOF
 # closed: a missing MAC, malformed line, duplicate endpoint, unknown SSH
 # capability, or any unverified host key rejects the complete set.
 merv_ssh_preflight_node_lines() {
+  MERV_SSH_PREFLIGHT_ALL_PREFERRED=""
   _mspnl_lines="${1:-}"; _mspnl_settings="${2:-${SETTINGS_FILE:-}}"
   [ -n "$_mspnl_settings" ] && [ -f "$_mspnl_settings" ] || return 2
   type json_get_flag >/dev/null 2>&1 || return 2
@@ -1036,11 +1046,15 @@ EOF
     return 2
   }
   merv_ssh_preflight_node_set "$_mspnl_tmp" "$_mspnl_settings"; _mspnl_rc=$?
-  merv_ssh_trust_cleanup_files "$_mspnl_tmp" || _mspnl_rc=1
+  if ! merv_ssh_trust_cleanup_files "$_mspnl_tmp"; then
+    MERV_SSH_PREFLIGHT_ALL_PREFERRED=""
+    _mspnl_rc=1
+  fi
   return "$_mspnl_rc"
 }
 
 merv_ssh_preflight_settings_file() {
+  MERV_SSH_PREFLIGHT_ALL_PREFERRED=""
   _mspfs_file="$1"
   [ -f "$_mspfs_file" ] || return 2
   type merv_node_list >/dev/null 2>&1 || return 2

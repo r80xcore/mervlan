@@ -102,6 +102,7 @@ else
     PREFLIGHT_RC=$?
 fi
 [ "$PREFLIGHT_RC" -eq 0 ] || fail "batch preflight did not use absent-endpoint fallback (rc=$PREFLIGHT_RC)"
+[ "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" = 0 ] || fail 'recovery-only verification reported preferred coverage'
 PREFLIGHT_CALLS=$(tr '\n' ',' < "$PROBE_CALLS")
 [ "$PREFLIGHT_CALLS" = '198.51.100.10,192.0.2.10,' ] || \
     fail 'batch preflight did not try ASUS recovery after absent endpoint'
@@ -114,6 +115,7 @@ else
     CONFIGURED_RC=$?
 fi
 [ "$CONFIGURED_RC" -eq 0 ] || fail "configured preflight did not use absent-endpoint fallback (rc=$CONFIGURED_RC)"
+[ "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" = 0 ] || fail 'settings sweep reported preferred coverage from recovery'
 CONFIGURED_CALLS=$(tr '\n' ',' < "$PROBE_CALLS")
 [ "$CONFIGURED_CALLS" = '198.51.100.10,192.0.2.10,' ] || \
     fail 'configured preflight diverged from batch fallback order'
@@ -128,6 +130,7 @@ else
     REACHABLE_RC=$?
 fi
 [ "$REACHABLE_RC" -eq 7 ] || fail "reachable probe-failed endpoint returned rc=$REACHABLE_RC instead of rc=7"
+[ -z "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" ] || fail 'failed sweep retained endpoint evidence'
 [ "${MERV_SSH_LAST_REASON:-}" = probe-failed ] || \
     fail "reachable probe-failed reason was '${MERV_SSH_LAST_REASON:-}'"
 [ "$(tr '\n' ',' < "$PROBE_CALLS")" = '198.51.100.10,' ] || \
@@ -163,6 +166,30 @@ fi
     fail 'execution wrapper returned unexpected recovery output'
 [ "$(tr '\n' ',' < "$WRAPPER_CALLS")" = '198.51.100.10,192.0.2.10,' ] || \
     fail 'execution wrapper fallback order differed from resolver candidates'
+
+(
+    merv_ssh_hostkey_probe() {
+        printf '%s\n' "$2" >> "$PROBE_CALLS"
+        MERV_SSH_TRUST_LAST_STATUS=verified
+        return 0
+    }
+    merv_ssh_preflight_node_lines '1 192.0.2.10' "$SETTINGS_FILE" || fail 'preferred sweep failed'
+    [ "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" = 1 ] || fail 'missing preferred evidence'
+    : > "$PROBE_CALLS"
+    rc=0
+    merv_ssh_preflight_node_lines '1 192.0.2.10
+2 192.0.2.20' "$SETTINGS_FILE" || rc=$?
+    [ "$rc" -eq 2 ] && [ -z "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" ] &&
+        [ "$(cat "$PROBE_CALLS")" = 198.51.100.10 ] || fail 'incomplete sweep retained evidence'
+    MERV_SSH_PREFLIGHT_ALL_PREFERRED=1
+    merv_ssh_preflight_node_lines '' "$SETTINGS_FILE" || fail 'empty sweep changed result'
+    [ -z "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" ] || fail 'empty sweep retained evidence'
+    merv_ssh_trust_cleanup_files() { return 1; }
+    rc=0
+    merv_ssh_preflight_node_lines '1 192.0.2.10' "$SETTINGS_FILE" || rc=$?
+    [ "$rc" -eq 1 ] && [ -z "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" ] || fail 'cleanup failure retained evidence'
+) || exit 1
+printf 'PASS preferred evidence is cleared after incomplete, empty, and failed-cleanup sweeps\n'
 
 printf 'FIXTURE: resolver candidates WAN Native=198.51.100.10, ASUS recovery=192.0.2.10\n'
 printf 'PREFLIGHT: absent WAN rc=7/probe-failed; batch rc=%s; probes=%s\n' \

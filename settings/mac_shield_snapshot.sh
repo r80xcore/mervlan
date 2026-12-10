@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.44"                #
+#               - File: mac_shield_snapshot.sh || version="0.46"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -2502,7 +2502,12 @@ merv_mac_snapshot_body() {
   local _nodes="" _nodes_total=0 _nodes_ok=0 _nodes_failed=0 _node_total=0
   local _node_collect_incomplete=0 _node_pool_root="" _node_pool_nodes="" _node_pool_rc=2
   local _nid _nip _node_extra _node_dir _node_candidate _node_combined _rc _node_result_ok
+  local _snap_grant_digest="" _snap_grant_epoch
+  local MERV_SSH_PREFLIGHT_ALL_PREFERRED=""
   if [ "${MERV_MAC_NODE_SYNC:-1}" = "1" ] && merv_mac_is_main; then
+    if [ "${1:-}" = collection-grant ]; then
+      _snap_grant_digest=$(merv_ssh_snapshot_preferred_digest 2>/dev/null) || _snap_grant_digest=""
+    fi
     _nodes=$(merv_mac_node_list)
     if [ -n "$_nodes" ]; then
       if type merv_ssh_preflight_grant_fresh >/dev/null 2>&1 && merv_ssh_preflight_grant_fresh; then
@@ -2516,6 +2521,14 @@ merv_mac_snapshot_body() {
           _snap_owned=0
         fi
         return 1
+      elif [ -n "$_snap_grant_digest" ] && [ "$MERV_SSH_PREFLIGHT_ALL_PREFERRED" = 1 ]; then
+        _snap_grant_epoch=$(date +%s 2>/dev/null) || _snap_grant_epoch=""
+        if [ -n "$_snap_grant_epoch" ] &&
+           [ "$_nodes" = "$(merv_node_list 2>/dev/null)" ] &&
+           [ "$_snap_grant_digest" = "$(merv_ssh_snapshot_preferred_digest 2>/dev/null)" ]; then
+          MERV_MAC_SNAPSHOT_GRANT_EPOCH="$_snap_grant_epoch"
+          MERV_MAC_SNAPSHOT_GRANT_DIGEST="$_snap_grant_digest"
+        fi
       fi
       if type merv_node_list_digest >/dev/null 2>&1; then
         MERV_MAC_SNAPSHOT_PREFLIGHT_DIGEST=$(merv_node_list_digest 2>/dev/null || printf '')

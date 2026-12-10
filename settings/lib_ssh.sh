@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: lib_ssh.sh || version="0.72.9"                       #
+#              - File: lib_ssh.sh || version="0.72.11"                      #
 # ============================================================================ #
 # - Purpose:    Define shared SSH related functions                            #
 # ============================================================================ #
@@ -1067,11 +1067,23 @@ merv_ssh_precheck_trust_restore() {
   SSH_TRUST_PUBLIC_KEY="$MERV_SSH_PRECHECK_TRUST_PUBLIC_KEY"; SSH_TRUST_FINGERPRINT="$MERV_SSH_PRECHECK_TRUST_FINGERPRINT"
 }
 
+# Bind a preferred-endpoint snapshot grant to the exact live settings, trust
+# file and admission port. Request-time probes keep their node-list format.
+merv_ssh_snapshot_preferred_digest() {
+  [ -r "${SETTINGS_FILE:-}" ] && [ "$(merv_ssh_context_settings_file)" = "$SETTINGS_FILE" ] || return 1
+  [ -z "${MERV_SSH_SYNC_ENDPOINT_MAP:-}${MERV_SSH_PREFLIGHT_ENDPOINT_MAP:-}" ] || return 1
+  _msspd_settings=$(openssl dgst -sha256 2>/dev/null < "$SETTINGS_FILE") || return 1
+  _msspd_trust=$(merv_ssh_trust_file_digest "${MERV_SSH_TRUST_FILE:-}") || return 1
+  _msspd_port=$(merv_ssh_trust_normalize_port "${MERV_NODE_SSH_PORT:-22}") || return 1
+  printf 'snapshot-preferred:%s:%s:%s:%s\n' "${_msspd_settings##* }" "${_msspd_trust#sha256:}" \
+    "$_msspd_port" "${MERV_MAX_NODES:-10}"
+}
+
 merv_ssh_preflight_grant_fresh() {
   _mspgf_epoch="${MERV_OBS_TRUST_GATE_EPOCH:-}"
   _mspgf_expected="${MERV_OBS_TRUST_GATE_DIGEST:-}"
   case "$_mspgf_epoch" in ''|*[!0-9]*) return 1 ;; esac
-  printf '%s\n' "$_mspgf_expected" | grep -Eq '^cksum:[0-9]+\.[0-9]+$|^md5:[0-9A-Fa-f]{32}$' || return 1
+  printf '%s\n' "$_mspgf_expected" | grep -Eq '^cksum:[0-9]+\.[0-9]+$|^md5:[0-9A-Fa-f]{32}$|^snapshot-preferred:[0-9A-Fa-f]{64}:[0-9A-Fa-f]{64}:[0-9]+:[0-9]+$' || return 1
   _mspgf_now=$(date +%s 2>/dev/null || printf '0')
   case "$_mspgf_now" in ''|*[!0-9]*) return 1 ;; esac
   _mspgf_max="${MERV_OBS_TRUST_GATE_MAX_AGE_SEC:-30}"
@@ -1080,6 +1092,21 @@ merv_ssh_preflight_grant_fresh() {
   [ "$_mspgf_now" -ge "$_mspgf_epoch" ] 2>/dev/null || return 1
   _mspgf_age=$((_mspgf_now - _mspgf_epoch))
   [ "$_mspgf_age" -le "$_mspgf_max" ] 2>/dev/null || return 1
+  case "$_mspgf_expected" in
+    snapshot-preferred:*) (
+      [ "$(merv_ssh_snapshot_preferred_digest 2>/dev/null)" = "$_mspgf_expected" ] || return 1
+      _mspgf_nodes=$(merv_node_list 2>/dev/null) && [ -n "$_mspgf_nodes" ] || return 1
+      while IFS=' ' read -r _mspgf_slot _mspgf_host; do
+        _mspgf_mac=$(json_get_flag "AUTO_NODE${_mspgf_slot}_MAC" "" "$SETTINGS_FILE" 2>/dev/null)
+        merv_ssh_require_verified_node "$_mspgf_slot" "$_mspgf_host" "${MERV_NODE_SSH_PORT:-22}" "$_mspgf_mac" || return 1
+      done <<EOF
+$_mspgf_nodes
+EOF
+      [ "$(merv_ssh_snapshot_preferred_digest 2>/dev/null)" = "$_mspgf_expected" ]
+      )
+      return $?
+      ;;
+  esac
   type merv_node_list_digest >/dev/null 2>&1 || return 1
   _mspgf_actual=$(merv_node_list_digest 2>/dev/null) || return 1
   [ "$_mspgf_actual" = "$_mspgf_expected" ]

@@ -1,6 +1,6 @@
 #!/bin/sh
 # ============================================================================
-# - File: post_apply_worker.sh || version="0.7"
+# - File: post_apply_worker.sh || version="0.9"
 # - Purpose: Serialize and coalesce post-apply MAC snapshots/client collection.
 # ============================================================================
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -309,7 +309,7 @@ obs_snapshot_run() {
     MERV_MAC_SNAPSHOT_FORCE_RELOAD=1
     export MERV_MAC_SNAPSHOT_RESET MERV_MAC_SNAPSHOT_ALLOW_EMPTY MERV_MAC_SNAPSHOT_FORCE_RELOAD
   fi
-  merv_mac_snapshot || return $?
+  merv_mac_snapshot "$@" || return $?
   case "${MERV_MAC_LAST_STATUS:-}" in changed|reloaded|unchanged|empty) return 0 ;; *) return 1 ;; esac
 }
 
@@ -334,6 +334,15 @@ obs_collection_run() {
     return $?
   fi
   [ -f "$MERV_BASE/functions/collect_clients.sh" ] || return 1
+  if [ "$_ow_grant_collection" = "$OBS_CR" ] && [ -n "${MERV_MAC_SNAPSHOT_GRANT_DIGEST:-}" ]; then
+    _ow_grant_collection=0
+    # A snapshot can outlast the default window for other observation grants.
+    MERV_OBS_TRUST_GATE_MAX_AGE_SEC="${MERV_OBS_TRUST_GATE_MAX_AGE_SEC:-120}" \
+    MERV_OBS_TRUST_GATE_EPOCH="$MERV_MAC_SNAPSHOT_GRANT_EPOCH" \
+    MERV_OBS_TRUST_GATE_DIGEST="$MERV_MAC_SNAPSHOT_GRANT_DIGEST" \
+      sh "$MERV_BASE/functions/collect_clients.sh"
+    return $?
+  fi
   sh "$MERV_BASE/functions/collect_clients.sh"
 }
 
@@ -562,6 +571,7 @@ obs_run() {
     return 0
   }
   _ow_nonce="$OBS_LOCK_NONCE"
+  _ow_grant_collection=0
   trap 'obs_worker_cleanup' EXIT
   trap 'obs_handle_signal 130' INT
   trap 'obs_handle_signal 143' TERM
@@ -602,7 +612,14 @@ obs_run() {
         OBS_SNAPSHOT_RESET_CURRENT=0
       fi
       export OBS_SNAPSHOT_RESET_CURRENT
-      if obs_snapshot_run; then
+      MERV_MAC_SNAPSHOT_GRANT_DIGEST=""
+      _ow_grant_collection=0
+      set --
+      if [ "$OBS_CC" -lt "$OBS_CR" ]; then
+        _ow_grant_collection="$OBS_CR"
+        set -- collection-grant
+      fi
+      if obs_snapshot_run "$@"; then
         obs_complete_generation snapshot "$_ow_generation" || return 2
       else
         obs_record_fault snapshot "$_ow_generation"
