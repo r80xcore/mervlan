@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES SETTINGS
 # R2C local transfer fixtures. Remote commands execute in a scratch directory.
 set -e
 
@@ -121,12 +122,18 @@ merv_ssh_client_run() {
     if [ -n "${HIDE_HASH_UTILS:-}" ]; then
         cmd="type() { case \",$HIDE_HASH_UTILS,\" in *\",\$1,\"*) return 1 ;; esac; command -v \"\$1\" >/dev/null 2>&1; }; $cmd"
     fi
+    if [ -n "${MANIFEST_REMOTE_PREFIX:-}" ]; then
+        cmd="$MANIFEST_REMOTE_PREFIX
+$cmd"
+    fi
     case "${TRANSFER:-}" in
         source-error) { head -c 20; return 1; } | sh -c "$cmd" ;;
         short) head -c 30 | sh -c "$cmd" ;;
         corrupt) sed 's/"MODEL"/"MODXL"/' | sh -c "$cmd" ;;
         offline) return 1 ;;
         no-receipt) return 0 ;;
+        wrong-count) sh -c "$cmd" | sed 's/^SYNC_BATCH_EXACT_OK|.*/SYNC_BATCH_EXACT_OK|99/' ;;
+        invalid-manifest) sed '1s/|[0-9][0-9]*|/|x|/' | sh -c "$cmd" ;;
         *) sh -c "$cmd" ;;
     esac
 }
@@ -255,6 +262,75 @@ EOF
 fi
 
 DRY_RUN=no
+(
+    REMOTE_MERV_BASE="$ROOT/manifest-stage"
+    mkdir -p "$REMOTE_MERV_BASE/settings"
+    manifest_files='settings/first.sh settings/second.sh'
+    local_first="$MERV_BASE/settings/first.sh"
+    staged_first="$REMOTE_MERV_BASE/settings/first.sh"
+    printf 'first\n' > "$local_first"
+    printf 'second\n' > "$MERV_BASE/settings/second.sh"
+    cp "$local_first" "$MERV_BASE/settings/second.sh" "$REMOTE_MERV_BASE/settings/"
+    error() { printf '%s\n' "$*" > "$ROOT/manifest-error"; }
+    verify_manifest() { sync_verify_batch_manifest 192.0.2.2 2 "$manifest_files"; }
+    accept_manifest() {
+        verify_manifest || fail "manifest rejected $1"
+        printf 'PASS: manifest %s\n' "$1"
+    }
+    reject_manifest() {
+        : > "$ROOT/manifest-error"
+        if verify_manifest; then fail "manifest accepted $1"; fi
+        grep -Fq "$2" "$ROOT/manifest-error" || fail "unexpected failure for $1"
+        printf 'PASS: manifest rejects %s\n' "$1"
+    }
+
+    accept_manifest 'two exact SHA-256 files'
+    printf 'larger\n' > "$staged_first"
+    reject_manifest 'size mismatch' '(size)'
+    printf 'other\n' > "$staged_first"
+    reject_manifest 'same-size digest mismatch' '(digest)'
+    rm "$staged_first"
+    reject_manifest 'missing file' '(missing)'
+    : > "$staged_first"
+    reject_manifest 'empty file' '(missing)'
+    cp "$local_first" "$staged_first"
+
+    MANIFEST_REMOTE_PREFIX='wc() { command wc "$@"; return 1; }' \
+        reject_manifest 'failed NODE wc with correct output' '(size)'
+    MANIFEST_REMOTE_PREFIX='wc() { printf "noise "; command wc "$@"; }' \
+        reject_manifest 'malformed NODE wc output' '(size)'
+    MANIFEST_REMOTE_PREFIX='sha256sum() { command sha256sum "$@"; return 1; }' \
+        reject_manifest 'failed NODE hash with correct output' '(digest)'
+    MANIFEST_REMOTE_PREFIX='sha256sum() { command sha256sum "$@"; printf "junk\n"; }' \
+        reject_manifest 'extra NODE hash output' '(digest)'
+    MANIFEST_REMOTE_PREFIX='sha256sum() { printf "abcd  -\n"; }' \
+        reject_manifest 'incomplete NODE digest' '(digest)'
+    MANIFEST_REMOTE_PREFIX='wc() { printf "   "; command wc "$@"; }
+sha256sum() { command sha256sum "$@" | sed "s/  -$/ *-/"; }' \
+        accept_manifest 'padded byte count and binary digest marker'
+
+    HIDE_HASH_UTILS=sha256sum,openssl reject_manifest 'missing NODE digest tool' '(digest-tool)'
+    HIDE_HASH_UTILS=sha256sum accept_manifest 'NODE OpenSSL SHA-256'
+    HIDE_HASH_UTILS=sha256sum \
+        MANIFEST_REMOTE_PREFIX='openssl() { command openssl "$@" | sed "s/^SHA2-256(stdin)=/SHA256(stdin)=/"; }' \
+        accept_manifest 'NODE OpenSSL legacy SHA256 label'
+    HIDE_HASH_UTILS=sha256sum MANIFEST_REMOTE_PREFIX='openssl() { command openssl "$@"; return 1; }' \
+        reject_manifest 'failed NODE OpenSSL with correct output' '(digest)'
+    (
+        merv_has() { [ "$1" != sha256sum ] && type "$1" >/dev/null 2>&1; }
+        HIDE_HASH_UTILS=openssl accept_manifest 'MAIN and NODE md5sum'
+        [ "$SYNC_VERIFY_ALGO" = md5 ] || fail 'MAIN md5sum selection was not reached'
+        HIDE_HASH_UTILS=md5sum accept_manifest 'NODE OpenSSL MD5'
+    )
+    (
+        sha256sum() { command sha256sum "$@"; return 1; }
+        reject_manifest 'failed MAIN hash with correct output' 'Could not create an exact local digest contract'
+    )
+    TRANSFER=invalid-manifest reject_manifest 'invalid manifest field' '(invalid-contract)'
+    TRANSFER=wrong-count reject_manifest 'wrong receipt count' 'returned no valid result'
+    TRANSFER=no-receipt reject_manifest 'missing receipt' 'returned no valid result'
+)
+
 SYNC_STAGE_DIRS_PREPARED=1
 REMOTE_MERV_BASE="$ROOT/stage"
 REMOTE_ACTIVE_MERV_BASE="$MERV_BASE"
@@ -264,16 +340,33 @@ pub="$ROOT/public/settings.json"
 ln -s ../node2/settings/settings.json "$pub"
 link_inode=$(stat -c %i "$pub")
 export MERV_BASE
+breadcrumb=$(sync_expected_path 2)
 for projection in truncated invalid-staged wrong-identity symlink regular; do
     mkdir -p "$REMOTE_MERV_BASE/settings"
     ln -sf "$REPO/settings/lib_json.sh" "$REMOTE_MERV_BASE/settings/lib_json.sh"
     if [ "$projection" = truncated ]; then
         TRANSFER=short copy_file_to_node 192.0.2.2 settings/settings.json 2 || fail 'short fixture did not stage'
         if sync_verify_batch_manifest 192.0.2.2 2 settings/settings.json; then fail 'Sync accepted short stage'; fi
+        [ -s "$breadcrumb" ] || fail 'failed verification consumed the settings breadcrumb'
         continue
     fi
     copy_file_to_node 192.0.2.2 settings/settings.json 2 || fail 'Sync staged transfer'
+    if [ "$projection" = invalid-staged ]; then
+        cp "$breadcrumb" "$ROOT/breadcrumb.good"
+        for fault in malformed-size extra-line empty; do
+            case "$fault" in
+                malformed-size) sed '2s/^/x/' "$ROOT/breadcrumb.good" > "$breadcrumb" ;;
+                extra-line) printf '\n' >> "$breadcrumb" ;;
+                empty) : > "$breadcrumb" ;;
+            esac
+            if sync_verify_batch_manifest 192.0.2.2 2 settings/settings.json; then fail "Sync accepted $fault breadcrumb"; fi
+            [ -f "$breadcrumb" ] || fail "$fault rejection removed the breadcrumb"
+            cp "$ROOT/breadcrumb.good" "$breadcrumb"
+            printf 'PASS: manifest rejects %s breadcrumb\n' "$fault"
+        done
+    fi
     sync_verify_batch_manifest 192.0.2.2 2 settings/settings.json || fail 'Sync staged verification'
+    [ ! -e "$breadcrumb" ] || fail 'verified settings breadcrumb was not consumed'
     if [ "$projection" = invalid-staged ]; then
         printf 'invalid JSON after transfer verification\n' >> "$REMOTE_MERV_BASE/settings/settings.json"
         if set_node_flag_remote 192.0.2.2 2; then fail 'Full Sync accepted invalid staged settings'; fi
@@ -304,3 +397,4 @@ for projection in truncated invalid-staged wrong-identity symlink regular; do
 done
 [ ! -e "$(sync_expected_path 2)" ] || fail 'expected-settings breadcrumb left behind'
 printf 'PASS: staged Sync verification, final syntax and identity gates, 0644 and 0600 modes, public link and legacy copy\n'
+printf 'NODE_SETTINGS_PUBLICATION_TEST_PASS shell=%s\n' "${shell_bin##*/}"

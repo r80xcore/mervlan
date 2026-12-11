@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.15"                     #
+#             - File: sync_nodes.sh || version="0.72.16"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -1461,6 +1461,7 @@ verify_file_on_node() { merv_verify_file_on_node_exact "$@"; }
 # until the single remote batch verifier has confirmed the sent content.
 sync_exact_file_contract() {
     _sefc_file="$1"; _sefc_id="$2"
+    local _sefc_line _sefc_length
     case "$_sefc_file" in ''|*..*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
     [ -f "$MERV_BASE/$_sefc_file" ] || return 1
     SYNC_VERIFY_FILE="$_sefc_file"
@@ -1471,24 +1472,32 @@ sync_exact_file_contract() {
     if [ "$_sefc_file" = "settings/settings.json" ]; then
         SYNC_VERIFY_BREADCRUMB=$(sync_expected_path "$_sefc_id")
     fi
-    if [ -s "$SYNC_VERIFY_BREADCRUMB" ]; then
-        SYNC_VERIFY_ALGO=$(sed -n '1p' "$SYNC_VERIFY_BREADCRUMB" 2>/dev/null)
-        SYNC_VERIFY_SIZE=$(sed -n '2p' "$SYNC_VERIFY_BREADCRUMB" 2>/dev/null | tr -cd '0-9')
-        SYNC_VERIFY_DIGEST=$(sed -n '3p' "$SYNC_VERIFY_BREADCRUMB" 2>/dev/null | tr -cd 'a-fA-F0-9')
+    if [ -e "$SYNC_VERIFY_BREADCRUMB" ] || [ -L "$SYNC_VERIFY_BREADCRUMB" ]; then
+        [ -f "$SYNC_VERIFY_BREADCRUMB" ] && [ -s "$SYNC_VERIFY_BREADCRUMB" ] || return 1
+        {
+            IFS= read -r SYNC_VERIFY_ALGO &&
+            IFS= read -r SYNC_VERIFY_SIZE &&
+            IFS= read -r SYNC_VERIFY_DIGEST &&
+            ! { IFS= read -r _sefc_line || [ -n "$_sefc_line" ]; }
+        } < "$SYNC_VERIFY_BREADCRUMB" || return 1
     else
-        SYNC_VERIFY_SIZE=$(wc -c < "$MERV_BASE/$_sefc_file" 2>/dev/null | tr -cd '0-9')
+        _sefc_line=$(wc -c < "$MERV_BASE/$_sefc_file" 2>/dev/null) || return 1
+        SYNC_VERIFY_SIZE=${_sefc_line#"${_sefc_line%%[! ]*}"}
         if merv_has sha256sum; then
             SYNC_VERIFY_ALGO=sha256
-            SYNC_VERIFY_DIGEST=$(sha256sum "$MERV_BASE/$_sefc_file" 2>/dev/null | awk '{print $1}')
         elif merv_has md5sum; then
             SYNC_VERIFY_ALGO=md5
-            SYNC_VERIFY_DIGEST=$(md5sum "$MERV_BASE/$_sefc_file" 2>/dev/null | awk '{print $1}')
+        else
+            return 1
         fi
+        _sefc_line=$("${SYNC_VERIFY_ALGO}sum" < "$MERV_BASE/$_sefc_file" 2>/dev/null) || return 1
+        SYNC_VERIFY_DIGEST=${_sefc_line%% *}
+        case "$_sefc_line" in "$SYNC_VERIFY_DIGEST  -"|"$SYNC_VERIFY_DIGEST *-") ;; *) return 1 ;; esac
     fi
-    case "$SYNC_VERIFY_ALGO:$SYNC_VERIFY_SIZE:$SYNC_VERIFY_DIGEST" in
-        sha256:[0-9]*:[0-9A-Fa-f]*|md5:[0-9]*:[0-9A-Fa-f]*) return 0 ;;
-    esac
-    return 1
+    case "$SYNC_VERIFY_ALGO" in sha256) _sefc_length=64 ;; md5) _sefc_length=32 ;; *) return 1 ;; esac
+    case "$SYNC_VERIFY_SIZE" in ''|*[!0-9]*) return 1 ;; esac
+    case "$SYNC_VERIFY_DIGEST" in ''|*[!0-9A-Fa-f]*) return 1 ;; esac
+    [ "${#SYNC_VERIFY_DIGEST}" -eq "$_sefc_length" ]
 }
 
 # Verify every staged file independently, but serialize all exact size/digest
@@ -1576,34 +1585,33 @@ _svm_count=0
 while IFS='|' read -r _svm_file _svm_algo _svm_size _svm_digest _svm_extra || [ -n "$_svm_file" ]; do
     [ -n "$_svm_file" ] && [ -n "$_svm_algo" ] && [ -n "$_svm_size" ] && [ -n "$_svm_digest" ] && [ -z "$_svm_extra" ] || sync_verify_fail manifest invalid-contract
     case "$_svm_file" in ''|*..*|*[!A-Za-z0-9_./-]*) sync_verify_fail "$_svm_file" invalid-path ;; esac
-    case "$_svm_algo:$_svm_size:$_svm_digest" in
-        sha256:[0-9]*:[0-9A-Fa-f]*|md5:[0-9]*:[0-9A-Fa-f]*) ;;
+    case "$_svm_algo" in
+        sha256) _svm_length=64 ;;
+        md5) _svm_length=32 ;;
         *) sync_verify_fail "$_svm_file" invalid-contract ;;
     esac
+    case "$_svm_size" in *[!0-9]*) sync_verify_fail "$_svm_file" invalid-contract ;; esac
+    case "$_svm_digest" in *[!0-9A-Fa-f]*) sync_verify_fail "$_svm_file" invalid-contract ;; esac
+    [ "${#_svm_digest}" -eq "$_svm_length" ] || sync_verify_fail "$_svm_file" invalid-contract
     [ -s "$_svm_file" ] || sync_verify_fail "$_svm_file" missing
-    _svm_actual_size=$(wc -c < "$_svm_file" 2>/dev/null | tr -cd '0-9')
+    _svm_actual_size=$(wc -c < "$_svm_file" 2>/dev/null) || sync_verify_fail "$_svm_file" size
+    _svm_actual_size=${_svm_actual_size#"${_svm_actual_size%%[! ]*}"}
     [ "$_svm_actual_size" = "$_svm_size" ] || sync_verify_fail "$_svm_file" size
-    case "$_svm_algo" in
-        sha256)
-            if type sha256sum >/dev/null 2>&1; then
-                _svm_actual_digest=$(sha256sum "$_svm_file" 2>/dev/null | awk '{print $1}')
-            elif type openssl >/dev/null 2>&1; then
-                _svm_actual_digest=$(openssl dgst -sha256 "$_svm_file" 2>/dev/null | awk '{print $NF}')
-            else
-                sync_verify_fail "$_svm_file" digest-tool
-            fi
-            ;;
-        md5)
-            if type md5sum >/dev/null 2>&1; then
-                _svm_actual_digest=$(md5sum "$_svm_file" 2>/dev/null | awk '{print $1}')
-            elif type openssl >/dev/null 2>&1; then
-                _svm_actual_digest=$(openssl dgst -md5 "$_svm_file" 2>/dev/null | awk '{print $NF}')
-            else
-                sync_verify_fail "$_svm_file" digest-tool
-            fi
-            ;;
-        *) sync_verify_fail "$_svm_file" invalid-algorithm ;;
-    esac
+    if type "${_svm_algo}sum" >/dev/null 2>&1; then
+        _svm_line=$("${_svm_algo}sum" < "$_svm_file" 2>/dev/null) || sync_verify_fail "$_svm_file" digest
+        _svm_actual_digest=${_svm_line%% *}
+        case "$_svm_line" in "$_svm_actual_digest  -"|"$_svm_actual_digest *-") ;; *) sync_verify_fail "$_svm_file" digest ;; esac
+    elif type openssl >/dev/null 2>&1; then
+        _svm_line=$(openssl dgst "-$_svm_algo" < "$_svm_file" 2>/dev/null) || sync_verify_fail "$_svm_file" digest
+        _svm_actual_digest=${_svm_line##* }
+        case "$_svm_algo:$_svm_line" in
+            sha256:"SHA256(stdin)= $_svm_actual_digest"|sha256:"SHA2-256(stdin)= $_svm_actual_digest"|\
+            md5:"MD5(stdin)= $_svm_actual_digest"|*:"(stdin)= $_svm_actual_digest") ;;
+            *) sync_verify_fail "$_svm_file" digest ;;
+        esac
+    else
+        sync_verify_fail "$_svm_file" digest-tool
+    fi
     [ "$_svm_actual_digest" = "$_svm_digest" ] || sync_verify_fail "$_svm_file" digest
     _svm_count=$((_svm_count + 1))
 done
@@ -1615,7 +1623,8 @@ EOF
 $_vbm_remote_body"
     merv_ssh_stream_stdin "$_vbm_id" "$_vbm_ip" "$_vbm_cmd" < "$_vbm_manifest" > "$_vbm_result_file" 2>/dev/null
     _vbm_stream_rc=$?
-    _vbm_result=$(tail -n 1 "$_vbm_result_file" 2>/dev/null | tr -d '\r\n')
+    _vbm_result=$(tail -n 1 "$_vbm_result_file" 2>/dev/null) || _vbm_result=""
+    _vbm_result=${_vbm_result%"$(printf '\r')"}
     rm -f "$_vbm_manifest" "$_vbm_result_file" 2>/dev/null || :
 
     if [ "$_vbm_stream_rc" -ne 0 ]; then
