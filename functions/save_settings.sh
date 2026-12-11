@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: save_settings.sh || version="0.59"                     #
+#               - File: save_settings.sh || version="0.61"                     #
 # ============================================================================ #
 # - Purpose:    Save current vlanmgr_* settings from custom_settings.txt into  #
 #               settings.json (persistent storage) and public settings.json.   #
@@ -1458,6 +1458,7 @@ fi
 
 _save_node_sync_status="skipped"
 _save_node_sync_generation=0
+_save_sync_fields=""
 if [ "$_save_public_status" != "ok" ]; then
     _save_node_sync_status="skipped-public-failure"
 fi
@@ -1479,7 +1480,9 @@ if [ "${SAVE_SCOPE:-full}" != "clientmeta" ] && [ "${SAVE_SCOPE:-full}" != "wan_
        { [ "$_auto_sync_flag" = "1" ] || [ "$_auto_sync_flag" = "true" ] || [ "$_auto_sync_flag" = "yes" ]; }; then
         _should_auto_sync="yes"
     elif [ -z "$_auto_sync_flag" ] && [ -n "$_nodes_configured" ]; then
-        if type ssh_keys_effectively_installed >/dev/null 2>&1 && ssh_keys_effectively_installed 2>/dev/null; then
+        if [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type merv_settings_reconcile_auto_enabled >/dev/null 2>&1; then
+            if merv_settings_reconcile_auto_enabled; then _should_auto_sync=yes; fi
+        elif type ssh_keys_effectively_installed >/dev/null 2>&1 && ssh_keys_effectively_installed 2>/dev/null; then
             _should_auto_sync="yes"
         fi
     fi
@@ -1497,9 +1500,7 @@ if [ "${SAVE_SCOPE:-full}" != "clientmeta" ] && [ "${SAVE_SCOPE:-full}" != "wan_
             fi
         fi
 
-        # The acknowledgement exposes only the monotonic generation, never a
-        # digest or node list. It lets the WebUI observe the exact durable
-        # obligation it just created without becoming a second authority.
+        # Expose only correlation metadata, never settings or topology digests.
         if [ "$_save_reconcile_published" = "yes" ] && merv_settings_reconcile_read; then
             _save_node_sync_generation="$MERV_SETTINGS_RECONCILE_GENERATION"
         fi
@@ -1519,10 +1520,7 @@ if [ "${SAVE_SCOPE:-full}" != "clientmeta" ] && [ "${SAVE_SCOPE:-full}" != "wan_
             _save_node_sync_status="paused"
             info -c vlan,cli "Node settings convergence is paused while automatic synchronization is disabled"
         elif [ -n "${MERV_PROGRESS_TOKEN:-}" ]; then
-            # A WebUI Save never owns the nested node mutation.  The browser
-            # or backend reconciler may start the separate settings-only
-            # action after this terminal Save acknowledgement, and the
-            # durable marker survives browser loss or a failed start.
+            # The dispatcher owns the follow-up once it has settled Save.
             _save_node_sync_status="pending"
             info -c vlan,cli "Node settings auto-sync queued after local save"
         else
@@ -1558,10 +1556,19 @@ if [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_partial >/dev/null 2>&1 
         _save_ack_partial=action_ack_stage_partial
         _save_ack_ok=action_ack_stage_ok
     fi
-    _save_ack_result="{\"local_saved\":\"1\",\"node_sync\":\"$_save_node_sync_status\",\"node_sync_generation\":\"$_save_node_sync_generation\"}"
+    if [ "$_save_node_sync_generation" -gt 0 ] && [ -n "${MERV_SETTINGS_RECONCILE_ID:-}" ]; then
+        _save_sync_fields=",\"obligation_id\":\"$MERV_SETTINGS_RECONCILE_ID\""
+        case "$SAVE_SCOPE:$_save_node_sync_status:${MERV_SETTINGS_RECONCILE_STATUS:-}:$_save_ack_ok" in
+            normal:pending:pending:action_ack_stage_ok|full:pending:pending:action_ack_stage_ok|            normal:pending:retry:action_ack_stage_ok|full:pending:retry:action_ack_stage_ok)
+                _save_sync_fields="$_save_sync_fields,\"sync_token\":\"auto.$_save_action_lock_nonce\""
+                ;;
+        esac
+    fi
+    _save_ack_scope=",\"save_scope\":\"$SAVE_SCOPE\""
+    _save_ack_result="{\"local_saved\":\"1\",\"node_sync\":\"$_save_node_sync_status\",\"node_sync_generation\":\"$_save_node_sync_generation\"$_save_ack_scope$_save_sync_fields}"
     if [ "$_save_public_status" != "ok" ]; then
         "$_save_ack_partial" "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
-            "{\"local_saved\":\"1\",\"public_settings\":\"failed\",\"node_sync\":\"$_save_node_sync_status\",\"node_sync_generation\":\"$_save_node_sync_generation\"}" \
+            "{\"local_saved\":\"1\",\"public_settings\":\"failed\",\"node_sync\":\"$_save_node_sync_status\",\"node_sync_generation\":\"$_save_node_sync_generation\"$_save_ack_scope$_save_sync_fields}" \
             "Settings saved locally, but public settings publication failed: $_save_public_reason" \
             '["public-settings-publication-failed"]' >/dev/null 2>&1 || :
     elif [ "$_save_node_sync_status" = "failed" ]; then

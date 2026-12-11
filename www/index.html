@@ -9401,7 +9401,7 @@
         // browser session so a reload can reattach to the router-owned token. Modal-
         // embedded and browser-owned work deliberately stays local to its UI flow.
         function persistedActionEligible(task) {
-          return !!(task && task.progressBacked && !task.embedded && !task.frontendOwned);
+          return !!(task && task.progressBacked && (!task.embedded || task.fromSave) && !task.frontendOwned);
         }
 
         function clearPersistedProgressAction(token) {
@@ -9425,6 +9425,7 @@
               label: task.label,
               mode: task.mode,
               notice: task.notice,
+              ...(task.fromSave ? { fromSave: true, obligationId: task.obligationId } : {}),
               started_at: task.startedAt,
               deadline_at: task.deadlineAt
             }));
@@ -9492,7 +9493,7 @@
         function terminalSnapshotFor(activeAction, kind, message) {
           const progress = el('mervlanLoadingProgress');
           const percent = progress ? progress.getAttribute('aria-valuenow') : null;
-          const successful = kind === 'complete' || kind === 'partial';
+          const successful = kind === 'complete' || kind === 'partial' || kind === 'deferred';
           return {
             token: activeAction.token,
             sequence: activeAction.sequence,
@@ -9501,6 +9502,7 @@
             notice: activeAction.notice,
             kind,
             successful,
+            hidePercent: kind === 'deferred',
             message: String(message || (successful ? 'Complete' : 'Action failed.')),
             percent: percent === null ? null : Number(percent)
           };
@@ -9519,7 +9521,8 @@
               error.classList.remove('is-visible');
             }
             setMessage(snapshot.message, 'Complete');
-            setProgress(100, 'determinate');
+            if (snapshot.hidePercent) setProgress(null, 'none');
+            else setProgress(100, 'determinate');
           } else {
             if (error) {
               error.textContent = snapshot.message;
@@ -9567,15 +9570,16 @@
         function setMiniVisible(visible) {
           if (active && !active.terminal) {
             setCompactState('running', 'Running — ' + active.label);
-          } else if (active && active.terminal && lastTerminal) {
-            setCompactState(lastTerminal.successful ? 'completed' : 'failed',
-              (lastTerminal.successful ? 'Completed — ' : 'Failed — ') + lastTerminal.label);
-          } else if (visible && lastTerminal) {
-            setCompactState(lastTerminal.successful ? 'completed' : 'failed',
-              (lastTerminal.successful ? 'Completed — ' : 'Failed — ') + lastTerminal.label);
+          } else if (lastTerminal && (active?.terminal || visible)) {
+            setTerminalCompactState(lastTerminal);
           } else {
             setCompactState('idle', 'Idle');
           }
+        }
+
+        function setTerminalCompactState(snapshot) {
+          const prefix = snapshot.kind === 'deferred' ? 'Deferred' : snapshot.successful ? 'Completed' : 'Failed';
+          setCompactState(snapshot.successful ? 'completed' : 'failed', prefix + ' — ' + snapshot.label);
         }
 
         function setInfoVisible() {
@@ -9607,7 +9611,7 @@
 
           const numeric = Number(percent);
           const determinate = Number.isFinite(numeric) && numeric >= 0 && numeric <= 100 && mode === 'determinate';
-          progress.classList.toggle('is-indeterminate', !determinate);
+          progress.classList.toggle('is-indeterminate', !determinate && mode !== 'none');
           if (determinate) {
             const rounded = Math.round(numeric);
             fill.style.width = rounded + '%';
@@ -9649,12 +9653,13 @@
             error.textContent = '';
             error.classList.remove('is-visible');
           }
-          if (close) close.style.display = 'none';
+          if (close) close.style.display = active.fromSave ? '' : 'none';
           setNotice(active.notice);
           setCompactState('running', 'Running — ' + active.label);
-          setMessage('Starting ' + active.label.toLowerCase() + '...');
-          setProgress(0, active.mode === 'phase' ? 'determinate' : active.mode);
-          setPanelOpen(true);
+          setMessage(active.fromSave ? 'Node synchronization is queued…' : 'Starting ' + active.label.toLowerCase() + '...');
+          if (active.fromSave) setProgress(null, 'indeterminate');
+          else setProgress(0, active.mode === 'phase' ? 'determinate' : active.mode);
+          setPanelOpen(!active.minimized);
         }
 
         function waitsForSshTrustAck() {
@@ -9684,7 +9689,7 @@
             return;
           }
           if (status.label) active.label = String(status.label);
-          if (status.notice) active.notice = String(status.notice);
+          if (status.notice && !active.fromSave) active.notice = String(status.notice);
           persistProgressAction(active);
           const actionEl = el('mervlanLoadingAction');
           if (actionEl) actionEl.textContent = active.label;
@@ -9715,7 +9720,7 @@
           const paused = active;
           clearTimers();
           clearPersistedProgressAction(paused.token);
-          if (typeof releaseActionLock === 'function') releaseActionLock(paused.action);
+          if (!paused.fromSave && typeof releaseActionLock === 'function') releaseActionLock(paused.action);
           setPanelOpen(false);
           setCompactState('idle', 'Idle');
           active = null;
@@ -9725,6 +9730,16 @@
         function applyAck(ack) {
           if (!active || !ack || ack.request_token !== active.token) return;
           active.ackSeen = true;
+          if (active.action === 'save_vlanmgr') {
+            if (active.resumed) {
+              const receipt = normalizeSettingsSaveAcknowledgement({ status: ack.status, result: ack });
+              if (!receipt.ok) finalize('failed', receipt.error);
+              else if (!observeSavedSync(receipt, active.token)) {
+                finalize(receipt.warning ? 'partial' : 'complete', receipt.warning || 'Settings saved on MAIN.');
+              }
+            }
+            return;
+          }
           const status = String(ack.status || '');
           const message = String(ack.message || '');
           if (active.action === 'sshtrustabort_vlanmgr' && (status === 'ok' || status === 'partial')) {
@@ -9774,6 +9789,27 @@
             if (typeof clearSshTrustDecision === 'function') clearSshTrustDecision();
             return;
           }
+          if (active.fromSave) {
+            const outcome = ack.result?.sync_outcome;
+            const generation = ack.result?.verified_generation;
+            if (status === 'ok' && outcome === 'verified' && Number.isInteger(generation) && generation >= 0 && generation <= 2147483647) {
+              const convergence = generation > 0 && active.obligationId && ack.result?.obligation_id === active.obligationId
+                ? ' The saved settings generation was verified.'
+                : ' Convergence of the saved settings generation is unconfirmed.';
+              finalize('complete', (message || 'Settings transfer verified for the current node set.') + convergence);
+            } else if (status === 'partial' && outcome === 'deferred' && generation === 0) {
+              finalize('deferred', message || 'Settings synchronization was deferred.');
+            } else if (status === 'error') {
+              if ((outcome === 'unconfirmed' && generation === 0) ||
+                  ['cleanup-failed', 'action-lock-cleanup-failed'].includes(ack.error_code)) {
+                finalize('transport-unknown', message || 'Settings synchronization settlement could not be confirmed.');
+              } else if ((outcome === 'failed' && generation === 0) ||
+                  ['action-lock-owner-unknown', 'action-lock-parent-invalid', 'child-context-export-failed'].includes(ack.error_code)) {
+                finalize('failed', message || 'Settings synchronization failed.');
+              }
+            }
+            return;
+          }
           if (status === 'ok' || status === 'partial') {
             finalize(status === 'partial' ? 'partial' : 'complete', message || (status === 'partial' ? 'Complete with warnings.' : 'Complete'));
             if (active.action === 'sshtrustresume_vlanmgr' && typeof clearSshTrustDecision === 'function') {
@@ -9795,7 +9831,8 @@
         }
 
         async function pollStatus() {
-          if (!active || active.terminal || active.fetchInFlight || !active.progressBacked) return;
+          if (!active || active.terminal) return;
+          if (active.fetchInFlight || !active.progressBacked) return;
           const current = active;
           const currentSequence = current.sequence;
           current.fetchInFlight = true;
@@ -9805,15 +9842,31 @@
               ? await fetchJsonBounded('tmp/progress/' + encodeURIComponent(current.token) + '.json?_=' + cacheBust)
               : null;
             if (active !== current || current.sequence !== currentSequence) return;
-            if (progress) applyStatus(progress);
+            // The dispatched worker reports progress before settlement. Only
+            // the correlated dispatcher result can settle a chained Sync.
+            const correlated = current.fromSave || current.action === 'save_vlanmgr';
+            const syncTerminal = correlated && progress?.action === current.action && progress.token === current.token &&
+              ['complete', 'failed', 'stale'].includes(progress.state);
+            if (progress && !syncTerminal && (!correlated || progress.action === current.action)) applyStatus(progress);
             const ack = current.progressBacked
               ? await fetchJsonBounded('tmp/results/actions/' + encodeURIComponent(current.token) + '.json?_=' + cacheBust)
               : null;
             if (active !== current || current.sequence !== currentSequence) return;
-            if (ack) applyAck(ack);
+            if (ack && (!correlated || ack.action === current.action)) applyAck(ack);
+            if (active !== current) return; // A trust acknowledgement may have paused the action.
+            const workerReport = syncTerminal && (progress.error || progress.message);
+            if (current.fromSave && syncTerminal && !current.terminal && !current.transportUnknown) {
+              current.statusSeen = true;
+              setMessage(workerReport ? 'Waiting for the router result. Worker reported: ' + workerReport : 'Waiting for the router result.');
+              setProgress(null, 'indeterminate');
+            }
             if (!current.terminal && Date.now() >= current.deadlineAt) {
               const noPublishedResult = !current.statusSeen && !current.ackSeen;
-              finalize('transport-unknown', noPublishedResult
+              finalize('transport-unknown', current.fromSave
+                ? 'Node synchronization is not confirmed.' + (workerReport
+                  ? ' Worker reported: ' + workerReport
+                  : ' The router may still be processing the request.')
+                : noPublishedResult
                 ? 'Backend completion is not confirmed. The router may still be applying, or it may have restarted and lost its temporary action state. Verify the current VLAN state before retrying.'
                 : 'Backend completion is not confirmed yet. The action remains protected; wait for the router result.');
             }
@@ -9822,11 +9875,12 @@
           }
         }
 
-        function finalize(kind, message) {
+        function finalize(kind, message, handoff = false) {
           if (!active) return false;
           if (kind === 'transport-unknown') {
             if (active.transportUnknown) return false;
             active.transportUnknown = true;
+            if (active.fromSave) notifyProgressSubscribers({ state: 'unconfirmed', message });
             const unknown = el('mervlanLoadingError');
             if (unknown) {
               unknown.textContent = String(message || 'Backend completion is not confirmed yet.');
@@ -9838,12 +9892,12 @@
           }
           if (active.terminal) return false;
           active.terminal = true;
-          active.state = kind === 'complete' || kind === 'partial' ? kind : 'failed';
+          active.state = kind === 'complete' || kind === 'partial' || kind === 'deferred' ? kind : 'failed';
           clearTimers();
           clearPersistedProgressAction(active.token);
+          if (!active.fromSave && typeof releaseActionLock === 'function') releaseActionLock(active.action);
           invalidateTerminalStateTimer();
           lastTerminal = terminalSnapshotFor(active, kind, message);
-          if (typeof releaseActionLock === 'function') releaseActionLock(active.action);
           if (typeof active.completionResolve === 'function') {
             active.completionResolve({
               state: active.state,
@@ -9853,16 +9907,21 @@
             });
             active.completionResolve = null;
           }
+          if (handoff) {
+            active = null;
+            return true;
+          }
           const error = el('mervlanLoadingError');
           const closeButton = el('mervlanLoadingCloseBtn');
-          if (kind === 'complete' || kind === 'partial') {
+          if (lastTerminal.successful) {
             if (error) {
               error.textContent = '';
               error.classList.remove('is-visible');
             }
             setMessage(message, 'Complete');
-            setProgress(100, 'determinate');
-            if (!active.embedded) setCompactState('completed', 'Completed — ' + active.label);
+            if (lastTerminal.hidePercent) setProgress(null, 'none');
+            else setProgress(100, 'determinate');
+            if (!active.embedded) setTerminalCompactState(lastTerminal);
           } else {
             if (error) {
               error.textContent = String(message || 'Action failed.');
@@ -9890,6 +9949,14 @@
             return;
           }
           if (!active.terminal) {
+            if (active.fromSave) {
+              clearPersistedProgressAction(active.token);
+              clearTimers();
+              active = null;
+              setPanelOpen(false);
+              setCompactState('idle', 'Idle');
+              return;
+            }
             if (active.transportUnknown) {
               setPanelOpen(false);
               setCompactState('running', 'Running — Waiting for router result');
@@ -9899,8 +9966,7 @@
           clearTimers();
           setPanelOpen(false);
           if (!active.embedded && lastTerminal) {
-            setCompactState(lastTerminal.successful ? 'completed' : 'failed',
-              (lastTerminal.successful ? 'Completed — ' : 'Failed — ') + lastTerminal.label);
+            setTerminalCompactState(lastTerminal);
           }
           active = null;
         }
@@ -9930,11 +9996,21 @@
         function start(actionName, label, options = {}) {
           const config = getConfig(actionName);
           if (!config || config.display !== 'panel') return null;
-          if (active) return null;
+          const followUp = options.followUp;
+          let minimized = false;
+          if (options.saveToken) {
+            if (!followUp || active?.action !== 'save_vlanmgr' ||
+                active.token !== options.saveToken || active.terminal) return null;
+            minimized = active.minimized;
+            finalize('complete', options.notice, true);
+          } else if (active?.fromSave && active.embedded && !followUp) {
+            // Foreground actions can replace an embedded, read-only observer.
+            close();
+          } else if (active) return null;
 
           invalidateTerminalStateTimer();
 
-          const token = createMerVLANLoadingToken();
+          const token = followUp?.syncToken || options.requestToken || createMerVLANLoadingToken();
           let completionResolve;
           const completion = new Promise(resolve => { completionResolve = resolve; });
           const startedAt = Date.now();
@@ -9956,9 +10032,11 @@
             progressBacked: options.progressBacked !== false,
             frontendOwned: options.frontendOwned === true || config.frontend_owned === true,
             embedded: options.embedded === true,
+            fromSave: !!followUp,
+            obligationId: followUp?.obligationId || '',
             completionResolve,
             progressSubscribers: typeof options.onProgress === 'function' ? [options.onProgress] : [],
-            minimized: false
+            minimized
           };
           persistProgressAction(active);
           renderStart();
@@ -9978,6 +10056,29 @@
             completion,
             isRunning: () => !!active && active.token === token && active.state === 'running'
           };
+        }
+
+        function observeSavedSync(receipt, saveToken = '') {
+          if (!receipt.syncToken || !receipt.obligationId) return null;
+          const observation = saveToken ? null : _svcConvergenceObservation;
+          return start('syncsettings_vlanmgr', 'Auto-sync Settings to Node(s)', {
+            followUp: receipt,
+            saveToken,
+            notice: receipt.publicSettings === 'failed'
+              ? 'Settings saved on MAIN. Public WebUI publication failed.'
+              : 'Settings saved on MAIN.',
+            embedded: !saveToken,
+            onProgress: observation ? status => {
+              if (_svcConvergenceObservation !== observation) return;
+              if (status.state === 'unconfirmed') {
+                observation.settlement = { label: 'Sync result', message: status.message, state: 'warning' };
+                setServiceTransactionRow('svcTransactionAutoSyncDetail', observation.settlement);
+              } else {
+                observation.settlement = null;
+                mirrorServiceAutoSyncProgress(status);
+              }
+            } : undefined
+          });
         }
 
         function updateTask(token, message, percent) {
@@ -10067,6 +10168,8 @@
             progressBacked: true,
             frontendOwned: false,
             embedded: false,
+            fromSave: saved.fromSave === true && saved.action === 'syncsettings_vlanmgr',
+            obligationId: validSettingsObligationId(saved.obligationId),
             completionResolve: null,
             progressSubscribers: [],
             minimized: false,
@@ -10094,6 +10197,7 @@
 
         return {
           start,
+          observeSavedSync,
           minimize,
           restore,
           complete,
@@ -10152,6 +10256,12 @@
           lastLogText = "";
 
           const parentWin = window.parent;
+          const failSubmission = message => {
+            if (loadingTask) loadingTask.fail(message);
+            else releaseActionLock(actionScriptName);
+            startPolling();
+            return false;
+          };
           let submitted;
           let transportPromise = null;
           if (parentWin && typeof parentWin.MVM_triggerAsync === "function") {
@@ -10162,20 +10272,13 @@
           } else if (parentWin && typeof parentWin.MVM_exec === "function") {
             submitted = parentWin.MVM_exec(actionScriptName, null, actionParentOpts);
           } else {
-            // Always log failures, even in quiet mode.
             appendCliText(`[${new Date().toLocaleString()}] Parent handler not available for ${description}.\n`, { scroll: 'force' });
-            if (loadingTask) loadingTask.fail('The action could not be submitted.');
-            releaseActionLock(actionScriptName);
-            startPolling();
-            return false;
+            return failSubmission('The action could not be submitted.');
           }
 
           if (submitted === false) {
             appendCliText(`[${new Date().toLocaleString()}] Parent rejected or deduplicated ${description}.\n`, { scroll: 'force' });
-            if (loadingTask) loadingTask.fail('The action was rejected or is already running.');
-            releaseActionLock(actionScriptName);
-            startPolling();
-            return false;
+            return failSubmission('The action was rejected or is already running.');
           }
 
           if (typeof afterSubmit === "function") {
@@ -10504,34 +10607,26 @@
         setServiceSettingsBusy(_svcTransactionActive);
       }
 
+      function validSettingsObligationId(value) {
+        return typeof value === 'string' && value.length <= 80 && /^\d+(?:\.\d+){3}$/.test(value) ? value : '';
+      }
+
       function parseServiceConvergenceStatus(raw) {
         if (!raw || typeof raw !== 'object') return null;
         const allowed = new Set(['pending', 'queued', 'running', 'blocked', 'retry', 'paused', 'verified']);
-        const fields = new Set(['format', 'active', 'generation', 'status', 'attempt', 'next_epoch', 'updated_epoch']);
+        const fields = new Set(['format', 'active', 'generation', 'status', 'attempt', 'next_epoch', 'updated_epoch', 'obligation_id']);
         if (Object.keys(raw).some(key => !fields.has(key))) return null;
-        const generation = Number(raw.generation);
-        const attempt = Number(raw.attempt);
-        const nextEpoch = Number(raw.next_epoch);
-        const updatedEpoch = Number(raw.updated_epoch);
-        if (raw.format !== 1 || typeof raw.active !== 'boolean' || !Number.isInteger(generation) || generation < 1 ||
-          !allowed.has(raw.status) || !Number.isInteger(attempt) || attempt < 0 ||
-          !Number.isInteger(nextEpoch) || nextEpoch < 0 || !Number.isInteger(updatedEpoch) || updatedEpoch < 0) {
+        const { generation, attempt, next_epoch: nextEpoch, updated_epoch: updatedEpoch } = raw;
+        if (raw.format !== 1 || raw.active !== (raw.status !== 'verified') ||
+          !Number.isInteger(generation) || generation < 1 || generation > 2147483647 ||
+          !allowed.has(raw.status) || !Number.isInteger(attempt) || attempt < 0 || attempt > 100000 ||
+          !Number.isInteger(nextEpoch) || nextEpoch < 0 || nextEpoch > 2147483647 ||
+          !Number.isInteger(updatedEpoch) || updatedEpoch < 0 || updatedEpoch > 2147483647) {
           return null;
         }
-        return { generation, active: raw.active, status: raw.status, attempt, nextEpoch, updatedEpoch };
-      }
-
-      // A modal opened mid-convergence has no correlated Save acknowledgement,
-      // but an active durable record is still the current operation. Adopt that
-      // generation once so its later verified projection can replace the live
-      // in-progress row. Inactive historical records remain intentionally silent.
-      function adoptServiceConvergenceGeneration(expectedGeneration, status) {
-        const expected = Number.isInteger(Number(expectedGeneration)) && Number(expectedGeneration) > 0
-          ? Number(expectedGeneration) : 0;
-        if (expected || !status || !status.active || !Number.isInteger(Number(status.generation)) || Number(status.generation) < 1) {
-          return expected;
-        }
-        return Number(status.generation);
+        const obligationId = validSettingsObligationId(raw.obligation_id);
+        if ('obligation_id' in raw && !obligationId) return null;
+        return { generation, obligationId, active: raw.active, status: raw.status, attempt, nextEpoch, updatedEpoch };
       }
 
       function describeServiceSyncProgress(status) {
@@ -10542,23 +10637,15 @@
         return message ? { state: 'info', message } : null;
       }
 
-      function describeServiceConvergence(status, expectedGeneration = 0) {
-        if (!status) {
-          if (!expectedGeneration) return { terminal: true, silent: true };
-          return { terminal: false, state: 'warning', message: 'Convergence status is unavailable; backend reconciliation continues safely.' };
-        }
-        // On a later modal open we have no Save-generation expectation. Only an
-        // active backend obligation is meaningful; an old terminal projection
-        // must not be presented as proof for unrelated current settings.
-        if (!expectedGeneration && !status.active) return { terminal: true, silent: true };
-        if (expectedGeneration && status.generation < expectedGeneration) {
-          return { terminal: false, state: 'info', message: 'Waiting for the current synchronization generation…' };
-        }
-        if (expectedGeneration && status.generation > expectedGeneration) {
-          return { terminal: false, state: 'info', generation: status.generation, message: 'A newer settings change superseded this synchronization.' };
+      function describeServiceConvergence(status, obligationId = '') {
+        if (!status || (obligationId && status.obligationId !== obligationId)) {
+          if (!obligationId) return { terminal: true, silent: true };
+          return { terminal: false, state: 'warning', message: 'Waiting for convergence of the saved settings.' };
         }
         if (!status.active && status.status === 'verified') {
-          return { terminal: true, state: 'success', message: 'Settings synchronized ✓' };
+          return obligationId
+            ? { terminal: true, state: 'success', message: 'Settings synchronized ✓' }
+            : { terminal: true, silent: true };
         }
         switch (status.status) {
           case 'pending':
@@ -10577,9 +10664,11 @@
         }
       }
 
-      async function fetchServiceConvergenceStatus() {
+      async function fetchServiceConvergenceStatus(readJson) {
+        const url = PATHS.SETTINGS_RECONCILE_STATUS + '?_=' + Date.now();
+        if (readJson) return parseServiceConvergenceStatus(await readJson(url));
         try {
-          const response = await fetch(PATHS.SETTINGS_RECONCILE_STATUS + '?_=' + Date.now(), {
+          const response = await fetch(url, {
             cache: 'no-store', headers: { Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
           });
           if (!response.ok) return null;
@@ -10595,28 +10684,27 @@
         setServiceTransactionRow('svcTransactionAutoSyncDetail');
       }
 
-      function observeServiceConvergence(generation = 0, options = {}) {
+      function observeServiceConvergence(obligationId = '', options = {}) {
         const modal = document.getElementById('serviceSettingsModal');
         if (!modal || modal.style.display === 'none') return;
         const token = ++_svcConvergenceObservationSequence;
-        const expected = Number.isInteger(Number(generation)) && Number(generation) > 0 ? Number(generation) : 0;
-        const previous = _svcConvergenceObservation?.generation === expected ? _svcConvergenceObservation : null;
         const observation = _svcConvergenceObservation = {
-          token, generation: expected, terminal: false, progressActive: previous?.progressActive === true,
-          publicFailure: options.publicFailure === true || previous?.publicFailure === true
+          token, obligationId: validSettingsObligationId(obligationId),
+          progressActive: false, publicFailure: options.publicFailure === true
         };
-        if (!previous) setServiceTransactionRow('svcTransactionAutoSyncDetail');
+        setServiceTransactionRow('svcTransactionAutoSyncDetail');
         const poll = async () => {
           if (token !== _svcConvergenceObservationSequence || modal.style.display === 'none') return;
           const status = await fetchServiceConvergenceStatus();
           if (token !== _svcConvergenceObservationSequence || modal.style.display === 'none') return;
-          const observedGeneration = adoptServiceConvergenceGeneration(observation.generation, status);
-          const description = describeServiceConvergence(status, observedGeneration);
-          observation.generation = description.generation || observedGeneration;
+          if (!observation.obligationId && status?.active && options.adopt !== false) {
+            observation.obligationId = status.obligationId;
+          }
+          const description = describeServiceConvergence(status, observation.obligationId);
           observation.terminal = description.terminal;
-          observation.progressActive = status?.active === true && status.generation === observedGeneration &&
+          observation.progressActive = status?.active === true && status.obligationId === observation.obligationId &&
             ['pending', 'queued', 'running'].includes(status.status);
-          if (!observation.progressActive) setServiceTransactionRow('svcTransactionAutoSyncDetail');
+          if (!observation.progressActive) setServiceTransactionRow('svcTransactionAutoSyncDetail', observation.settlement);
           if (!description.silent) {
             setServiceConvergenceStatus(description.message, description.state, {
               publicFailure: observation.publicFailure
@@ -10637,9 +10725,8 @@
       function describeServiceSaveResult(saveResult) {
         const publicFailure = saveResult && saveResult.publicSettings === 'failed';
         const nodeStatus = String(saveResult?.nodeSyncStatus || 'not-required');
-        const generation = Number(saveResult?.nodeSyncGeneration || 0);
         if (['pending', 'queued', 'running', 'retry', 'blocked', 'paused'].includes(nodeStatus)) {
-          return { observe: true, generation, publicFailure };
+          return { observe: true, obligationId: saveResult?.obligationId || '', publicFailure };
         }
         if (nodeStatus === 'failed' || nodeStatus === 'unknown') {
           return { observe: false, publicFailure, state: 'warning', message: 'MAIN: Saved ✓ · Nodes: Synchronization requires attention.' };
@@ -10681,6 +10768,9 @@
           ok: true,
           publicSettings: result.public_settings === 'failed' ? 'failed' : 'ok',
           nodeSyncStatus: result.node_sync ? String(result.node_sync) : 'ok',
+          obligationId: validSettingsObligationId(result.obligation_id),
+          syncToken: /^auto\.\d+(?:\.\d+){3}$/.test(result.sync_token || '') &&
+            result.sync_token.length <= 96 ? result.sync_token : '',
           nodeSyncGeneration: Number.isInteger(generation) && generation > 0 ? generation : 0,
           warning: acknowledgement.status === 'partial' ? (acknowledgement.message || verifiedAck?.message || 'Settings saved with warnings.') : ''
         };
@@ -11076,9 +11166,10 @@
           markSvcSettingsDirty();
           if (saveSummary.observe) {
             if (!_svcConvergenceObservation) {
-              observeServiceConvergence(saveSummary.generation, {
-                publicFailure: saveSummary.publicFailure
+              observeServiceConvergence(saveSummary.obligationId, {
+                publicFailure: saveSummary.publicFailure, adopt: false
               });
+              MerVLANLoading.observeSavedSync(settingsSaveResult);
             }
           } else if (transactionWarnings.length) {
             setServiceTransactionStatus(transactionWarnings.join(' '), 'warning');
@@ -14582,91 +14673,24 @@
         return value == null || value === '' || value === '1' || value === 'true' || value === 'yes';
       }
 
-      async function queueAutomaticNodeSettingsSync(options = {}) {
-        const automatic = options.automatic === true;
-        const settingsLoadSequence = _svcSettingsLoadSequence;
-        const convergenceGeneration = Number.isInteger(Number(options.convergenceGeneration)) && Number(options.convergenceGeneration) > 0
-          ? Number(options.convergenceGeneration) : 0;
-        const actionDescription = options.description || (automatic
-          ? 'Auto-sync Settings to Node(s)'
-          : 'Syncing settings to node(s)...');
-        if (options.checkNodes !== false) {
-          const nodeState = await checkForConfiguredNodes();
-          if (nodeState !== 'configured') {
-            if (options.announce !== false) {
-              appendCliText(nodeState === 'unknown'
-                ? "Auto-sync blocked: authoritative node state is unknown. Click Load and retry.\n"
-                : "Auto-sync skipped: no nodes are configured. Run Sync Nodes later after adding a node.\n", { scroll: "force" });
-            }
-            return false;
-          }
+      async function autoSyncAdvancedOverrideNodes() {
+        prepareAdvancedOverrideLoadingLayer();
+        const nodeState = await checkForConfiguredNodes();
+        if (nodeState !== 'configured') {
+          appendCliText(nodeState === 'unknown'
+            ? 'Auto-sync blocked: authoritative node state is unknown. Click Load and retry.\n'
+            : 'Auto-sync skipped: no nodes are configured. Run Sync Nodes later after adding a node.\n', { scroll: 'force' });
+          return false;
         }
-
-        if (options.announce !== false) {
-          appendCliText((automatic ? "Auto-syncing settings to node(s)...\n" : "Syncing settings to node(s)...\n"), { scroll: "force" });
-        }
-
-        // A settings-only action always owns a MerVLAN loading task. If a prior
-        // browser transport ended unexpectedly and left only its local action lock,
-        // that lock cannot represent live work and must not suppress the durable
-        // convergence accelerator. Do not release a lock while its matching loader
-        // is active; the router-side owner lock remains the final concurrency guard.
         const syncAction = 'syncsettings_vlanmgr';
-        const activeLoader = (typeof MerVLANLoading !== 'undefined') ? MerVLANLoading.active : null;
-        if (actionLocks.has(syncAction) && (!activeLoader || activeLoader.action !== syncAction)) {
-          appendCliText('Recovering a stale local settings-sync action lock.\n', { scroll: 'force' });
+        if (actionLocks.has(syncAction) && MerVLANLoading.active?.action !== syncAction) {
           releaseActionLock(syncAction);
         }
-        // The Settings Save has the durable generation before the accelerator's
-        // transport returns. Observe it while the embedded loader is active.
-        if (options.settingsModal && convergenceGeneration && settingsLoadSequence === _svcSettingsLoadSequence) {
-          observeServiceConvergence(convergenceGeneration, { publicFailure: options.publicFailure === true });
-        }
-        const matchesSettingsObservation = () => convergenceGeneration > 0 &&
-          settingsLoadSequence === _svcSettingsLoadSequence &&
-          _svcConvergenceObservation?.generation === convergenceGeneration && !_svcConvergenceObservation.terminal;
-        let progressFinished = false;
-        const mirrorProgress = status => {
-          if (!progressFinished && matchesSettingsObservation()) mirrorServiceAutoSyncProgress(status);
-          if (typeof options.onProgress === 'function') options.onProgress(status);
-        };
+        appendCliText('Syncing settings to node(s)...\n', { scroll: 'force' });
         return queueServiceAction(syncAction, {
-          description: actionDescription,
-          cooldownMs: 8000,
-          loadingOptions: { progressBacked: true, embedded: automatic, onProgress: mirrorProgress },
-          passProgressToken: true,
-          // Keep the separate action's terminal result visible in the Settings
-          // workflow as well as in its progress panel. Do not await this promise:
-          // the synchronizer remains independently owned and can still handle SSH
-          // trust pause/resume without blocking the completed local Save.
-          afterSubmit: automatic ? (loadingTask) => {
-            if (!loadingTask || !loadingTask.completion) return;
-            void loadingTask.completion.then(terminal => {
-              if (!terminal) return;
-              progressFinished = true;
-              if (terminal.state === 'complete') {
-                appendCliText('Auto-sync settings to node(s) complete.\n', { scroll: 'force' });
-              } else if (terminal.state === 'partial') {
-                appendCliText('Auto-sync settings to node(s) completed with warnings: ' + (terminal.message || 'see the VLAN log for details.') + '\n', { scroll: 'force' });
-              } else {
-                appendCliText('Auto-sync settings to node(s) failed: ' + (terminal.message || 'see the VLAN log for details.') + '\n', { scroll: 'force' });
-              }
-              // The loader terminal is only a prompt to inspect the durable marker;
-              // it is not sufficient proof that the matching generation verified.
-              if (matchesSettingsObservation()) {
-                setServiceTransactionRow('svcTransactionAutoSyncDetail');
-                observeServiceConvergence(convergenceGeneration);
-              }
-            });
-          } : undefined
+          description: 'Syncing settings to node(s)...',
+          loadingOptions: { progressBacked: true }
         });
-      }
-
-      async function autoSyncAdvancedOverrideNodes() {
-        // APMO remains open across the separate Sync Nodes action; keep its loader
-        // panel aligned with the same modal while retaining addon-local dimming.
-        prepareAdvancedOverrideLoadingLayer();
-        return queueAutomaticNodeSettingsSync();
       }
 
       async function applyOverrideWithHwProbe(options = {}) {
@@ -15709,7 +15733,7 @@
               typeof MerVLANLoading !== 'undefined';
             if (useMerVLANLoading) {
               loadingTask = MerVLANLoading.start('save_vlanmgr', 'Save Settings', {
-                progressBacked: false
+                requestToken: saveRequestToken
               });
             }
             if (loadingTask) {
@@ -15736,6 +15760,8 @@
             let nodeSyncStatus = 'unknown';
             let nodeSyncGeneration = 0;
             let publicSettings = 'ok';
+            let obligationId = '';
+            let syncToken = '';
             let saveWarning = '';
             let saveCompletionMessage = 'Saved settings loaded';
             if (saveRequestToken) {
@@ -15758,6 +15784,9 @@
               nodeSyncStatus = acknowledged.nodeSyncStatus;
               nodeSyncGeneration = acknowledged.nodeSyncGeneration;
               publicSettings = acknowledged.publicSettings;
+              obligationId = acknowledged.obligationId;
+              syncToken = acknowledged.syncToken;
+              if (loadingTask && syncToken) MerVLANLoading.observeSavedSync(acknowledged, loadingTask.token);
               saveWarning = acknowledged.warning;
               if (saveWarning) appendCliText('Settings saved on MAIN with warning: ' + saveWarning + '\n', { scroll: 'force' });
               // The correlated router acknowledgement is published only after the
@@ -15819,46 +15848,21 @@
             }
             if (publicSettings === 'failed') {
               saveCompletionMessage = 'Settings saved on MAIN; public WebUI settings publication failed';
+            } else if (nodeSyncStatus === 'failed') {
+              saveCompletionMessage = 'Settings saved on MAIN; node synchronization failed';
+            } else if (nodeSyncStatus === 'deferred') {
+              saveCompletionMessage = 'Settings saved on MAIN; node synchronization deferred';
             }
-            if (loadingTask) {
+            if (loadingTask && nodeSyncStatus !== 'pending') {
               loadingTask.complete(saveCompletionMessage);
-              if (loadingTask.completion) await loadingTask.completion;
-              // completion resolves before the terminal panel's delayed close. The
-              // settings-only sync must own a fresh loader, so release Save first.
-              if (typeof MerVLANLoading !== 'undefined') MerVLANLoading.close();
+              if (MerVLANLoading.active?.token === loadingTask.token) MerVLANLoading.close();
+            } else if (loadingTask?.isRunning() && !syncToken) {
+              loadingTask.complete(saveCompletionMessage);
             }
             appendCliText('Save verification complete.\n', { scroll: 'force' });
 
-            // Local persistence is terminal before node mutation begins.  Queue a
-            // separate settings-only action so its own loading task can pause for
-            // SSH trust review and resume the same settings-only action.
-            if (nodeSyncStatus === 'pending') {
-              appendCliText('Starting auto-sync settings to node(s)...\n', { scroll: 'force' });
-              // The backend already confirmed configured nodes and node-relevant
-              // changes before returning `pending`. Do not let a stale/partial UI
-              // cache suppress the authoritative follow-up action; its backend
-              // preflight remains the final guard.
-              const queued = await queueAutomaticNodeSettingsSync({
-                automatic: true,
-                announce: false,
-                checkNodes: false,
-                settingsModal: verificationScope === 'service',
-                convergenceGeneration: nodeSyncGeneration,
-                publicFailure: publicSettings === 'failed'
-              });
-              if (queued !== true) {
-                // The browser is only an accelerator. A backend due worker may
-                // already own this durable generation, so a local busy/refusal is
-                // never authoritative evidence that node convergence failed.
-                saveCompletionMessage = 'Settings saved locally; observing durable node synchronization';
-                appendCliText('Browser auto-sync accelerator did not start; observing backend convergence.\n', { scroll: 'force' });
-              } else {
-                nodeSyncStatus = 'queued';
-                saveCompletionMessage = 'Settings saved locally; auto-sync settings to node(s) started';
-                appendCliText(saveCompletionMessage + '.\n', { scroll: 'force' });
-              }
-            }
-            return { ok: true, changed: true, nodeSyncStatus, nodeSyncGeneration, publicSettings, saveWarning, nodeSyncMessage: saveCompletionMessage };
+            return { ok: true, changed: true, nodeSyncStatus, nodeSyncGeneration, obligationId, syncToken,
+              publicSettings, saveWarning, nodeSyncMessage: saveCompletionMessage };
           } catch (error) {
             const message = error && error.message ? error.message : String(error);
             if (loadingTask) loadingTask.fail(message);

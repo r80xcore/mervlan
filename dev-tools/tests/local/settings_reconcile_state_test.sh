@@ -119,4 +119,30 @@ if merv_settings_reconcile_publish md5:ok cksum:1:2 bogus 0 0; then
 fi
 pass bounded-values-rejected
 
+# Separate completed obligations start again at generation one. Failed public
+# projection must leave only the old identity visible, never the new one.
+merv_settings_reconcile_active && merv_settings_reconcile_clear "$MERV_SETTINGS_RECONCILE_GENERATION"
+merv_settings_reconcile_publish md5:first cksum:nodes pending 0 0 || fail first-reused-generation
+first_identity="$MERV_SETTINGS_RECONCILE_ID"
+merv_settings_reconcile_clear 1 || fail clear-first-reused-generation
+public_projection="$MERV_SETTINGS_RECONCILE_PUBLIC_FILE"
+MERV_SETTINGS_RECONCILE_PUBLIC_FILE="$public_projection.invalid"
+merv_settings_reconcile_publish md5:second cksum:nodes pending 0 0 || fail second-reused-generation
+[ "$MERV_SETTINGS_RECONCILE_GENERATION" = 1 ] || fail generation-reuse
+[ "$MERV_SETTINGS_RECONCILE_ID" != "$first_identity" ] || fail identity-reuse
+grep -Fq "\"obligation_id\":\"$first_identity\"" "$public_projection" || fail stale-projection-identity
+second_identity="$MERV_SETTINGS_RECONCILE_ID"
+merv_settings_reconcile_update 1 md5:second cksum:nodes retry 1 100 || fail retry-update
+[ "$MERV_SETTINGS_RECONCILE_ID" = "$second_identity" ] || fail retry-identity-changed
+pass distinct-obligation-identity-with-stale-projection
+
+# R7 markers have the same protected fields except for the opaque identity.
+sed '/^obligation_id=/d' "$MERV_SETTINGS_RECONCILE_FILE" > "$TEST_ROOT/legacy.state"
+mv "$TEST_ROOT/legacy.state" "$MERV_SETTINGS_RECONCILE_FILE"
+merv_settings_reconcile_read || fail legacy-record-read
+[ -z "$MERV_SETTINGS_RECONCILE_ID" ] && [ "$MERV_SETTINGS_RECONCILE_STATUS" = retry ] || fail legacy-record-attribution
+merv_settings_reconcile_update 1 md5:second cksum:nodes running 1 0 || fail legacy-transition
+[ -z "$MERV_SETTINGS_RECONCILE_ID" ] || fail legacy-transition-invented-attribution
+pass legacy-marker-remains-reconcilable
+
 printf 'SETTINGS_RECONCILE_STATE_OK\n'

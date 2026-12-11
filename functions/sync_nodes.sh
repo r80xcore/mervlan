@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.17"                     #
+#             - File: sync_nodes.sh || version="0.72.20"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -159,6 +159,15 @@ done
 # acknowledge it only while this action still owns the normal serialization.
 SYNC_RECONCILE_ACTIVE=0
 SYNC_RECONCILE_VERIFIED=0
+SYNC_ACK_STAGE=0
+SYNC_ACK_TRANSFER_VERIFIED=0
+SYNC_ACK_EMPTY_TARGETS=0
+SYNC_ACK_VERIFIED_GENERATION=0
+SYNC_ACK_VERIFIED_ID=""
+if [ "${MERV_ACTION_ACK_STAGE:-0}" = 2 ] && [ "$SETTINGS_ONLY" -eq 1 ] &&
+   [ "${_sync_action_lock_mode:-none}" = parent ] && [ -n "${MERV_PROGRESS_TOKEN:-}" ]; then
+    SYNC_ACK_STAGE=1
+fi
 SYNC_DEFERRED=0
 SYNC_DEFERRED_REASON=""
 sync_settings_reconcile_capture() {
@@ -170,15 +179,25 @@ sync_settings_reconcile_capture() {
     MERV_SETTINGS_RECONCILE_CURRENT_NODES=""
     MERV_SETTINGS_RECONCILE_QUARANTINED=""
     _ssrc_normalize_rc=0
-    merv_settings_reconcile_normalize_current existing || _ssrc_normalize_rc=$?
+    _ssrc_verify_empty=${SYNC_ACK_STAGE:-0}
+    [ -z "${MERV_SETTINGS_AUTO_EXPECT:-}" ] || _ssrc_verify_empty=1
+    merv_settings_reconcile_normalize_current existing "$_ssrc_verify_empty" || _ssrc_normalize_rc=$?
     case "$_ssrc_normalize_rc" in
         0) ;;
         2) return 0 ;;
         *) warn -c vlan "Sync: settings convergence metadata could not be normalized"; return 0 ;;
     esac
+    if [ "${SYNC_ACK_STAGE:-0}" -eq 1 ]; then
+        SYNC_ACK_VERIFIED_GENERATION="${MERV_SETTINGS_RECONCILE_EMPTY_GENERATION:-0}"
+        [ "$SYNC_ACK_VERIFIED_GENERATION" -eq 0 ] || SYNC_ACK_VERIFIED_ID="${MERV_SETTINGS_RECONCILE_ID:-}"
+    fi
     [ -z "${MERV_SETTINGS_RECONCILE_QUARANTINED:-}" ] || \
         warn -c vlan "Sync: malformed settings convergence metadata was quarantined and rebuilt from current settings"
     merv_settings_reconcile_read || return 0
+    if [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ] && [ "$MERV_SETTINGS_AUTO_EXPECT" != malformed ]; then
+        [ "$MERV_SETTINGS_AUTO_EXPECT" = "${MERV_SETTINGS_RECONCILE_ID:-legacy:$MERV_SETTINGS_RECONCILE_GENERATION}" ] ||
+            return 0
+    fi
     # Reuse the current authoritative digests computed by successful
     # normalization under this same action lock; fall back to fresh computation
     # if a value is absent or fails token validation. Never substitute persisted
@@ -193,7 +212,11 @@ sync_settings_reconcile_capture() {
     fi
     [ -n "$_ssrc_settings" ] && [ -n "$_ssrc_nodes" ] || return 0
     [ "$_ssrc_settings" = "$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST" ] || return 0
+    if [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ]; then
+        [ "$_ssrc_nodes" = "$MERV_SETTINGS_RECONCILE_NODE_LIST_DIGEST" ] || return 0
+    fi
     SYNC_RECONCILE_GENERATION="$MERV_SETTINGS_RECONCILE_GENERATION"
+    SYNC_RECONCILE_ID="${MERV_SETTINGS_RECONCILE_ID:-}"
     SYNC_RECONCILE_SETTINGS_DIGEST="$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST"
     SYNC_RECONCILE_NODE_LIST_DIGEST="$MERV_SETTINGS_RECONCILE_NODE_LIST_DIGEST"
     # The persisted list digest records the Save-time topology.  Synchronizing
@@ -218,14 +241,19 @@ sync_settings_reconcile_capture() {
 sync_settings_reconcile_finish() {
     [ "${SYNC_RECONCILE_ACTIVE:-0}" -eq 1 ] || return 0
     merv_settings_reconcile_read || return 0
-    [ "$MERV_SETTINGS_RECONCILE_GENERATION" = "$SYNC_RECONCILE_GENERATION" ] || return 0
+    [ "$MERV_SETTINGS_RECONCILE_GENERATION" = "$SYNC_RECONCILE_GENERATION" ] &&
+        [ "${MERV_SETTINGS_RECONCILE_ID:-}" = "${SYNC_RECONCILE_ID:-}" ] || return 0
     _ssrf_settings=$(merv_settings_node_sync_digest "$SETTINGS_FILE" 2>/dev/null || printf '')
     _ssrf_nodes=$(merv_node_list_digest 2>/dev/null || printf '')
     [ "$_ssrf_settings" = "$SYNC_RECONCILE_SETTINGS_DIGEST" ] || return 0
     [ "$_ssrf_nodes" = "$SYNC_RECONCILE_CURRENT_NODE_LIST_DIGEST" ] || return 0
     if [ "${SYNC_RECONCILE_VERIFIED:-0}" -eq 1 ]; then
-        merv_settings_reconcile_clear "$SYNC_RECONCILE_GENERATION" || \
+        if merv_settings_reconcile_clear "$SYNC_RECONCILE_GENERATION"; then
+            SYNC_ACK_VERIFIED_GENERATION="$SYNC_RECONCILE_GENERATION"
+            SYNC_ACK_VERIFIED_ID="${SYNC_RECONCILE_ID:-}"
+        else
             warn -c vlan "Sync: verified settings convergence could not clear its matching marker"
+        fi
         return 0
     fi
     _ssrf_attempt=$((SYNC_RECONCILE_ATTEMPT + 1))
@@ -259,7 +287,6 @@ if [ "$SETTINGS_ONLY" -eq 1 ] && [ "$DRY_RUN_FORCED" -eq 0 ] && [ "$DRY_RUN" = "
     SETTINGS_CONTROL_PLANE=1
     DRY_RUN=no
 fi
-sync_settings_reconcile_capture
 
 DEBUG_JSON_FLAG="$(json_get_flag "SYNC_DEBUG" "0" "$SETTINGS_FILE" 2>/dev/null)"
 case "${DEBUG_JSON_FLAG}" in
@@ -314,7 +341,7 @@ fi
 if [ "${SETTINGS_CONTROL_PLANE:-0}" -eq 1 ]; then
     info -c cli,vlan "Settings-only control-plane mode: synchronizing settings despite configured Dry Run (no VLAN apply or hardware probe)"
 fi
-merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$SYNC_PROGRESS_ACTION" \
+merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "${MERV_SYNC_PROGRESS_ACTION:-$SYNC_PROGRESS_ACTION}" \
     "$SYNC_PROGRESS_LABEL" "$SYNC_PROGRESS_PREP"
 
 sync_pool_state_unresolved() {
@@ -348,6 +375,45 @@ sync_handle_signal() {
         merv_action_progress_fail "Synchronization interrupted; tracked workers were stopped"
     fi
     exit "$_sync_signal_status"
+}
+
+sync_stage_outcome() {
+    [ -d "$ACTION_ACK_PENDING_DIR" ] || return 0
+    action_ack_settings_sync_has_trust "$MERV_PROGRESS_TOKEN" "${MERV_SYNC_PROGRESS_ACTION:-syncsettings_vlanmgr}" 2>/dev/null && return 0
+    _sso_status=error
+    _sso_generation=0
+    _sso_identity=""
+    if [ "$_sync_cleanup_failed" -ne 0 ] || [ "$_sync_pool_abort_failed" -ne 0 ] ||
+       [ "${SYNC_LOCK_ACQUIRED:-0}" -ne 0 ] || [ "$_sync_cleanup_rc" -ge 128 ]; then
+        _sso_outcome=unconfirmed
+        _sso_message="Settings synchronization settlement could not be confirmed."
+    elif [ "$SYNC_DEFERRED" -eq 1 ] &&
+         { [ "$_sync_cleanup_rc" -eq 0 ] || [ "$_sync_cleanup_rc" -eq 78 ]; }; then
+        _sso_status=partial
+        _sso_outcome=deferred
+        _sso_message="Settings synchronization was deferred."
+    elif [ "$_sync_cleanup_rc" -ne 0 ]; then
+        _sso_outcome=failed
+        _sso_message="Settings synchronization failed. See the VLAN log for details."
+    elif [ "$SYNC_ACK_TRANSFER_VERIFIED" -eq 1 ] || [ "$SYNC_ACK_EMPTY_TARGETS" -eq 1 ]; then
+        _sso_status=ok
+        _sso_outcome=verified
+        _sso_generation="$SYNC_ACK_VERIFIED_GENERATION"
+        if merv_settings_reconcile_id_valid "${SYNC_ACK_VERIFIED_ID:-}"; then
+            _sso_identity=",\"obligation_id\":\"$SYNC_ACK_VERIFIED_ID\""
+        fi
+        if [ "$SYNC_ACK_EMPTY_TARGETS" -eq 1 ]; then
+            _sso_message="No configured nodes. Nothing to synchronize."
+        else
+            _sso_message="Settings transfer verified for the current node set."
+        fi
+    else
+        _sso_outcome=unconfirmed
+        _sso_message="Settings synchronization outcome could not be confirmed."
+    fi
+    action_ack_stage_write "$MERV_PROGRESS_TOKEN" syncsettings_vlanmgr "$_sso_status" \
+        "{\"sync_outcome\":\"$_sso_outcome\",\"verified_generation\":$_sso_generation$_sso_identity}" "$_sso_message" '[]' ||
+        warn -c cli,vlan "Sync: could not stage the settings synchronization result"
 }
 
 # Remove any per-node sync metadata breadcrumbs left by copy_file_to_node.
@@ -389,7 +455,7 @@ _cleanup_sync_tmp() {
     done
     # The action lock is still held here.  Do not release it before the
     # generation-conditional terminal update/clear has completed.
-    sync_settings_reconcile_finish || :
+    [ "$_sync_pool_abort_failed" -ne 0 ] || sync_settings_reconcile_finish || :
     if [ "$_sync_pool_abort_failed" -eq 0 ] && [ "${SYNC_LOCK_ACQUIRED:-0}" -eq 1 ]; then
         if ! merv_owner_lock_release "$SYNC_LOCK" "${SYNC_LOCK_NONCE:-}" 2>/dev/null; then
             _sync_cleanup_failed=1
@@ -417,11 +483,37 @@ _cleanup_sync_tmp() {
             merv_action_progress_fail "Synchronization stopped before completion"
         fi
     fi
+    [ "${SYNC_ACK_STAGE:-0}" -ne 1 ] || sync_stage_outcome
     return "$_sync_cleanup_rc"
 }
 trap '_cleanup_sync_tmp' EXIT
 trap 'sync_handle_signal 130' INT
 trap 'sync_handle_signal 143' TERM
+
+# Automatic wakes are conditional on the captured intent. Manual Sync may
+# always transfer current settings, including while automatic Sync is paused.
+if [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ]; then
+    [ "$SETTINGS_ONLY" -eq 1 ] && [ "$DRY_RUN" != yes ] || exit 75
+    case "${_sync_action_lock_mode:-none}" in self|parent) ;; *) exit 75 ;; esac
+    if ! merv_maintenance_sync_context_valid; then
+        case "$(merv_owner_lock_state "$LOCKDIR/mervlan_maintenance.lock" 2>/dev/null || printf unknown)" in
+            absent|dead|reused) ;;
+            *) exit 75 ;;
+        esac
+    fi
+    merv_update_mutation_blocked && exit 75
+    merv_settings_reconcile_due "$MERV_SETTINGS_AUTO_EXPECT" "${MERV_SYNC_TRUST_RESUME:-0}"
+    case "$?" in
+        0) ;;
+        2) SYNC_DEFERRED=1; exit 0 ;;
+        *) SYNC_DEFERRED=1; exit 78 ;;
+    esac
+fi
+sync_settings_reconcile_capture
+if [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ] && [ "$SYNC_RECONCILE_ACTIVE" -eq 0 ]; then
+    SYNC_DEFERRED=1
+    exit 78
+fi
 
 # ========================================================================== #
 # CONCURRENCY GUARD — One sync at a time; never overlap a manager apply       #
@@ -452,8 +544,12 @@ if [ "$DRY_RUN" != "yes" ] && type merv_owner_lock_acquire >/dev/null 2>&1; then
         esac
     fi
     if type merv_owner_lock_state >/dev/null 2>&1; then
-        case "$(merv_owner_lock_state "$LOCKDIR/mervlan_manager.lock")" in
+        _sync_manager_state=$(merv_owner_lock_state "$LOCKDIR/mervlan_manager.lock" 2>/dev/null || printf unknown)
+        case "$_sync_manager_state" in
             live|unknown)
+                if [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ] && [ "$_sync_manager_state" = unknown ]; then
+                    exit 75
+                fi
                 warn -c cli,vlan "Sync: mervlan_manager is applying config — skipping this run"
                 SYNC_DEFERRED=1
                 SYNC_DEFERRED_REASON=manager-active
@@ -465,6 +561,12 @@ if [ "$DRY_RUN" != "yes" ] && type merv_owner_lock_acquire >/dev/null 2>&1; then
         SYNC_LOCK_ACQUIRED=1
         SYNC_LOCK_NONCE="$MERV_LOCK_NONCE"
     else
+        if [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ]; then
+            case "$(merv_owner_lock_state "$SYNC_LOCK" 2>/dev/null || printf unknown)" in
+                live|incomplete-grace) ;;
+                *) exit 75 ;;
+            esac
+        fi
         warn -c cli,vlan "Sync: another sync_nodes run is in progress — skipping"
         SYNC_RECONCILE_VERIFIED=0
         SYNC_DEFERRED=1
@@ -703,11 +805,15 @@ dbg_log "Discovered node IPs"
 dbg_var NODE_IPS
 
 if [ -z "$NODE_IPS" ]; then
-    warn -c cli,vlan "No nodes configured in settings.json"
-    # Exact verification of the currently empty required set is vacuous but
-    # intentional.  The terminal handler still rechecks digest/generation.
-    SYNC_RECONCILE_VERIFIED=1
-    merv_action_progress_complete "No configured nodes; nothing to synchronize"
+    if [ "$SYNC_ACK_STAGE" -ne 1 ] || json_settings_node_set_empty "$SETTINGS_FILE"; then
+        warn -c cli,vlan "No nodes configured in settings.json"
+        SYNC_RECONCILE_VERIFIED=1
+        SYNC_ACK_EMPTY_TARGETS="$SYNC_ACK_STAGE"
+        merv_action_progress_complete "No configured nodes; nothing to synchronize"
+    else
+        warn -c cli,vlan "Could not verify an empty node inventory"
+        merv_action_progress_fail "Node inventory could not be verified"
+    fi
     exit 0
 fi
 
@@ -736,14 +842,18 @@ if [ "$DRY_RUN" != yes ]; then
         warn -c cli,vlan "Sync refused before mutation: SSH host-key trust/capability preflight failed (${MERV_SSH_TRUST_LAST_REASON:-unknown})"
         _sync_trust_worker_rc=1
         if [ -f "$MERV_BASE/functions/ssh_trust_action.sh" ] && [ -n "${MERV_PROGRESS_TOKEN:-}" ]; then
+            _sync_silent_probe="${MERV_SSH_TRUST_SILENT_IF_VERIFIED:-0}"
+            [ "$SYNC_ACK_STAGE" -ne 1 ] || _sync_silent_probe=1
             MERV_SSH_TRUST_ORIGINAL_ACTION="$SYNC_PROGRESS_ACTION" \
-            MERV_SSH_TRUST_ACK_ACTION="$SYNC_PROGRESS_ACTION" \
+            MERV_SSH_TRUST_ACK_ACTION="${MERV_SYNC_PROGRESS_ACTION:-$SYNC_PROGRESS_ACTION}" \
+            MERV_SSH_TRUST_SILENT_IF_VERIFIED="$_sync_silent_probe" \
+            MERV_SYNC_ACK_PRESERVE_TRUST="$SYNC_ACK_STAGE" \
             MERV_ACTION_LOCK_PARENT_HELD=1 \
             sh "$MERV_BASE/functions/ssh_trust_action.sh" probe "$MERV_PROGRESS_TOKEN" >/dev/null 2>&1
             _sync_trust_worker_rc=$?
         fi
         if [ "$_sync_trust_worker_rc" -ne 0 ] && type action_ack_ssh_trust_required >/dev/null 2>&1 && [ -n "${MERV_PROGRESS_TOKEN:-}" ]; then
-            if ! action_ack_ssh_trust_required "$MERV_PROGRESS_TOKEN" "$SYNC_PROGRESS_ACTION" '{"reason":"ssh-trust-required"}' "SSH host-key verification is required before synchronization." '[]' >/dev/null 2>&1; then
+            if ! MERV_SYNC_ACK_PRESERVE_TRUST="$SYNC_ACK_STAGE" action_ack_ssh_trust_required "$MERV_PROGRESS_TOKEN" "${MERV_SYNC_PROGRESS_ACTION:-$SYNC_PROGRESS_ACTION}" '{"reason":"ssh-trust-required"}' "SSH host-key verification is required before synchronization." '[]' >/dev/null 2>&1; then
                 error -c cli,vlan "Sync: SSH trust-required acknowledgement failed"
                 _sync_trust_worker_rc=75
             fi
@@ -2927,6 +3037,7 @@ if [ "$overall_success" = "true" ]; then
     if [ "$DRY_RUN" = "yes" ]; then
         merv_action_progress_complete "Dry-run synchronization simulation complete"
     else
+        SYNC_ACK_TRANSFER_VERIFIED=1
         merv_action_progress_complete "Synchronization complete"
     fi
     SYNC_RECONCILE_VERIFIED=1

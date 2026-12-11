@@ -477,7 +477,16 @@ trust_probe_apply_selected_slots() {
 trust_probe() {
     _stp_original_action="${MERV_SSH_TRUST_ORIGINAL_ACTION:-none}"
     trust_action_allowlist "$_stp_original_action" || _stp_original_action=none
-    [ "$_stp_original_action" != none ] && SSH_TRUST_ACK_ACTION="$_stp_original_action"
+    case "$_stp_original_action:${MERV_SSH_TRUST_ACK_ACTION:-}" in
+        syncsettings_vlanmgr:sshtrustresume_vlanmgr) SSH_TRUST_ACK_ACTION=sshtrustresume_vlanmgr ;;
+        none:*) ;;
+        *) SSH_TRUST_ACK_ACTION="$_stp_original_action" ;;
+    esac
+    _stp_obligation=""
+    if [ "$_stp_original_action" = syncsettings_vlanmgr ] && [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ]; then
+        _stp_obligation="$MERV_SETTINGS_AUTO_EXPECT"
+        case "$_stp_obligation" in ''|*[!0-9.]*) return 75 ;; esac
+    fi
     merv_action_progress_init "$SSH_TRUST_PROGRESS_TOKEN" "$SSH_TRUST_ACK_ACTION" "SSH trust verification" "Checking SSH capability..."
     merv_action_progress_phase capability "Checking verified host-key capability..."
     trust_state_lock || return 75
@@ -680,7 +689,7 @@ trust_probe() {
         "pending_id=$_stp_request_id" "format_version=1" "request_token=$SSH_TRUST_TOKEN" \
         "original_action=$_stp_original_action" "original_payload_digest=$_stp_original_payload_digest" \
         "node_set_digest=$_stp_digest" "created_epoch=$_stp_now" "expires_epoch=$_stp_expires" \
-        "attempts=0" "state=pending" "resume_id=none"; do
+        "attempts=0" "state=pending" "resume_id=none" "settings_obligation=${_stp_obligation:-none}"; do
         _stp_key=${_stp_pair%%=*}; _stp_value=${_stp_pair#*=}
         trust_write_field "$_stp_tmp_dir" "$_stp_key" "$_stp_value" || { rm -f "$_stp_tmp_dir"/*; rmdir "$_stp_tmp_dir"; trust_state_unlock; return 75; }
     done
@@ -1320,6 +1329,31 @@ trust_resume() {
         return 2
     }
     trust_write_field "$_str_dir" attempts 1 || { trust_state_unlock; return 75; }
+    if [ "$_str_action" = syncsettings_vlanmgr ]; then
+        # The dispatcher already owns and supervises this PID. Replace this
+        # process with Sync after consuming the one-use grant, so the exact
+        # same supervisor can reap it and publish the staged resume result.
+        if [ "${MERV_ACTION_ACK_STAGE:-0}:${SSH_TRUST_ACTION_MODE:-none}" != 2:parent ] ||
+           [ ! -d "$ACTION_ACK_PENDING_DIR" ]; then
+            trust_state_unlock
+            return 75
+        fi
+        _str_obligation=none
+        if [ -e "$_str_dir/settings_obligation" ]; then
+            _str_obligation=$(trust_read_field "$_str_dir" settings_obligation) || { trust_state_unlock; return 75; }
+        fi
+        case "$_str_obligation" in
+            none) _str_obligation="" ;;
+            ''|*[!0-9.]*) trust_state_unlock; return 75 ;;
+        esac
+        trust_mark_request "$_str_dir" consumed && trust_state_unlock || return 75
+        MERV_PROGRESS_TOKEN="$SSH_TRUST_TOKEN"
+        MERV_SETTINGS_AUTO_EXPECT="$_str_obligation"
+        MERV_SYNC_TRUST_RESUME=1
+        MERV_SYNC_PROGRESS_ACTION=sshtrustresume_vlanmgr
+        export MERV_PROGRESS_TOKEN MERV_SETTINGS_AUTO_EXPECT MERV_SYNC_TRUST_RESUME MERV_SYNC_PROGRESS_ACTION
+        exec sh "$MERV_BASE/functions/sync_nodes.sh" --settings-only
+    fi
     trust_write_field "$_str_dir" state running || { trust_state_unlock; return 75; }
     _str_now=$(trust_now); _str_start=$(merv_identity_current_start 2>/dev/null || printf 0); _str_fresh="retry.$_str_now.$$.$_str_start"
     trust_state_unlock
@@ -1328,7 +1362,6 @@ trust_resume() {
     MERV_ACTION_LOCK_PARENT_HELD=1; export MERV_ACTION_LOCK_PARENT_HELD
     case "$_str_action" in
         sync_vlanmgr) sh "$MERV_BASE/functions/sync_nodes.sh" ;;
-        syncsettings_vlanmgr) sh "$MERV_BASE/functions/sync_nodes.sh" --settings-only ;;
         apply_vlanmgr) sh "$MERV_BASE/functions/mervlan_manager.sh" ;;
         executenodes_vlanmgr) EXECUTE_PROGRESS_ACTION=executenodes_vlanmgr sh "$MERV_BASE/functions/execute_nodes.sh" ;;
         executenodesonly_vlanmgr) EXECUTE_PROGRESS_ACTION=executenodesonly_vlanmgr sh "$MERV_BASE/functions/execute_nodes.sh" nodesonly ;;

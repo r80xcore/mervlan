@@ -32,7 +32,9 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 SYNC_FILE="$MERV_BASE/functions/sync_nodes.sh"
 TRUST_ACTION_FILE="$MERV_BASE/functions/ssh_trust_action.sh"
 grep -q 'MERV_SSH_TRUST_ORIGINAL_ACTION="$SYNC_PROGRESS_ACTION"' "$SYNC_FILE" || fail settings-only-trust-action
-grep -q 'syncsettings_vlanmgr) sh "\$MERV_BASE/functions/sync_nodes.sh" --settings-only' "$TRUST_ACTION_FILE" || fail settings-only-trust-resume
+grep -Fq 'if [ "$_str_action" = syncsettings_vlanmgr ]; then' "$TRUST_ACTION_FILE" || fail settings-only-trust-resume
+grep -Fq 'exec sh "$MERV_BASE/functions/sync_nodes.sh" --settings-only' "$TRUST_ACTION_FILE" || fail settings-only-supervised-exec
+grep -Fq 'MERV_SETTINGS_AUTO_EXPECT="$_str_obligation"' "$TRUST_ACTION_FILE" || fail automatic-resume-obligation-binding
 grep -q 'sync_vlanmgr|syncsettings_vlanmgr|' "$TRUST_ACTION_FILE" || fail settings-only-trust-allowlist
 grep -q '^functions/ssh_hostkey_probe.sh$' "$SYNC_FILE" || fail sync-hostkey-probe-payload
 grep -A20 '^FILES_TO_COPY_CHMOD="' "$SYNC_FILE" | grep -q '^functions/ssh_hostkey_probe.sh$' || fail sync-hostkey-probe-mode

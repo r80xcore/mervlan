@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // GROUP=SETTINGS WEBUI NODES
-// Behavioral Settings-modal presentation, transaction and convergence contract.
-// Runs production Settings code from www/index.html in a private VM only.
+// Behavioral Save, Settings-modal presentation, and convergence contract.
+// Runs production WebUI code from www/index.html in private VMs only.
 
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../../..');
 const source = fs.readFileSync(path.join(root, 'www/index.html'), 'utf8');
+const loadingPolicyPath = 'settings/loading_actions.json';
+const loadingPolicy = JSON.parse(fs.readFileSync(path.join(root, 'www', loadingPolicyPath), 'utf8'));
+const convergencePath = 'tmp/results/settings_reconcile.json';
 
 function fail(message) {
   console.error(`FAIL: ${message}`);
@@ -50,7 +53,7 @@ const context = vm.createContext({
   'buildServiceSettingsTransaction',
   'serviceSettingsAutoSyncPrerequisites',
   'parseServiceConvergenceStatus',
-  'adoptServiceConvergenceGeneration',
+  'validSettingsObligationId',
   'describeServiceConvergenceSettings',
   'describeServiceConvergence',
   'describeServiceSyncProgress',
@@ -103,7 +106,7 @@ const helperContext = vm.createContext({
   PATHS: { ACTION_RESULTS_DIR: '/token/', ACTION_RESULT: '/stable.json' }
 });
 vm.runInContext('async ' + extractFunction('waitForVerifiedActionResult'), helperContext);
-['unwrapVerifiedActionAcknowledgement', 'normalizeSettingsSaveAcknowledgement']
+['unwrapVerifiedActionAcknowledgement', 'validSettingsObligationId', 'normalizeSettingsSaveAcknowledgement']
   .forEach(name => vm.runInContext(extractFunction(name), helperContext));
 const helperPaths = [];
 helperContext.fetch = async path => {
@@ -154,7 +157,10 @@ expect(!context.normalizeSettingsSaveAcknowledgement({ ...verifiedWrapper(pendin
   'mismatched verified-wrapper and raw acknowledgement states cannot claim MAIN persistence');
 pass('MAIN-save and node-failure semantics remain separate');
 
-const pending = { format: 1, active: true, generation: 7, status: 'pending', attempt: 0, next_epoch: 0, updated_epoch: 1 };
+const obligationId = '123.12.321.1';
+const otherId = '123.12.321.2';
+const issuedSyncToken = 'auto.123.12.321.3';
+const pending = { obligation_id: obligationId, obligationId, format: 1, active: true, generation: 7, status: 'pending', attempt: 0, next_epoch: 0, updated_epoch: 1 };
 const running = { ...pending, status: 'running' };
 const blocked = { ...pending, status: 'blocked' };
 const retry = { ...pending, status: 'retry' };
@@ -165,29 +171,28 @@ equal(context.describeServiceConvergenceSettings(true).state, 'warning', 'public
 expect(context.describeServiceConvergenceSettings(true).message.includes('publication'), 'public publication warning is explicit');
 expect(context.describeServiceConvergence(null, 0).silent, 'modal reopen without an obligation keeps its ordinary loaded status');
 expect(context.describeServiceConvergence(verified, 0).silent, 'old verified projection is not reused for an unrelated modal open');
-equal(context.describeServiceConvergence(pending, 7).terminal, false, 'pending remains nonterminal');
-expect(context.describeServiceConvergence(running, 7).message.includes('Synchronizing'), 'running is visible');
-expect(context.describeServiceConvergence(blocked, 7).message.includes('trust'), 'trust block is visible');
-expect(context.describeServiceConvergence(retry, 7).message.includes('retry'), 'retry is visible');
-expect(context.describeServiceConvergence(paused, 7).message.includes('Disabled'), 'paused is visible');
-equal(context.describeServiceConvergence(verified, 7).terminal, true, 'verified is terminal');
-equal(context.describeServiceConvergence(pending, 7).state, 'info', 'pending is neutral information, not a warning');
-equal(context.describeServiceConvergence(running, 7).state, 'info', 'running is neutral information, not a warning');
-equal(context.describeServiceConvergence(verified, 7).state, 'success', 'verified is green terminal success');
-equal(context.describeServiceConvergence(retry, 7).state, 'warning', 'retry remains a warning');
-equal(context.describeServiceConvergence(blocked, 7).state, 'warning', 'trust block remains a warning');
-equal(context.describeServiceConvergence(paused, 7).state, 'warning', 'paused convergence remains a warning');
-equal(context.describeServiceConvergence({ ...pending, generation: 8 }, 7).generation, 8, 'newer generation supersedes stale modal observer');
-equal(context.describeServiceConvergence({ ...pending, generation: 6 }, 7).terminal, false, 'stale completion cannot verify newer generation');
-equal(context.parseServiceConvergenceStatus({ ...pending, settings_digest: 'secret' }), null, 'observer rejects an unexpected public field');
-equal(context.parseServiceConvergenceStatus({ ...pending, generation: 0 }), null, 'invalid generation is rejected');
-equal(context.parseServiceConvergenceStatus({ ...pending, status: 'bad' }), null, 'invalid status is rejected');
-const adoptedOnReopen = context.adoptServiceConvergenceGeneration(0, running);
-equal(adoptedOnReopen, 7, 'reopened observer adopts the live active generation');
-equal(context.describeServiceConvergence(verified, adoptedOnReopen).state, 'success', 'adopted generation reaches green verified completion');
-equal(context.adoptServiceConvergenceGeneration(0, verified), 0, 'old inactive verified state is not adopted on an unrelated modal open');
-equal(context.adoptServiceConvergenceGeneration(8, running), 8, 'acknowledged newer generation is never replaced by an older active generation');
-pass('generation-aware observer covers pending through verified safely');
+equal(context.describeServiceConvergence(pending, obligationId).terminal, false, 'pending remains nonterminal');
+expect(context.describeServiceConvergence(running, obligationId).message.includes('Synchronizing'), 'running is visible');
+expect(context.describeServiceConvergence(blocked, obligationId).message.includes('trust'), 'trust block is visible');
+expect(context.describeServiceConvergence(retry, obligationId).message.includes('retry'), 'retry is visible');
+expect(context.describeServiceConvergence(paused, obligationId).message.includes('Disabled'), 'paused is visible');
+equal(context.describeServiceConvergence(verified, obligationId).terminal, true, 'verified is terminal');
+equal(context.describeServiceConvergence(pending, obligationId).state, 'info', 'pending is neutral information, not a warning');
+equal(context.describeServiceConvergence(running, obligationId).state, 'info', 'running is neutral information, not a warning');
+equal(context.describeServiceConvergence(verified, obligationId).state, 'success', 'verified is green terminal success');
+equal(context.describeServiceConvergence(retry, obligationId).state, 'warning', 'retry remains a warning');
+equal(context.describeServiceConvergence(blocked, obligationId).state, 'warning', 'trust block remains a warning');
+equal(context.describeServiceConvergence(paused, obligationId).state, 'warning', 'paused convergence remains a warning');
+expect(!context.describeServiceConvergence({ ...verified, obligationId: otherId }, obligationId).terminal,
+  'a stale verified projection with the same numeric generation cannot verify this obligation');
+expect(context.describeServiceConvergence({ ...verified, obligationId: '' }).silent,
+  'legacy completion has no exact Save attribution');
+const { obligationId: _, ...projectedPending } = pending;
+equal(context.parseServiceConvergenceStatus({ ...projectedPending, settings_digest: 'secret' }), null, 'observer rejects an unexpected public field');
+equal(context.parseServiceConvergenceStatus({ ...projectedPending, generation: 0 }), null, 'invalid generation is rejected');
+equal(context.parseServiceConvergenceStatus({ ...projectedPending, status: 'bad' }), null, 'invalid status is rejected');
+equal(context.parseServiceConvergenceStatus(projectedPending).obligationId, obligationId, 'opaque identity enters the parsed projection');
+pass('identity-aware observer covers pending through verified safely');
 
 const liveProgress = context.describeServiceSyncProgress({ state: 'running', message: 'Synchronizing NODE1…' });
 expect(liveProgress && liveProgress.message === 'Synchronizing NODE1…', 'real loader progress is preserved for Settings display');
@@ -223,8 +228,6 @@ const modal = { style: { display: 'block' } };
 const polls = [];
 const responses = [];
 const noop = () => {};
-let loader;
-let transport = true;
 Object.assign(context, {
   document: { getElementById: id => ({
     serviceSettingsModal: modal, svcTransactionSettings: mainRow,
@@ -233,14 +236,7 @@ Object.assign(context, {
   window: { setTimeout: poll => polls.push(poll) },
   fetchServiceConvergenceStatus: () => new Promise(resolve => responses.push(resolve)),
   actionLocks: new Set(), appendCliText: noop, releaseModalCentering: noop,
-  releaseAnchoredModal: noop, syncInfoLatchVisibility: noop, scheduleHostIframeResize: noop,
-  queueServiceAction: (_action, options) => {
-    let finish;
-    const completion = new Promise(resolve => { finish = resolve; });
-    loader = { progress: options.loadingOptions.onProgress, finish };
-    options.afterSubmit({ completion });
-    return transport;
-  }
+  releaseAnchoredModal: noop, syncInfoLatchVisibility: noop, scheduleHostIframeResize: noop
 });
 vm.runInContext(source.slice(source.indexOf('let _svcSnapshot ='), source.indexOf('// Last successful status check result')), context);
 [
@@ -248,113 +244,61 @@ vm.runInContext(source.slice(source.indexOf('let _svcSnapshot ='), source.indexO
   'setServiceConvergenceStatus', 'stopServiceConvergenceObservation', 'observeServiceConvergence',
   'mirrorServiceAutoSyncProgress', 'closeServiceSettingsModal'
 ].forEach(name => vm.runInContext(extractFunction(name), context));
-vm.runInContext('async ' + extractFunction('queueAutomaticNodeSettingsSync'), context);
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const respond = async status => {
-  responses.shift()(context.parseServiceConvergenceStatus(status));
+  const { obligationId: _, ...raw } = status || {};
+  responses.shift()(status ? context.parseServiceConvergenceStatus(raw) : null);
   await settle();
 };
-const startLoader = generation => context.queueAutomaticNodeSettingsSync({ automatic: true, checkNodes: false, convergenceGeneration: generation });
 const nextPoll = () => polls.shift()();
 const visible = row => row.classList.contains('is-visible');
 
-context.observeServiceConvergence(7, { publicFailure: true });
-await startLoader(7);
+context.observeServiceConvergence(obligationId, { publicFailure: true });
 await respond(running);
 const primary = syncRow.message;
 const primaryMutations = syncRow.mutations;
 const mainMutations = mainRow.mutations;
-loader.progress({ state: 'running', message: 'Synchronizing NODE1…' });
+context.mirrorServiceAutoSyncProgress({ state: 'running', message: 'Synchronizing NODE1…' });
 equal(syncRow.message, primary, 'loader progress never replaces the authoritative Auto-sync message');
 expect(visible(detailRow) && detailRow.message === 'Synchronizing NODE1…', 'detail is visible below Auto-sync');
 expect(/id="svcTransactionAutoSync"[\s\S]*?<\/div>\s*<div id="svcTransactionAutoSyncDetail" class="svc-transaction-row"/.test(source), 'HTML places the detail directly below Auto-sync with existing row styling');
 nextPoll();
 expect(visible(syncRow) && visible(detailRow) && syncRow.message === primary, 'in-flight poll preserves both rows');
 await respond(running);
-loader.progress({ state: 'running', message: 'Synchronizing NODE2…' });
+context.mirrorServiceAutoSyncProgress({ state: 'running', message: 'Synchronizing NODE2…' });
 equal(detailRow.message, 'Synchronizing NODE2…', 'loader detail updates independently across observer responses');
 const detailMutations = detailRow.mutations;
-loader.progress({ state: 'running', message: 'Synchronizing NODE2…' });
+context.mirrorServiceAutoSyncProgress({ state: 'running', message: 'Synchronizing NODE2…' });
 equal(detailRow.mutations, detailMutations, 'identical detail does not touch the DOM');
 equal(syncRow.mutations, primaryMutations, 'unchanged primary text, visibility and activity classes are undisturbed');
 equal(mainRow.mutations, mainMutations, 'unchanged MAIN row is undisturbed');
 expect(mainRow.classList.contains('is-warning') && mainRow.message.includes('publication warning'), 'progress retains the MAIN publication warning');
 
-for (const [status, message] of [[retry, 'retry'], [blocked, 'trust'], [paused, 'Disabled'], [null, 'unavailable']]) {
+for (const [status, message] of [[retry, 'retry'], [blocked, 'trust'], [paused, 'Disabled'], [null, 'Waiting']]) {
   nextPoll();
   await respond(status);
-  loader.progress({ state: 'running', message: 'Obsolete node progress' });
   expect(syncRow.classList.contains('is-warning') && syncRow.message.includes(message) && !visible(detailRow), `${message} supersedes obsolete detail`);
 }
 nextPoll();
-await respond(running);
-loader.progress({ state: 'running', message: 'Finishing node sync' });
-loader.finish({ state: 'complete' });
-await settle();
-expect(syncRow.classList.contains('is-info') && !visible(detailRow), 'loader completion clears detail while durable verification is in flight');
+await respond({ ...verified, obligation_id: otherId });
+expect(!syncRow.classList.contains('is-success'), 'a reused generation cannot show verified for this Save');
+nextPoll();
 await respond(verified);
-loader.progress({ state: 'running', message: 'Late progress' });
-expect(syncRow.classList.contains('is-success') && syncRow.message.includes('synchronized') && !visible(detailRow), 'verified completion supersedes previous progress');
-expect(mainRow.classList.contains('is-warning'), 'verified node completion retains the MAIN publication warning');
-await nextPoll(); // Stale timer replaced by the loader completion wake-up.
+expect(syncRow.classList.contains('is-success') && !visible(detailRow) && mainRow.classList.contains('is-warning'),
+  'exact convergence clears activity and preserves the MAIN publication warning');
 
-context.observeServiceConvergence(7);
-await startLoader(7);
-const olderLoader = loader;
-await respond(running);
-olderLoader.progress({ state: 'running', message: 'Generation 7 detail' });
-nextPoll();
-await respond({ ...running, generation: 8 });
-olderLoader.progress({ state: 'running', message: 'Late generation 7' });
-olderLoader.finish({ state: 'complete' });
-await settle();
-expect(syncRow.message.includes('newer') && !visible(detailRow) && responses.length === 0, 'older progress and completion cannot reclaim a superseded generation');
-
-await startLoader(8);
-nextPoll();
-await respond({ ...running, generation: 8 });
-loader.progress({ state: 'running', message: 'Generation 8 detail' });
-expect(visible(detailRow), 'detail is active immediately before close');
-nextPoll();
+context.observeServiceConvergence(obligationId);
 context.closeServiceSettingsModal();
-loader.progress({ state: 'running', message: 'Closed modal progress' });
-expect(!visible(detailRow), 'closing the modal clears progress detail');
 modal.style.display = 'block';
 context.setServiceTransactionStatus('Settings loaded.');
 context.observeServiceConvergence();
-await respond({ ...verified, generation: 8 }); // Outstanding poll from the closed modal.
-expect(mainRow.message === 'Settings loaded.' && !visible(syncRow), 'closed modal poll cannot overwrite the reopened modal');
-await respond({ ...running, generation: 8 });
-loader.progress({ state: 'running', message: 'Prior modal progress' });
-loader.finish({ state: 'complete' });
-await settle();
-expect(syncRow.message === primary && !visible(detailRow) && responses.length === 0, 'prior modal callbacks cannot reclaim even the same generation after reopen');
-
-await startLoader(8);
-loader.progress({ state: 'running', message: 'Current modal progress' });
+await respond(verified);
+expect(mainRow.message === 'Settings loaded.' && !visible(syncRow), 'a closed modal poll cannot overwrite the reopened modal');
+await respond(running);
 nextPoll();
-await respond({ ...verified, generation: 8 });
-loader.progress({ state: 'running', message: 'Stale after verification' });
-loader.finish({ state: 'complete' });
-await settle();
-expect(syncRow.classList.contains('is-success') && !visible(detailRow) && responses.length === 0,
-  'durable verification clears detail and rejects even a live loader’s late callbacks');
-
-context.stopServiceConvergenceObservation();
-context.setServiceTransactionStatus('Saving settings…');
-let finishTransport;
-transport = new Promise(resolve => { finishTransport = resolve; });
-const handoff = context.queueAutomaticNodeSettingsSync({
-  automatic: true, checkNodes: false, settingsModal: true, convergenceGeneration: 9, publicFailure: true
-});
-equal(responses.length, 1, 'Settings Save starts durable observation before Sync transport settles');
-await respond({ ...pending, generation: 9 });
-loader.progress({ state: 'starting', message: 'Preparing node sync' });
-expect(syncRow.message.includes('pending') && visible(detailRow) && mainRow.classList.contains('is-warning'),
-  'embedded progress and MAIN publication warning are visible during the Save-to-Sync handoff');
-finishTransport(true);
-await handoff;
+await respond(verified);
+expect(syncRow.classList.contains('is-success'), 'modal reopening adopts an active obligation and verifies only that identity');
 pass('Settings presentation keeps durable state and loader detail independent across polls and modal lifecycles');
 
 const noNodes = context.serviceSettingsAutoSyncPrerequisites({ SSH_KEYS_INSTALLED: '1' });
@@ -367,13 +311,13 @@ pass('Auto-sync prerequisites survive modal control-state transitions');
 
 const localOnly = context.describeServiceSaveResult({ nodeSyncStatus: 'skipped-local-only', publicSettings: 'ok' });
 expect(!localOnly.observe && localOnly.message === 'Settings saved.', 'local-only save has no fabricated node stage');
-const pausedSave = context.describeServiceSaveResult({ nodeSyncStatus: 'paused', nodeSyncGeneration: 9, publicSettings: 'ok' });
-expect(pausedSave.observe && pausedSave.generation === 9, 'paused durable generation is observed, not called verified');
+const pausedSave = context.describeServiceSaveResult({ nodeSyncStatus: 'paused', obligationId, publicSettings: 'ok' });
+expect(pausedSave.observe && pausedSave.obligationId === obligationId, 'paused durable generation is observed, not called verified');
 pass('local-only and paused Save outcomes remain truthful');
 
 expect(!source.includes("transactionWarnings.length ? transactionWarnings.join(' ') : 'Settings Saved!'"), 'modal no longer overwrites convergence state with generic success');
 expect(source.includes('stopServiceConvergenceObservation();'), 'modal close stops only its observer');
-expect(source.includes('Browser auto-sync accelerator did not start; observing backend convergence.'), 'browser/boundary race is not reported as node failure');
+expect(!source.includes('queueAutomaticNodeSettingsSync'), 'the ordinary browser accelerator has been removed');
 
 const settingsMarkup = source.slice(source.indexOf('<div id="serviceSettingsModal"'),
   source.indexOf('<!-- ======== Development-only Developer Tools Modal'));
@@ -523,5 +467,506 @@ await settle();
 expect(elements.svcToggleSTP.checked && !elements.svcSettingsApplyBtn.disabled, 'Developer Tools Back restores unsaved Settings');
 expectHelp([], 'Show all help', 'returning from Developer Tools starts a fresh help session');
 pass('compact help, independent warnings and the Developer Tools gear preserve Settings behavior');
+
+// Exercise the real Save, settings reload, queue, and loader together. The
+// fixture controls DOM writes, transport, progress files, and timers independently.
+async function saveBrowser({ storage = new Map(), reload = true } = {}) {
+  const timers = new Map();
+  const pageShowListeners = [];
+  const elements = new Map();
+  const requests = [];
+  const records = new Map();
+  const panelWrites = [];
+  const compactWrites = [];
+  const logs = [];
+  const tasks = [];
+  const reloadEvents = [];
+  const b = { requests, storage, records, panelWrites, compactWrites, logs, tasks, reloadEvents,
+    now: Date.now(), trigger: () => true };
+  let timerId = 0;
+  const schedule = (callback, delay, repeat = false) => {
+    timers.set(++timerId, { callback, delay, repeat });
+    return timerId;
+  };
+  function element(id) {
+    if (!elements.has(id)) {
+      const classes = new Set();
+      const attributes = new Map();
+      elements.set(id, {
+        style: {}, dataset: {}, addEventListener: noop,
+        classList: {
+          add: name => classes.add(name), remove: name => classes.delete(name),
+          contains: name => classes.has(name),
+          toggle(name, on) { on ? classes.add(name) : classes.delete(name); }
+        },
+        setAttribute(name, value) {
+          attributes.set(name, value);
+          if (id === 'mervlanLoadingBackdrop' && name === 'aria-hidden') panelWrites.push(value);
+        },
+        getAttribute: name => attributes.get(name) ?? null,
+        removeAttribute: name => attributes.delete(name),
+        closest: () => null
+      });
+    }
+    return elements.get(id);
+  }
+  const parent = {
+    MVM_save: noop,
+    MVM_saveAsync(_payload, opts) {
+      requests.push({ action: 'save_vlanmgr', token: opts.progressToken });
+      return new Promise(() => {}); // Save must advance on its ACK, even with no iframe load.
+    },
+    MVM_triggerAsync(action, opts) {
+      if (action === 'syncsettings_vlanmgr') reloadEvents.push('sync');
+      requests.push({ action, token: opts.progressToken });
+      return b.trigger();
+    },
+    MVM_triggerVerified(action, token, payload) {
+      requests.push({ action, token, resumeId: payload.vlanmgr_sshtrust_resume_id });
+      return true;
+    }
+  };
+  const ctx = vm.createContext({
+    window: {
+      parent, setTimeout: schedule,
+      addEventListener(event, listener) {
+        if (event === 'pageshow') pageShowListeners.push(listener);
+      },
+      setInterval: (fn, delay) => schedule(fn, delay, true),
+      sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+        removeItem: key => storage.delete(key) }
+    },
+    document: { getElementById: element, querySelector: () => null, addEventListener: noop },
+    HTMLElement: class {}, Date: class extends Date { static now() { return b.now; } },
+    fetch: async url => {
+      const requestPath = url.split('?')[0];
+      if (requestPath === loadingPolicyPath) return { ok: true, json: async () => loadingPolicy };
+      if (requestPath === 'settings.json') {
+        reloadEvents.push('fetch');
+        b.beforeReload?.();
+        const response = { ok: reload, status: reload ? 200 : 503, text: async () => '{}' };
+        return b.reloadResponse ? b.reloadResponse(response) : response;
+      }
+      const record = await (requestPath === convergencePath && b.fetchConvergence
+        ? b.fetchConvergence()
+        : records.get(requestPath));
+      return { ok: !!record, json: async () => record };
+    },
+    setTimeout: schedule, clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
+    PATHS: { SETTINGS: 'settings.json', ACTION_RESULTS_DIR: 'tmp/results/actions/', ACTION_RESULT: 'tmp/results/action_result.json',
+      SETTINGS_RECONCILE_STATUS: convergencePath },
+    lastLogText: '', _svcSettingsLoadSequence: 0, _svcConvergenceObservation: null,
+    appendCliText: message => logs.push(message),
+    stopPolling: noop, startPolling: noop, requireAuthoritativeSettings: () => true,
+    firstInvalidNodeIpDraft: () => 0, validateAllWanNativeSettings: () => ({ ok: true }),
+    formToSettingsJSON: () => '{}', fetchSettingsObjNoStore: () => null,
+    buildNormalSettingsPayloadForMerlin: () => ({}), MERLIN_SAVE_PAYLOAD_LIMIT: 8192,
+    normalizeToFlatSettings: obj => obj, extractManagedKeysForScope: obj => obj,
+    waitForSettingsToMatch: () => true,
+    SETTINGS_AUTHORITY_GENERATION: 0, CURRENT_SETTINGS_CACHE: null, HW_SETTINGS: {},
+    beginSettingsAuthorityLoad: () => ++ctx.SETTINGS_AUTHORITY_GENERATION,
+    invalidateSettingsAuthority: () => { ctx.SETTINGS_AUTHORITY_GENERATION++; },
+    clearFields: () => { reloadEvents.push('clear'); ctx.invalidateSettingsAuthority(); },
+    isStructuredSettingsPayload: () => false,
+    commitSettingsAuthority(generation, flat) {
+      if (generation !== ctx.SETTINGS_AUTHORITY_GENERATION) return false;
+      ctx.CURRENT_SETTINGS_CACHE = flat;
+      reloadEvents.push('commit');
+      return true;
+    },
+    updatePersistedSettingsBaseline: noop, updateNodeButtonsFromSettings: noop,
+    refreshHwSettingsFromCache: () => false, ensureTablesReady: noop, updateLanPortLabels: noop,
+    CURRENT_LAN_TARGET: 'MAIN', updatePauseIndicator: noop,
+    fillFormFromSettings: () => reloadEvents.push('fill'),
+    syncInfoLatchVisibility: () => compactWrites.push(element('mervlanLoadingMini').dataset.state),
+    checkForConfiguredNodes: () => 'configured', prepareAdvancedOverrideLoadingLayer: noop,
+    mirrorServiceAutoSyncProgress: noop, _svcConvergenceObservation: null,
+    trustNodeForDisplay: node => node, renderSshTrustDecisionNodes: noop,
+    updateSshTrustDecisionButtonState: noop, startSshTrustCountdown: noop,
+    showSshTrustModalElement: () => { b.trustOpened = !b.panelOpen(); }
+  });
+  vm.runInContext(source.match(/^ +const SETTINGS_STATUS_(?:FADE_IN|FADE_OUT|LOADING_MIN)_MS = .*;$/gm).join('\n'), ctx);
+  vm.runInContext(source.slice(source.indexOf('const actionLocks = new Map()'), source.indexOf('function triggerAction(')), ctx);
+  // Reproduce a live page that has already loaded the policy after an earlier action.
+  await vm.runInContext('loadMerVLANLoadingConfig()', ctx);
+  for (const name of ['createActionRequestToken', 'submitCorrelatedSettingsSave', 'unwrapVerifiedActionAcknowledgement',
+    'normalizeSettingsSaveAcknowledgement', 'sshTrustPendingIdIsValid', 'openSshTrustDecision', 'submitSshTrustResume',
+    'parseServiceConvergenceStatus', 'validSettingsObligationId', 'describeServiceConvergence']) {
+    vm.runInContext(extractFunction(name), ctx);
+  }
+  for (const name of ['settleCorrelatedTransport', 'waitForVerifiedActionResult', 'autoSyncAdvancedOverrideNodes',
+    'uploadSettingsAndSave', 'loadSettings', 'fetchServiceConvergenceStatus']) {
+    vm.runInContext('async ' + extractFunction(name), ctx);
+  }
+  const loading = ctx.window.MerVLANLoading;
+  const start = loading.start;
+  loading.start = (...args) => {
+    const task = start(...args);
+    if (task) tasks.push(task);
+    return task;
+  };
+  const observeSavedSync = loading.observeSavedSync;
+  loading.observeSavedSync = (...args) => {
+    const task = observeSavedSync(...args);
+    if (task) tasks.push(task);
+    return task;
+  };
+  const phase = id => element('mervlanLoading' + id).textContent;
+  return Object.assign(b, {
+    ctx, loading, phase, lock: action => vm.runInContext('actionLocks', ctx).has(action),
+    progressAnimated: () => element('mervlanLoadingProgress').classList.contains('is-indeterminate'),
+    run: code => vm.runInContext(code, ctx),
+    panelOpen: () => element('mervlanLoadingBackdrop').getAttribute('aria-hidden') === 'false',
+    async pageShow() {
+      pageShowListeners.forEach(listener => listener());
+      await settle();
+    },
+    timeouts: delay => [...timers.values()].filter(timer => !timer.repeat && timer.delay === delay).map(timer => timer.callback),
+    async fire(delay, repeat = false) {
+      const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay && timer.repeat === repeat);
+      if (!repeat) timers.delete(id);
+      timer.callback();
+      await settle();
+    },
+    ack(action, token, status, message, result = {}, error_code) {
+      records.set('tmp/results/actions/' + token + '.json', { action, request_token: token, status, message, result, error_code });
+    },
+    progress(action, token, state, message, percent, notice = '') {
+      records.set('tmp/progress/' + token + '.json', { action, token, state, message, percent, notice, mode: 'determinate' });
+    },
+    async beginSave() {
+      const result = ctx.uploadSettingsAndSave();
+      await settle();
+      await b.fire(300);
+      equal(requests.length, 1, 'Sync waits for the Save acknowledgement');
+      return { result };
+    },
+    async acknowledgeSave(nodeSync = 'pending', { status = 'ok', publicFailure = false, generation = '7' } = {}) {
+      const { result } = await b.beginSave();
+      b.ack('save_vlanmgr', requests[0].token, status, publicFailure ? 'Public settings publication failed' : 'Save result',
+        { local_saved: status === 'error' ? '0' : '1', node_sync: nodeSync, node_sync_generation: generation,
+          public_settings: publicFailure ? 'failed' : 'ok',
+          ...(status !== 'error' && nodeSync === 'pending' ? { obligation_id: obligationId, sync_token: issuedSyncToken } : {}) });
+      await b.fire(750);
+      return { result };
+    },
+    async save(...args) {
+      const { result } = await b.acknowledgeSave(...args);
+      if (b.timeouts(650).length) await b.fire(650);
+      return result;
+    }
+  });
+}
+
+const syncAction = 'syncsettings_vlanmgr';
+const storageKey = 'mervlan.loading.resume.v1';
+const main = await saveBrowser();
+const previous = main.loading.start('hwprobe_vlanmgr', 'Previous action', { progressBacked: false });
+previous.complete('Previous action complete');
+const [staleClose] = main.timeouts(450);
+const [staleIdle] = main.timeouts(5000);
+main.loading.close();
+main.panelWrites.length = 0;
+main.compactWrites.length = 0;
+let finishMainReload;
+main.reloadResponse = response => new Promise(resolve => { finishMainReload = () => resolve(response); });
+const { result: mainSave } = await main.acknowledgeSave();
+equal(main.reloadEvents.join(','), 'clear,fetch', 'verified Save clears the form before fetching authoritative settings');
+equal(main.requests.length, 1, 'ordinary Save is the only browser submission');
+expect(main.loading.active.token === issuedSyncToken, 'the observer attaches before authoritative reload completes');
+finishMainReload();
+await settle();
+equal(main.timeouts(650).length, 1, 'authoritative reload retains the normal presentation hold');
+await main.fire(650);
+const mainSaved = await mainSave;
+equal(main.reloadEvents.join(','), 'clear,fetch,commit,fill', 'the authoritative reload still clears, commits, and fills in order');
+expect(main.panelOpen() && !main.panelWrites.includes('true'), 'verified Save keeps the panel open throughout the Sync handoff');
+expect(!main.compactWrites.includes('completed') && main.timeouts(450).length === 1,
+  'Save does not publish compact completion or schedule a new close during handoff');
+const [, saveTask, syncTask] = main.tasks;
+const syncToken = syncTask.token;
+expect(mainSaved.ok && mainSaved.obligationId === obligationId && mainSaved.nodeSyncStatus === 'pending',
+  'MAIN persistence and the independently queued obligation are recorded');
+equal(main.loading.active.token, syncToken, 'the active loader belongs to Sync');
+expect(syncToken === issuedSyncToken && syncToken !== main.requests[0].token && saveTask.token === main.requests[0].token,
+  'the Save receipt and observed Sync use distinct correlation tokens');
+expect(!main.lock(syncAction) && main.lock('save'), 'read-only observation holds no browser Sync lock');
+equal((await saveTask.completion).action, 'save_vlanmgr', 'the retired Save resolves its own terminal result');
+expect(!saveTask.complete('Late Save') && !saveTask.fail('Late Save') && !saveTask.phase('Late Save', 100),
+  'retired Save callbacks cannot affect Sync');
+main.loading.transportComplete(saveTask.token);
+main.loading.transportComplete(main.requests[0].token);
+staleClose();
+staleIdle();
+expect(main.panelOpen() && main.loading.active.token === syncToken && main.compactWrites.at(-1) === 'running',
+  'stale terminal timers and transport callbacks leave Sync visible and running');
+equal(JSON.parse(main.storage.get(storageKey)).token, syncToken, 'Sync replaces the Save token in reload storage');
+expect(main.phase('Percent') === '—' && main.progressAnimated(), 'queued Sync starts indeterminate');
+main.progress(syncAction, syncToken, 'running', 'Verifying NODE1 settings', 61);
+await main.fire(1000, true);
+expect(main.phase('Phase') === 'Verifying NODE1 settings' && main.phase('Percent') === '61%', 'live Sync uses backend phase and percentage');
+
+const pendingSavePage = await saveBrowser();
+pendingSavePage.ctx.buildNormalSettingsPayloadForMerlin = () => ({ AUTO_SYNC_SETTINGS: '1' });
+await pendingSavePage.beginSave();
+const persistedSaveToken = pendingSavePage.requests[0].token;
+const savedAction = JSON.parse(pendingSavePage.storage.get(storageKey) ?? 'null');
+expect(savedAction?.action === 'save_vlanmgr' && savedAction.token === persistedSaveToken,
+  'initial Save persists the backend request token before its acknowledgement under the production policy');
+equal(Object.keys(savedAction).sort().join(','), 'action,deadline_at,label,mode,notice,started_at,token,version',
+  'initial Save stores observation metadata only');
+const beforeReceiptReload = await saveBrowser({ storage: pendingSavePage.storage });
+await beforeReceiptReload.pageShow();
+expect(beforeReceiptReload.panelOpen() && beforeReceiptReload.loading.active?.token === persistedSaveToken &&
+  beforeReceiptReload.loading.active.state === 'running' && !beforeReceiptReload.requests.length,
+  'pageshow reopens the initial Save panel while the acknowledgement is absent');
+
+const pendingReceipt = {
+  local_saved: '1', public_settings: 'failed', node_sync: 'pending', obligation_id: obligationId,
+  sync_token: issuedSyncToken, save_scope: 'normal'
+};
+beforeReceiptReload.ack(syncAction, persistedSaveToken, 'partial', 'Wrong action', pendingReceipt);
+await beforeReceiptReload.fire(1000, true);
+expect(beforeReceiptReload.loading.active?.token === persistedSaveToken && !beforeReceiptReload.loading.active.terminal,
+  'a same-token result for another action cannot settle recovered Save');
+beforeReceiptReload.ack('save_vlanmgr', persistedSaveToken, 'partial', 'Public settings publication failed', pendingReceipt);
+await beforeReceiptReload.fire(1000, true);
+const chainedAction = JSON.parse(beforeReceiptReload.storage.get(storageKey));
+expect(beforeReceiptReload.panelOpen() && beforeReceiptReload.loading.active?.action === syncAction &&
+  chainedAction.token === issuedSyncToken && chainedAction.obligationId === obligationId,
+  'recovered Save adopts and persists the backend-issued Sync token and obligation');
+const recoveredWarning = beforeReceiptReload.phase('Notice');
+equal(recoveredWarning, 'Settings saved on MAIN. Public WebUI publication failed.',
+  'recovered Save retains verified MAIN persistence and the publication warning');
+beforeReceiptReload.progress(syncAction, issuedSyncToken, 'running', 'Verifying NODE1 settings', 61, 'Backend progress notice');
+await beforeReceiptReload.fire(1000, true);
+expect(beforeReceiptReload.phase('Percent') === '61%' && beforeReceiptReload.phase('Notice') === recoveredWarning,
+  'recovered Save-to-Sync handoff displays backend progress and preserves the MAIN warning');
+beforeReceiptReload.ack(syncAction, issuedSyncToken, 'ok', 'Settings transfer verified.', {
+  sync_outcome: 'verified', verified_generation: 7, obligation_id: obligationId
+});
+await beforeReceiptReload.fire(1000, true);
+expect(beforeReceiptReload.loading.active?.state === 'complete' &&
+  beforeReceiptReload.phase('Phase').includes('The saved settings generation was verified.') &&
+  !beforeReceiptReload.storage.has(storageKey) && !beforeReceiptReload.requests.length &&
+  pendingSavePage.requests.length === 1,
+  'recovered Save-to-Sync settles the matching generation without replaying either submission');
+pass('refresh before Save acknowledgement continues through backend-issued Sync');
+
+for (const publicFailure of [false, true]) {
+  const initial = await saveBrowser();
+  await initial.beginSave();
+  const token = initial.requests[0].token;
+  const reloaded = await saveBrowser({ storage: initial.storage });
+  await reloaded.pageShow();
+  expect(reloaded.panelOpen() && reloaded.loading.active?.token === token, 'local-only Save reattaches to the original request');
+  const warning = 'Settings saved locally, but public settings publication failed.';
+  reloaded.ack('save_vlanmgr', token, publicFailure ? 'partial' : 'ok', publicFailure ? warning : 'Settings saved successfully.', {
+    local_saved: '1', public_settings: publicFailure ? 'failed' : 'ok', node_sync: 'skipped-local-only', save_scope: 'normal'
+  });
+  await reloaded.fire(1000, true);
+  equal(reloaded.loading.active?.state, publicFailure ? 'partial' : 'complete', 'recovered local-only Save settles from its acknowledgement');
+  equal(reloaded.phase('Phase'), publicFailure ? warning : 'Settings saved on MAIN.', 'recovered local-only Save shows MAIN outcome');
+  await reloaded.fire(450);
+  expect(!reloaded.panelOpen() && !reloaded.storage.has(storageKey) && !reloaded.requests.length &&
+    initial.requests.length === 1, 'recovered local-only Save closes and clears storage without submitting an action');
+}
+pass('refresh before acknowledgement also completes local-only Save with or without a publication warning');
+
+const recovered = await saveBrowser({ storage: main.storage });
+recovered.progress(syncAction, syncToken, 'running', 'Checking NODE settings', 68);
+expect(recovered.loading.resumePersistedProgressAction(), 'reload reattaches to the existing Sync token');
+await settle();
+expect(recovered.panelOpen() && recovered.loading.active.token === syncToken && recovered.phase('Percent') === '68%',
+  'recovered Sync consumes backend progress without resubmitting');
+recovered.progress(syncAction, syncToken, 'complete', 'Synchronization complete', 100);
+await recovered.fire(1000, true);
+expect(recovered.panelOpen() && !recovered.loading.active.terminal && !recovered.timeouts(450).length &&
+  recovered.compactWrites.at(-1) === 'running' && recovered.phase('Percent') === '—',
+  'recovered Sync stays open after complete progress while its acknowledgement is absent');
+recovered.ack(syncAction, syncToken, 'ok', 'All configured nodes have verified SSH host keys.', { nodes: [] });
+await recovered.fire(1000, true);
+expect(recovered.panelOpen() && !recovered.loading.active.terminal && !recovered.timeouts(450).length,
+  'same-token SSH probe success cannot settle a chained Sync');
+recovered.ack(syncAction, syncToken, 'ok', 'Settings transfer verified for the current node set.',
+  { sync_outcome: 'verified', verified_generation: 7, obligation_id: obligationId });
+await recovered.fire(1000, true);
+equal(recovered.phase('Phase'), 'Settings transfer verified for the current node set. The saved settings generation was verified.',
+  'recovered Sync matches the acknowledged generation to the original Save');
+
+for (const generation of [0, 8]) {
+  const b = await saveBrowser();
+  await b.save();
+  const task = b.tasks.at(-1);
+  b.ack(syncAction, task.token, 'ok', 'Settings transfer verified for the current node set.',
+    { sync_outcome: 'verified', verified_generation: generation });
+  await b.fire(1000, true);
+  expect((await task.completion).state === 'complete' && !b.lock(syncAction) &&
+    b.phase('Phase').includes('Convergence of the saved settings generation is unconfirmed.'),
+    'verified transfer retires the action without claiming a missing or different Save generation');
+}
+
+for (const [status, progressState, message, expected] of [
+  ['partial', 'complete', 'Settings synchronization was deferred.', 'deferred'],
+  ['error', 'failed', 'A node rejected the settings', 'failed']
+]) {
+  const b = await saveBrowser();
+  const result = await b.save();
+  const task = b.tasks.at(-1);
+  if (progressState) {
+    b.progress(syncAction, task.token, progressState, 'Worker reached a terminal phase', 100, 'Backend progress notice');
+    await b.fire(1000, true);
+    expect(b.panelOpen() && task.isRunning() && !b.lock(syncAction) && b.storage.has(storageKey),
+      'terminal progress keeps the action protected pending the ' + status + ' acknowledgement');
+  }
+  b.ack(syncAction, task.token, status, message, { sync_outcome: expected, verified_generation: 0 });
+  await b.fire(1000, true);
+  equal((await task.completion).state, expected, 'Sync records the correlated action outcome: ' + message);
+  expect(result.ok && b.phase('Notice') === 'Settings saved on MAIN.', 'the Sync outcome retains confirmed MAIN persistence');
+  equal(b.phase(expected === 'failed' ? 'Error' : 'Phase'), message, 'the panel displays the actual backend result');
+  expect(!b.lock(syncAction) && !b.storage.has(storageKey), 'the terminal Sync releases its lock and recovery record');
+  if (expected === 'deferred') expect(b.phase('Percent') === '—' && !b.progressAnimated(), 'settled deferral adds no artificial progress');
+  await b.fire(450);
+  expect(!b.panelOpen() && !b.loading.active, 'terminal Sync closes normally without waiting for reconciliation');
+  if (expected === 'deferred') {
+    b.loading.restore();
+    expect(b.phase('Percent') === '—' && !b.progressAnimated() && b.phase('Phase') === message,
+      'restored deferral keeps distinct terminal presentation');
+  }
+}
+
+const dismissed = await saveBrowser();
+await dismissed.save();
+const dismissedToken = dismissed.loading.active.token;
+dismissed.loading.minimize();
+expect(!dismissed.panelOpen(), 'queued backend Sync can be minimized');
+dismissed.loading.restore();
+dismissed.loading.close();
+const nextTask = dismissed.loading.start('hwprobe_vlanmgr', 'Hardware probe', { progressBacked: false });
+dismissed.ack(syncAction, dismissedToken, 'ok', 'Late Sync result',
+  { sync_outcome: 'verified', verified_generation: 7, obligation_id: obligationId });
+dismissed.loading.transportComplete(dismissedToken);
+await settle();
+expect(nextTask.isRunning() && dismissed.phase('Phase') === 'Starting hardware probe...' && dismissed.requests.length === 1,
+  'dismissal allows a foreground action and fences old Sync callbacks');
+const unconfirmed = await saveBrowser();
+await unconfirmed.save();
+const unsettledTask = unconfirmed.tasks.at(-1);
+unconfirmed.records.set(convergencePath, verified);
+unconfirmed.ack(syncAction, unsettledTask.token, 'ok', 'Malformed generation',
+  { sync_outcome: 'verified', verified_generation: '7' });
+await unconfirmed.fire(1000, true);
+expect(unsettledTask.isRunning() && !unconfirmed.loading.active.transportUnknown, 'malformed settlement is ignored');
+unconfirmed.ack(syncAction, unsettledTask.token, 'error', 'Settings synchronization settlement could not be confirmed.',
+  { sync_outcome: 'unconfirmed', verified_generation: 0 });
+await unconfirmed.fire(1000, true);
+expect(unsettledTask.isRunning() && unconfirmed.loading.active.transportUnknown &&
+  !unconfirmed.lock(syncAction) && unconfirmed.storage.has(storageKey),
+  'unconfirmed settlement leaves the action protected immediately');
+
+for (const message of ['Synchronization complete', 'Synchronization deferred; current settings remain pending']) {
+  const b = await saveBrowser();
+  await b.save();
+  const token = b.loading.active.token;
+  b.progress(syncAction, token, 'complete', message, 100);
+  await b.fire(1000, true);
+  expect(b.phase('Phase').includes('Worker reported: ' + message) && b.loading.active.state === 'running',
+    'terminal progress is displayed as a worker report while the action result is pending');
+  b.now = b.loading.active.deadlineAt + 1;
+  await b.fire(1000, true);
+  expect(b.loading.active.transportUnknown && !b.lock(syncAction) && b.storage.has(storageKey) &&
+    b.phase('Error').includes('not confirmed') && b.phase('Error').includes(message) && !b.timeouts(450).length,
+    'missing ACK leaves the worker report visible without claiming completion or releasing ownership');
+  await b.fire(1000, true);
+  equal(b.compactWrites.at(-1), 'running', 'repeated terminal progress preserves the protected compact state');
+}
+
+for (const nodeSync of ['skipped-local-only', 'skipped-no-nodes', 'paused']) {
+  const b = await saveBrowser();
+  const { result: save } = await b.acknowledgeSave(nodeSync);
+  equal(b.timeouts(650).length, 1, nodeSync + ' retains the reload presentation hold');
+  equal(b.reloadEvents.join(','), 'clear,fetch', nodeSync + ' waits before committing the reload');
+  await b.fire(650);
+  const result = await save;
+  expect(result.ok && result.nodeSyncStatus === nodeSync && b.requests.length === 1 && !b.loading.active && !b.panelOpen(),
+    nodeSync + ' completes Save normally without a Sync');
+  equal(b.phase('Phase'), 'Saved settings loaded', 'ordinary Save retains its completion message');
+}
+for (const deferFill of [false, true]) {
+  const b = await saveBrowser();
+  const load = b.ctx.loadSettings({ deferFill });
+  await settle();
+  equal(b.timeouts(650).length, 1, 'manual and cache-only Settings reloads retain the presentation hold');
+  await b.fire(650);
+  expect(await load, 'ordinary reload commits after the presentation hold');
+}
+for (const nodeSync of ['failed', 'deferred']) {
+  const b = await saveBrowser();
+  const result = await b.save(nodeSync, { status: nodeSync === 'failed' ? 'partial' : 'ok' });
+  expect(result.ok && b.requests.length === 1 && !b.panelOpen() &&
+    b.phase('Phase') === 'Settings saved on MAIN; node synchronization ' + nodeSync,
+    'Save reports the backend node outcome without beginning an ineligible Sync');
+}
+const failedSave = await saveBrowser();
+const failedResult = await failedSave.save('pending', { status: 'error' });
+expect(!failedResult.ok && failedSave.requests.length === 1 && failedSave.loading.active.state === 'failed',
+  'failed Save receives no follow-up');
+const failedReload = await saveBrowser({ reload: false });
+await failedReload.save();
+expect(failedReload.requests.length === 1 && failedReload.loading.active.token === issuedSyncToken &&
+  failedReload.phase('Notice') === 'Settings saved on MAIN.', 'browser reload failure cannot change the confirmed MAIN receipt or the observed Sync');
+
+const unknown = await saveBrowser();
+const warned = await unknown.save('pending', { status: 'partial', publicFailure: true });
+expect(warned.ok && warned.publicSettings === 'failed' && unknown.phase('Notice').includes('publication failed'),
+  'the chained panel retains the MAIN public-publication warning');
+expect(unknown.loading.active.state === 'running' && unknown.requests.length === 1,
+  'transport timeout does not settle the backend action');
+const trustToken = unknown.loading.active.token;
+const mainNotice = unknown.phase('Notice');
+unknown.progress(syncAction, trustToken, 'running', 'Checking NODE settings', 25, 'Backend progress notice');
+await unknown.fire(1000, true);
+expect(unknown.phase('Notice') === mainNotice && JSON.parse(unknown.storage.get(storageKey)).notice === mainNotice,
+  'incoming progress cannot overwrite the visible or persisted MAIN publication warning');
+unknown.progress(syncAction, trustToken, 'failed', 'Synchronization stopped', 15, 'Backend terminal notice');
+unknown.now = unknown.loading.active.deadlineAt + 1;
+await unknown.fire(1000, true);
+expect(unknown.loading.active.transportUnknown && unknown.phase('Error').includes('not confirmed') && !unknown.lock(syncAction),
+  'unconfirmed backend state is visible and stays protected for a correlated result');
+equal(unknown.phase('Notice'), mainNotice, 'terminal progress also preserves the MAIN publication warning');
+unknown.ack('save_vlanmgr', trustToken, 'ok', 'Wrong action');
+await unknown.fire(1000, true);
+expect(unknown.loading.active.token === trustToken && unknown.loading.active.transportUnknown, 'wrong-action ACK cannot complete Sync');
+unknown.ack(syncAction, trustToken, 'ssh_trust_required', 'Review the host key', {
+  action: syncAction, nodes: [{ status: 'unverified' }], pending_id: 'p.settings-sync', expires_in_sec: 300
+});
+await unknown.fire(1000, true);
+expect(unknown.trustOpened && !unknown.loading.active && !unknown.lock(syncAction), 'trust ACK pauses Sync before terminal progress can close out the action');
+expect(unknown.run('trustDecisionPending.originalAction') === syncAction &&
+  unknown.run('trustDecisionPending.sourceToken') === trustToken, 'trust review retains the paused Sync action and token');
+expect(unknown.ctx.submitSshTrustResume('r.settings-sync'), 'existing trust resume path submits the stored action');
+const resume = unknown.requests.at(-1);
+expect(resume.action === 'sshtrustresume_vlanmgr' && resume.resumeId === 'r.settings-sync' && resume.token !== trustToken,
+  'trust resume uses the stored ID and its own token');
+
+const minimized = await saveBrowser();
+minimized.beforeReload = minimized.loading.minimize;
+await minimized.save();
+expect(!minimized.panelOpen() && minimized.compactWrites.at(-1) === 'running', 'Sync inherits a minimized Save panel');
+minimized.loading.restore();
+expect(minimized.panelOpen() && minimized.loading.active.action === syncAction, 'restoring the compact slot opens Sync');
+
+const embedded = await saveBrowser();
+embedded.loading.observeSavedSync({ syncToken: issuedSyncToken, obligationId });
+expect(embedded.loading.active.embedded && !embedded.panelOpen() && embedded.storage.has(storageKey) && !embedded.requests.length,
+  'Settings-modal observer is embedded and refresh-recoverable without a submission');
+expect(embedded.loading.start('hwprobe_vlanmgr', 'Hardware probe')?.isRunning(),
+  'a foreground action can take over from the embedded read-only observer');
+const standalone = await saveBrowser();
+await standalone.ctx.autoSyncAdvancedOverrideNodes();
+expect(standalone.panelOpen() && standalone.loading.active.action === syncAction && !standalone.loading.active.embedded,
+  'independent and APMO settings-only Sync retain the existing panel');
+expect(!standalone.loading.start('hwprobe_vlanmgr', 'Hardware probe'), 'a running independent Sync still excludes unrelated loading actions');
+pass('main-page Save hands the existing panel to independently owned settings-only Sync');
 
 console.log(`SERVICE_SETTINGS_BEHAVIOR_OK (${assertions} assertions)`);

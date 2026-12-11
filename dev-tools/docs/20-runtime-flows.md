@@ -88,16 +88,25 @@ through the parent/service action path. The UI waits for acknowledged backend
 completion and, where applicable, verifies that persisted settings match the
 requested managed values before releasing the action state.
 
-When `AUTO_SYNC_SETTINGS` is enabled and a save changes node-relevant
-settings, the local save reaches a terminal acknowledgement first. The UI
-then starts a separate `syncsettings_vlanmgr` action, which owns its own
-progress panel and complete-set SSH preflight. If host-key trust is required,
-that settings-only action pauses for review and resumes as settings-only; it
-must not fall back to a full Sync Nodes deployment. Changes limited to
-`AUTO_SYNC_SETTINGS`, `HTML_CLIENT_REFRESH_MINUTES`, or `EXPERIMENTAL` remain
-local and do not start the node action. APMO uses the same settings-only
-follow-up after its override/probe sequence. Boot Enable retains its existing
-system-wide synchronization behavior.
+For an ordinary Save that produces eligible node work, the dispatcher starts
+settings-only reconciliation after settling the local Save and releasing its
+ownership. The page observes the linked Sync token while it verifies and
+reloads public settings. The backend decides eligibility from the saved
+configuration and the durable obligation. The obligation survives browser
+loss, bounded retry expiry and public-settings publication warnings.
+
+Correlated Save receipts carry the backend's validated Save scope. Only a
+matching backend-issued Sync token starts the bounded Save coordinator; an
+APMO override receipt leaves that follow-up to APMO. The independent periodic
+Heal cron can still service an eligible override obligation during the APMO
+sequence, so strict exclusion across its probe and reload steps is not
+guaranteed.
+
+Settings-only Sync owns node preflight and transfer. SSH trust approval can
+resume the stored Sync after revalidating its obligation. MAIN-only changes
+create no new node work. Toggling `AUTO_SYNC_SETTINGS` can pause or re-enable
+an existing obligation. APMO keeps its override and hardware-probe sequence.
+Boot Enable retains its existing system-wide synchronization behavior.
 
 ## Sync Nodes
 

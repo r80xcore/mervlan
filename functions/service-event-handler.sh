@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: service-event-handler.sh || version="0.69"                  #
+#          - File: service-event-handler.sh || version="0.72"                  #
 # ============================================================================ #
 # - Purpose:    Event handler for http and service events                      #
 # ============================================================================ #
@@ -966,10 +966,19 @@ dispatch_if_executable() {
     repairmain_vlanmgr:"${MERV_BASE:-/jffs/addons/mervlan}/functions/update_mervlan_repair.sh") _se_repair_action=repairmain_vlanmgr ;;
     repairdev_vlanmgr:"${MERV_BASE:-/jffs/addons/mervlan}/functions/update_mervlan_repair.sh") _se_repair_action=repairdev_vlanmgr ;;
   esac
+  _se_auto_sync=0
+  if [ "$_se_key:${1:-}" = syncsettings_vlanmgr:--settings-only ] &&
+     [ -n "${MERV_SETTINGS_AUTO_EXPECT:-}" ] &&
+     action_ack_token_valid "${MERV_SETTINGS_AUTO_TOKEN:-}"; then
+    _se_auto_sync=1
+    MERV_PROGRESS_TOKEN="$MERV_SETTINGS_AUTO_TOKEN"
+    _se_key="syncsettings_vlanmgr.$MERV_PROGRESS_TOKEN"
+  fi
   _se_event_lock="${LOCKDIR%/}/${_se_key}.lock"
   merv_action_lock_enter "$_se_event_lock"
   _se_event_rc=$?
   if [ "$_se_event_rc" -ne 0 ]; then
+    if [ "$_se_auto_sync" -eq 1 ] && [ "$_se_event_rc" -eq 3 ]; then return 76; fi
     merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_progress_action" "$_se_key" "Preparing action..."
     if [ "$_se_event_rc" -eq 3 ]; then
       merv_action_progress_fail "Another action is already running; this event was not started."
@@ -1009,6 +1018,7 @@ dispatch_if_executable() {
         fi
         return 75
       fi
+      if [ "$_se_auto_sync" -eq 1 ] && [ "$_se_global_rc" -eq 3 ]; then return 76; fi
       merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "$_se_progress_action" "$_se_key" "Preparing action..."
       if [ "$_se_global_rc" -eq 3 ]; then
         merv_action_progress_fail "Another configuration action is already running; this action was not started."
@@ -1027,11 +1037,61 @@ dispatch_if_executable() {
     logger -t "VLANMgr" "handler: global lock acquired action=$_se_key token=${MERV_PROGRESS_TOKEN:-none}"
   fi
   _se_ack_stage=0
-  case "$SCRIPT_PATH" in
-    */save_settings.sh)
+  _se_sync_ack=0
+  _se_sync_ack_dir=""
+  _se_sync_worker_reaped=0
+  case "$_se_ack_action:$SCRIPT_PATH:${1:-}" in
+    *:*/save_settings.sh:*)
       [ -n "${MERV_PROGRESS_TOKEN:-}" ] && _se_ack_stage=1
       ;;
+    syncsettings_vlanmgr:*/sync_nodes.sh:--settings-only|sshtrustresume_vlanmgr_vrt_*:*/ssh_trust_action.sh:resume)
+      if [ -n "$MERV_PROGRESS_TOKEN" ]; then
+        _se_sync_ack=1
+        case "$SCRIPT_PATH" in */ssh_trust_action.sh) _se_sync_ack=2 ;; esac
+        if [ "$_se_event_mode" = self ] && [ "$_se_global_mode" = self ] &&
+           action_ack_token_valid "$MERV_PROGRESS_TOKEN" && merv_identity_nonce_valid "$_se_global_nonce"; then
+          # An exclusively created directory binds the stage to this dispatch
+          # even when an abandoned request used the same browser token.
+          _se_sync_dir="$ACTION_ACK_PENDING_DIR/sync.$_se_global_nonce"
+          if (umask 077; mkdir -p "$ACTION_ACK_PENDING_DIR" && mkdir "$_se_sync_dir") 2>/dev/null; then
+            _se_ack_stage=2
+            _se_sync_ack_dir="$_se_sync_dir"
+          else
+            logger -t "VLANMgr" "handler: private settings Sync acknowledgement directory unavailable"
+          fi
+        fi
+      fi
+      ;;
   esac
+  _se_sync_discard_stage() {
+    [ -n "$_se_sync_ack_dir" ] || return 0
+    rm -f "$_se_sync_ack_dir/$MERV_PROGRESS_TOKEN.json" "$_se_sync_ack_dir/$MERV_PROGRESS_TOKEN.json.resume" 2>/dev/null || :
+    rmdir "$_se_sync_ack_dir" 2>/dev/null || :
+  }
+  _se_sync_publish_stage() (
+    ACTION_ACK_PENDING_DIR="$_se_sync_ack_dir"
+    _se_sync_stage="$ACTION_ACK_PENDING_DIR/$MERV_PROGRESS_TOKEN.json"
+    if [ "$_se_sync_ack" -eq 2 ]; then
+      _se_sync_result_action=sshtrustresume_vlanmgr
+    else
+      _se_sync_result_action=syncsettings_vlanmgr
+    fi
+    action_ack_settings_sync_has_trust "$MERV_PROGRESS_TOKEN" "$_se_sync_result_action" 2>/dev/null && return 0
+    _se_sync_outcome=$(action_ack_settings_sync_outcome "$_se_sync_stage" "$MERV_PROGRESS_TOKEN" "$_se_worker_result_rc") || return 1
+    if [ "$_se_auto_sync" -eq 1 ] && [ "$_se_sync_outcome:$_se_worker_result_rc" = deferred:0 ]; then
+      # This attempt is reaped and released. The bounded owner may try again.
+      return 76
+    fi
+    if [ "$_se_sync_ack" -eq 2 ]; then
+      # The private worker envelope belongs to Sync. Only the dispatcher can
+      # turn it into the resume action's public receipt after both locks settle.
+      sed 's/"action":"syncsettings_vlanmgr"/"action":"sshtrustresume_vlanmgr"/' \
+        "$_se_sync_stage" > "$_se_sync_stage.resume" || return 1
+      _action_ack_publish_json "$_se_sync_stage.resume" "$MERV_PROGRESS_TOKEN"
+    else
+      action_ack_publish_staged "$MERV_PROGRESS_TOKEN"
+    fi
+  )
   _se_release_owner_locks() {
     [ "${_se_cleanup_done:-0}" -eq 0 ] || return "${_se_release_rc:-0}"
     _se_cleanup_done=1
@@ -1167,6 +1227,7 @@ dispatch_if_executable() {
     logger -t "VLANMgr" "handler: action=$_se_key interrupted (rc=$_se_signal_status); stopping before normal completion"
     _se_reconcile_worker
     _se_worker_rc=$?
+    _se_sync_discard_stage
     if [ "$_se_worker_rc" -ne 0 ]; then
       logger -t "VLANMgr" "handler: supervised worker identity could not be reconciled; retaining dispatcher locks"
       [ "${_se_repair_deferred:-0}" -eq 1 ] && _se_repair_terminal_progress failed || :
@@ -1202,7 +1263,8 @@ dispatch_if_executable() {
   # ASUSWRT may mount the JFFS tree with execution disabled even when the
   # executable bit is present.  Invoke the shell workers through BusyBox sh so
   # an action cannot disappear with a bare 126 before it publishes its ack.
-  if [ -f "$SCRIPT_PATH" ]; then
+  if [ -f "$SCRIPT_PATH" ] &&
+     { [ "$_se_auto_sync" -eq 0 ] || [ "$_se_ack_stage" -eq 2 ]; }; then
     # Only workers whose dispatcher actually owns the global lock may inherit
     # the parent-held marker. Observation requests do not own that lock and
     # must let a nested SSH trust probe acquire it itself.
@@ -1240,7 +1302,11 @@ dispatch_if_executable() {
       # Execute the script as the supervised child itself.  The dispatcher
       # records its authenticated PID/start identity before waiting, allowing
       # signal reconciliation without descendant-wide kills.
-      sh "$SCRIPT_PATH" "$@" &
+      if [ "$_se_ack_stage" -eq 2 ]; then
+        ACTION_ACK_PENDING_DIR="$_se_sync_ack_dir" sh "$SCRIPT_PATH" "$@" &
+      else
+        sh "$SCRIPT_PATH" "$@" &
+      fi
       _se_worker_pid=$!
       # lib_action_lock loads lib_identity; use that lightweight, authoritative
       # identity API directly.  merv_proc_start_time is a lib_mervqt wrapper
@@ -1259,6 +1325,9 @@ dispatch_if_executable() {
         *)
           wait "$_se_worker_pid" 2>/dev/null
           _se_script_rc=$?
+          if [ "$_se_ack_stage" -eq 2 ] && [ "$_se_worker_start" -gt 0 ] 2>/dev/null && [ "$_se_script_rc" -lt 127 ]; then
+            _se_sync_worker_reaped=1
+          fi
           _se_worker_pid=""
           _se_worker_start=""
           ;;
@@ -1277,7 +1346,46 @@ dispatch_if_executable() {
   trap - EXIT INT TERM
   logger -t "VLANMgr" "handler: locks released action=$_se_key token=${MERV_PROGRESS_TOKEN:-none} rc=$_se_release_rc"
   _se_ack_finalized=0
+  _se_sync_publish_rc=1
+  if [ "$_se_sync_ack" -eq 1 ] ||
+     { [ "$_se_sync_ack" -eq 2 ] && [ -n "$_se_sync_ack_dir" ] &&
+       [ -f "$_se_sync_ack_dir/$MERV_PROGRESS_TOKEN.json" ]; }; then
+    _se_ack_finalized=1
+    if [ "$_se_ack_stage" -eq 2 ] && [ "$_se_sync_worker_reaped" -eq 1 ] &&
+       [ "$_se_release_rc" -eq 0 ]; then
+      # Never substitute a generic ACK after any attempt at publication: the
+      # per-token copy may already be visible even when a side copy failed.
+      _se_sync_publish_stage
+      _se_sync_publish_rc=$?
+      case "$_se_sync_publish_rc" in
+        0|76) ;;
+        *) logger -t "VLANMgr" "handler: settled settings Sync acknowledgement unavailable" ;;
+      esac
+    fi
+  fi
+  _se_sync_discard_stage
+  if [ "$_se_auto_sync" -eq 1 ]; then
+    case "$_se_sync_publish_rc" in 0|76) return "$_se_sync_publish_rc" ;; *) return 75 ;; esac
+  fi
+  _se_save_followup=""
   if [ "$_se_ack_stage" -eq 1 ] && [ -n "${MERV_PROGRESS_TOKEN:-}" ]; then
+    if [ "$_se_worker_result_rc" -eq 0 ] && [ "$_se_release_rc" -eq 0 ]; then
+      _se_save_stage="$ACTION_ACK_PENDING_DIR/$MERV_PROGRESS_TOKEN.json"
+      _se_save_prefix='{"request_token":"'"$MERV_PROGRESS_TOKEN"'","action":"save_vlanmgr","status":'
+      # A scoped receipt without the matching token has no immediate wake.
+      # Only pre-scope legacy receipts retain the older generic due behavior.
+      _se_save_followup=$(awk -v prefix="$_se_save_prefix" -v token="auto.$_se_global_nonce" '
+        NR == 1 && index($0, prefix) == 1 && /"local_saved":"1","(public_settings":"failed",")?node_sync":"pending"/ {
+          if (index($0, "\"sync_token\":\"" token "\"")) {
+            id = $0
+            sub(/^.*"obligation_id":"/, "", id)
+            sub(/".*$/, "", id)
+            if (id ~ /^[0-9.]+$/) result = id
+          } else if (index($0, "\"save_scope\":\"") == 0) result = "due"
+        }
+        END { if (NR == 1) print result }
+      ' "$_se_save_stage" 2>/dev/null)
+    fi
     if [ "$_se_release_rc" -ne 0 ]; then
       action_ack_discard_staged "$MERV_PROGRESS_TOKEN" >/dev/null 2>&1 || :
       action_ack_error "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
@@ -1332,28 +1440,30 @@ dispatch_if_executable() {
       merv_action_progress_fail "Update did not complete. Review the VLAN Manager log and Recovery status."
     fi
   fi
-  # A successful WebUI Save may have published a durable node-settings
-  # generation.  The browser can accelerate it, but browser transport must
-  # never be the only way convergence starts.  Kick the existing due worker
-  # only after this dispatcher has conclusively released its event/global
-  # ownership.  The worker rechecks AUTO_SYNC, Update eligibility, marker
-  # state, and the normal global owner lock before it launches SSH work.
+  # Correlated Saves wake only their backend-issued obligation. Uncorrelated
+  # legacy Saves retain the generic due wake; other scoped follow-ups own it.
   case "${RAW:-}" in
-    save_vlanmgr|save_vlanmgr_pgt_*) _se_successful_save=1 ;;
-    *) _se_successful_save=0 ;;
+    save_vlanmgr|save_vlanmgr_pgt_*)
+      if [ "$_se_script_rc" -eq 0 ] && [ "$_se_release_rc" -eq 0 ] &&
+         [ -f "$MERV_BASE/functions/settings_reconcile.sh" ]; then
+        [ -n "$MERV_PROGRESS_TOKEN" ] || _se_save_followup=due
+        if [ -n "$_se_save_followup" ]; then
+          (
+            trap - EXIT INT TERM
+            unset MERV_ACTION_LOCK_PARENT_HELD MERV_ACTION_LOCK_PARENT_PID \
+              MERV_ACTION_LOCK_PARENT_START MERV_ACTION_LOCK_PARENT_NONCE \
+              MERV_PROGRESS_TOKEN MERV_ACTION_ACK_STAGE
+            exec </dev/null >/dev/null 2>&1
+            if [ "$_se_save_followup" = due ]; then
+              exec sh "$MERV_BASE/functions/settings_reconcile.sh" due
+            fi
+            exec sh "$MERV_BASE/functions/settings_reconcile.sh" run-wait \
+              "$_se_save_followup" "auto.$_se_global_nonce"
+          ) &
+        fi
+      fi
+      ;;
   esac
-  if [ "$_se_successful_save" -eq 1 ] && [ "$_se_script_rc" -eq 0 ] && [ "$_se_release_rc" -eq 0 ] && \
-     [ -f "$MERV_BASE/functions/settings_reconcile.sh" ]; then
-    (
-      unset MERV_ACTION_LOCK_PARENT_HELD MERV_ACTION_LOCK_PARENT_PID \
-        MERV_ACTION_LOCK_PARENT_START MERV_ACTION_LOCK_PARENT_NONCE \
-        MERV_PROGRESS_TOKEN MERV_ACTION_ACK_STAGE
-      exec </dev/null
-      exec >/dev/null 2>&1
-      sh "$MERV_BASE/functions/settings_reconcile.sh" due
-    ) &
-    logger -t "VLANMgr" "handler: settings reconciliation kick scheduled after save"
-  fi
   return "$_se_script_rc"
 
         # Still within debounce window — rapid re-fire; skip

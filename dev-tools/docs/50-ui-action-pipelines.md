@@ -17,11 +17,40 @@ backend rejection, malformed status, timeout, and exceptions. A button must not
 remain locked after a terminal failure, and it must not unlock while work is
 still active.
 
-The normal Save action is two-phase when automatic node synchronization is
-needed: it first completes the local `save_vlanmgr` acknowledgement, then
-queues `syncsettings_vlanmgr` as a separate progress-backed action. The second
-action owns node preflight, SSH trust pause/resume, and terminal reporting; a
-local-only settings change must not trigger an advisory SSH probe.
+The WebUI submits one ordinary Save. The main-page loader stores its
+`save_vlanmgr` request token in session storage. The dispatcher settles the
+request after MAIN persistence and ownership release. The receipt carries any
+public-settings warning and links an eligible node obligation to a separate
+backend-issued `syncsettings_vlanmgr` token. The loader adopts that token in the
+same panel before reloading the saved settings. After a browser refresh, the
+loader observes the stored Save or Sync token without replaying the request
+or settings payload.
+
+The settled receipt carries the backend's validated Save scope. Only a matching
+backend-issued token starts the correlated coordinator. An APMO override Save
+keeps its durable obligation for the APMO-owned follow-up; a legacy tokenless
+Save retains its generic due wake. The independent periodic path can still
+service an eligible APMO obligation while the APMO sequence is in progress.
+
+The existing reconciler wakes independently of the browser. A bounded
+coordinator tries immediately and rechecks about every 10 seconds for up to
+300 seconds. It holds no global action lock between attempts and respects the
+durable retry epoch. Each admitted attempt revalidates the obligation under
+normal action ownership before SSH. The existing periodic path can service
+eligible work after the coordinator exits.
+
+Sync worker progress shows actual NODE activity. The dispatcher publishes a
+private staged result after verified worker reap and ownership release.
+Intermediate busy admissions and settled deferrals stay private to the
+coordinator. The opaque obligation identity links the Save receipt,
+reconciliation projection and verified Sync receipt across numeric
+generation reuse. A verified transfer and convergence of the saved
+obligation are separate facts.
+
+The Settings modal renders the MAIN warning and durable convergence
+independently of worker progress. SSH trust review releases action ownership,
+and an approved one-use resume runs only settings-only Sync. A deferred
+resume produces a partial result and retains the obligation.
 
 ## Progress ownership
 

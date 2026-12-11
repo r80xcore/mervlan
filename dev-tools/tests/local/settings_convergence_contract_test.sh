@@ -507,4 +507,96 @@ sh -c '
 ' || { _cap_rc=$?; fail "capture-reuse-and-fallback-contract rc=$_cap_rc"; }
 pass capture-reuse-and-fallback-contract
 
+# Exercise the real bounded runner with a controlled clock and a dispatcher
+# stub that returns the same private admission codes as the production seam.
+# Use shell functions in the runner because standalone BusyBox ash can
+# resolve its applets ahead of a PATH shim.
+sed 's|^readonly TMPDIR=.*|readonly TMPDIR="$MERV_BASE/tmp"|' \
+    "$BASE_DIR/settings/var_settings.sh" > "$RUNNER_BASE/settings/var_settings.sh"
+cat > "$RUNNER_BASE/functions/service-event-handler.sh" <<'SH'
+#!/bin/sh
+set -eu
+[ "$1" = syncsettings_vlanmgr ]
+[ -z "${MERV_ACTION_LOCK_PARENT_HELD:-}" ]
+. "$MERV_BASE/settings/var_settings.sh"
+. "$MERV_BASE/settings/lib_json.sh"
+. "$MERV_BASE/settings/lib_settings_reconcile.sh"
+. "$MERV_BASE/settings/lib_action_ack.sh"
+read -r now < "$TEST_CLOCK"
+printf '%s\n' "$now" >> "$TEST_ATTEMPTS"
+[ "$TEST_RUN_CASE" != timeout ] || exit 76
+case "$now" in
+    1000)
+        # A periodic handoff seeing the same live lease must do no work.
+        sh "$MERV_BASE/functions/settings_reconcile.sh" run "$MERV_SETTINGS_AUTO_EXPECT"
+        # Another correlated kick cannot acquire the same obligation lease.
+        if sh "$MERV_BASE/functions/settings_reconcile.sh" run-wait "$MERV_SETTINGS_AUTO_EXPECT" auto.1.1.1.2; then
+            exit 97
+        fi
+        exit 76
+        ;;
+    1010|1020) exit 76 ;;
+    1030)
+        merv_settings_reconcile_read
+        merv_settings_reconcile_update "$MERV_SETTINGS_RECONCILE_GENERATION" \
+            "$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST" "$MERV_SETTINGS_RECONCILE_NODE_LIST_DIGEST" retry 1 1090
+        exit 76
+        ;;
+    1090) action_ack_ok "$MERV_SETTINGS_AUTO_TOKEN" syncsettings_vlanmgr '{}' 'Settled.' '[]' ;;
+    *) exit 98 ;;
+esac
+SH
+runner_set_auto 1
+runner_clear_action_lock
+runner_clear_call
+runner_wait_case() {
+    runner_publish md5:wait cksum:wait pending 0 0
+    wait_id=$(sed -n 's/^obligation_id=//p' "$RUNNER_STATE/settings_reconcile.state")
+    wait_token=auto.1.1.1.1
+    attempts="$RUNNER_STATE/attempts"
+    clock="$RUNNER_STATE/clock"
+    sleeps="$RUNNER_STATE/sleeps"
+    printf '1000\n' > "$clock"
+    : > "$attempts"
+    : > "$sleeps"
+    TEST_RUN_CASE="$1" TEST_ATTEMPTS="$attempts" TEST_CLOCK="$clock" TEST_SLEEPS="$sleeps" \
+        MERV_BASE="$RUNNER_BASE" MERV_STATE_ROOT="$RUNNER_STATE" \
+        MERV_SETTINGS_RECONCILE_FILE="$RUNNER_STATE/settings_reconcile.state" \
+        MERV_ACTION_LOCK_PATH="$RUNNER_ACTION_LOCK" MERV_UPDATE_QUIESCE_FILE="$RUNNER_QUIESCE" \
+        ACTION_ACK_DIR="$RUNNER_STATE/acks" ACTION_ACK_FILE="$RUNNER_STATE/latest.json" \
+        ACTION_ACK_INTERNAL_FILE="$RUNNER_STATE/private.json" \
+        sh -c '
+            date() {
+                if [ "$*" = "+%s" ]; then cat "$TEST_CLOCK"; else /bin/date "$@"; fi
+            }
+            sleep() {
+                read -r now < "$TEST_CLOCK"
+                printf "%s\n" "$1" >> "$TEST_SLEEPS"
+                case "$TEST_RUN_CASE:$now" in
+                    timeout:1280) _advance=15 ;;
+                    *) _advance="$1" ;;
+                esac
+                printf "%s\n" "$((now + _advance))" > "$TEST_CLOCK"
+            }
+            . "$0"
+        ' "$RUNNER_BASE/functions/settings_reconcile.sh" run-wait "$wait_id" "$wait_token"
+}
+runner_wait_case retry || fail bounded-retry
+[ "$(sed -n '1p' "$attempts")" = 1000 ] || fail first-attempt-not-immediate
+while IFS= read -r _sleep; do
+    [ "$_sleep" -eq 10 ] || fail coordinator-recheck-cap
+done < "$sleeps"
+[ -s "$sleeps" ] || fail coordinator-did-not-recheck
+[ "$(tr '\n' ' ' < "$attempts")" = '1000 1010 1020 1030 1090 ' ] || fail retry-cadence-and-next-epoch
+[ ! -e "$RUNNER_CALLED" ] || fail periodic-duplicate
+grep -q '"status":"ok"' "$RUNNER_STATE/acks/$wait_token.json" || fail eventual-settlement
+[ ! -e "$RUNNER_STATE/acks/auto.1.1.1.2.json" ] || fail duplicate-correlated-wake
+pass busy-deferral-backoff-and-periodic-coalescing
+runner_wait_case timeout || fail bounded-timeout
+[ "$(tail -n 1 "$attempts")" = 1295 ] && [ "$(cat "$clock")" = 1300 ] || fail timeout-deadline
+[ "$(tail -n 1 "$sleeps")" = 5 ] || fail deadline-sleep-not-clipped
+grep -q '"status":"partial".*"sync_outcome":"deferred"' "$RUNNER_STATE/acks/$wait_token.json" || fail timeout-receipt
+grep -q "obligation_id=$wait_id" "$RUNNER_STATE/settings_reconcile.state" || fail timeout-lost-obligation
+pass deadline-preserves-obligation
+
 printf 'SETTINGS_CONVERGENCE_CONTRACT_OK\n'

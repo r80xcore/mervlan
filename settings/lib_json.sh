@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: lib_json.sh || version="0.60"                         #
+#                - File: lib_json.sh || version="0.61"                         #
 # ============================================================================ #
 # - Purpose:    Provide shared JSON helpers for MerVLAN settings files.        #
 #               Keep unrelated settings and structure intact.                 #
@@ -1427,6 +1427,25 @@ _json_store_parse() {
             }
             doc=out obuf substr(doc,cursor)
         }
+        function empty_node_set( max, nodes, known, entry, path, key, slot, t) {
+            max=ENVIRON["JSON_STORE_VALUE"]
+            if (max !~ /^[1-9][0-9]*$/) return 0
+            if ((1,"\"Nodes\"") in obj_mem) {
+                nodes=obj_mem[1,"\"Nodes\""]
+                if (tok[nodes]!="{") return 0
+                known=1
+            }
+            for (entry in obj_mem) {
+                split(entry,path,SUBSEP)
+                key=path[2]
+                if ((path[1]!=1 && path[1]!=nodes) || key !~ /^"NODE[0-9]+(_IP)?"$/) continue
+                slot=substr(key,6)+0
+                t=obj_mem[entry]
+                if (key !~ /^"NODE[1-9]/ || slot>max || tok[t]!="S" || key_name(val[t]) !~ /^"(none|NONE)?"$/) return 0
+                known=1
+            }
+            return known
+        }
         BEGIN {
             source=ENVIRON["JSON_STORE_SOURCE"]
             edit=ENVIRON["JSON_STORE_EDIT"]
@@ -1462,6 +1481,7 @@ _json_store_parse() {
             }
             pos=1
             if (bad || tok[1]!="{" || !parse_value() || pos!=nt+1) exit 2
+            if (edit=="empty-node-set") exit (empty_node_set() ? 0 : 1)
             if (is_batch) {
                 beof=0
                 while ((status=(getline line))>0) {
@@ -1489,6 +1509,13 @@ _json_store_parse() {
 json_validate_file() {
     [ "$#" -eq 1 ] || return 1
     _json_contract_validate_file "$1"
+}
+
+# Unlike the legacy node list, this checks structured and flat endpoint fields
+# before accepting an empty inventory. Missing inventory is inconclusive.
+json_settings_node_set_empty() {
+    [ -f "$1" ] && [ -s "$1" ] || return 1
+    _json_store_parse "$1" empty-node-set "" "" "" "" "${MERV_MAX_NODES:-10}"
 }
 
 _json_contract_section_key_present() {

@@ -111,27 +111,12 @@ grep -Fq '\"node_sync\":\"$_save_node_sync_status\"' "$SAVE_FILE" || fail 'Save 
 grep -Fq '_save_node_sync_status" = "pending"' "$SAVE_FILE" || fail 'pending durable state is not explicit'
 grep -Fq '_save_node_sync_status" = "paused"' "$SAVE_FILE" || fail 'paused durable state is not explicit'
 grep -Fq '_save_node_sync_status" = "deferred"' "$SAVE_FILE" || fail 'deferred durable state is not explicit'
-grep -q 'queueAutomaticNodeSettingsSync' "$UI_FILE" || fail 'Save/APMO shared node-sync queue helper missing'
-grep -q 'loadingTask.completion' "$UI_FILE" || fail 'automatic node sync does not wait for explicit loading completion'
-grep -q 'MerVLANLoading.close();' "$UI_FILE" || fail 'Save loader is not released before automatic node sync'
-! grep -q 'waitForMerVLANLoadingIdle' "$UI_FILE" || fail 'automatic node sync still relies on mutable loading active state'
+! grep -q 'queueAutomaticNodeSettingsSync' "$UI_FILE" || fail 'ordinary Save still contains a browser Sync accelerator'
 grep -q 'syncsettings_vlanmgr: {' "$UI_FILE" || fail 'settings-only loading fallback missing'
-grep -q 'Auto-sync Settings to Node(s)' "$UI_FILE" || fail 'automatic settings-sync UI label missing'
-grep -q 'Auto-sync Settings to Node(s)' "$MERV_BASE/www/settings/loading_actions.json" || fail 'automatic settings-sync loading action label missing'
-grep -Fq "Auto-sync settings to node(s) complete." "$UI_FILE" || fail 'automatic settings-sync completion message missing'
-grep -Fq 'automatic: true,' "$UI_FILE" || fail 'Save does not identify automatic settings-only synchronization'
-grep -Fq 'announce: false,' "$UI_FILE" || fail 'automatic settings-only synchronization does not suppress duplicate CLI announcements'
-grep -Fq 'checkNodes: false,' "$UI_FILE" || fail 'Save follow-up can be suppressed by stale node cache'
-! grep -q 'window.setTimeout(() => { scheduleSshTrustProbe().catch(() => {}); }, 650);' "$UI_FILE" || fail 'unconditional post-save SSH probe still present'
-
-# Settings-modal changes are one scoped MAIN save. All changed pure settings
-# are serialized in that one payload, and its proven post-save path submits a
-# single settings-only accelerator when the durable result is pending.
-grep -q "const out = { vlanmgr_SAVE_SCOPE: 'normal' };" "$UI_FILE" || fail 'service settings payload is not a single normal-scope Save'
-grep -q "if (nodeSyncStatus === 'pending')" "$UI_FILE" || fail 'Save does not start the pending settings-only accelerator'
+grep -Fq "const out = { vlanmgr_SAVE_SCOPE: 'normal' };" "$UI_FILE" || fail 'service settings payload is not a single normal-scope Save'
 grep -Fq 'SETTINGS_RECONCILE_STATUS: "tmp/results/settings_reconcile.json"' "$UI_FILE" || fail 'Settings modal has no backend reconciliation status path'
-grep -Fq 'function observeServiceConvergence(generation = 0, options = {})' "$UI_FILE" || fail 'Settings modal has no convergence observer'
-grep -Fq 'function adoptServiceConvergenceGeneration(expectedGeneration, status)' "$UI_FILE" || fail 'observer cannot adopt a live convergence generation on reopen'
+grep -Fq 'function observeServiceConvergence(' "$UI_FILE" || fail 'Settings modal has no convergence observer'
+grep -Fq 'observation.obligationId = status.obligationId' "$UI_FILE" || fail 'observer cannot adopt a live convergence generation on reopen'
 grep -Fq 'function describeServiceSyncProgress(status)' "$UI_FILE" || fail 'Settings modal cannot mirror real loader progress'
 grep -Fq 'function setServiceConvergenceStatus(message, state = ' "$UI_FILE" || fail 'Settings modal has no two-row convergence renderer'
 grep -Fq 'id="svcTransactionSettings"' "$UI_FILE" || fail 'Settings transaction row missing'
@@ -140,7 +125,7 @@ grep -Fq '.svc-transaction-row.is-info' "$UI_FILE" || fail 'neutral in-progress 
 grep -Fq "case 'pending':" "$UI_FILE" || fail 'pending convergence state missing'
 grep -Fq "return { terminal: false, state: 'info', message: 'Synchronization is pending…' };" "$UI_FILE" || fail 'pending convergence is still presented as a warning'
 grep -Fq "return { terminal: false, state: 'info', message: 'Synchronizing settings…' };" "$UI_FILE" || fail 'running convergence is still presented as a warning'
-grep -Fq "return { terminal: true, state: 'success', message: 'Settings synchronized ✓' };" "$UI_FILE" || fail 'verified convergence lacks explicit green completion'
+grep -Fq "{ terminal: true, state: 'success', message: 'Settings synchronized ✓' }" "$UI_FILE" || fail 'verified convergence lacks explicit green completion'
 grep -Fq 'function normalizeSettingsSaveAcknowledgement(verifiedAck)' "$UI_FILE" || fail 'Save acknowledgement does not preserve structured partial results'
 grep -Fq 'function unwrapVerifiedActionAcknowledgement(verifiedAck)' "$UI_FILE" || fail 'Save acknowledgement does not define the verified-wrapper boundary'
 grep -Fq 'const result = acknowledgement ? acknowledgement.result : {};' "$UI_FILE" || fail 'Save acknowledgement does not unwrap the action payload explicitly'
@@ -148,7 +133,7 @@ grep -Fq 'wrapperStatus !== acknowledgementStatus' "$UI_FILE" || fail 'Save ackn
 grep -Fq "label: 'Status'" "$UI_FILE" || fail 'generic Settings transaction row is not labeled Status'
 grep -Fq "label: 'MAIN'" "$UI_FILE" || fail 'confirmed persistence row is not labeled MAIN'
 grep -Fq 'node_sync_generation' "$SAVE_FILE" || fail 'Save acknowledgement does not expose a bounded convergence generation'
-grep -Fq 'Browser auto-sync accelerator did not start; observing backend convergence.' "$UI_FILE" || fail 'browser/backend convergence race can still be reported as failure'
+! grep -Fq 'Browser auto-sync accelerator did not start; observing backend convergence.' "$UI_FILE" || fail 'browser/backend convergence race can still be reported as failure'
 
 # This VM test invokes production pure transaction/result/observer helpers;
 # static source presence alone cannot prove the Settings modal preserves the
@@ -163,16 +148,9 @@ else
 fi
 ! grep -q 'deferNodeSync' "$UI_FILE" || fail 'service settings uses an unproven deferred node-sync path'
 grep -Fq 'return Promise.resolve(false);' "$UI_FILE" || fail 'duplicate UI actions do not report an explicit refusal'
-grep -Fq "const syncAction = 'syncsettings_vlanmgr';" "$UI_FILE" || fail 'settings-only sync action identity is not explicit'
-grep -Fq 'Recovering a stale local settings-sync action lock.' "$UI_FILE" || fail 'settings-only sync does not recover a stale local lock'
-grep -Fq 'if (queued !== true)' "$UI_FILE" || fail 'Save treats a non-submitted settings-only sync as queued'
-grep -Fq 'onProgress: mirrorProgress' "$UI_FILE" || fail 'automatic settings sync does not subscribe to real loader progress'
+grep -Fq "const syncAction = 'syncsettings_vlanmgr';" "$UI_FILE" || fail 'APMO settings-only Sync submission is missing'
+grep -Fq 'mirrorServiceAutoSyncProgress(status)' "$UI_FILE" || fail 'automatic settings sync does not mirror real progress'
 grep -Fq 'embedded: options.embedded === true' "$UI_FILE" || fail 'MerVLANLoading has no embedded-task mode'
-grep -Fq 'loadingOptions: { progressBacked: true, embedded: automatic, onProgress: mirrorProgress }' "$UI_FILE" || fail 'automatic Settings sync is not embedded in the Settings modal'
-grep -Fq 'subscribeProgress: listener => subscribeTaskProgress(token, listener)' "$UI_FILE" || fail 'MerVLANLoading exposes no reusable progress subscriber surface'
-grep -Fq 'observeServiceConvergence(convergenceGeneration);' "$UI_FILE" || fail 'loader terminal does not wake the durable convergence observer'
-grep -Fq 'function describeServiceConvergenceSettings(publicFailure = false)' "$UI_FILE" || fail 'Settings row does not retain public publication warning semantics'
-grep -Fq "publicFailure: publicSettings === 'failed'" "$UI_FILE" || fail 'automatic node sync does not retain the public publication outcome'
 grep -Fq 'publicFailure: saveSummary.publicFailure' "$UI_FILE" || fail 'durable observer does not retain the public publication outcome'
 
 # A regular settings-only convergence is a real control-plane transfer when
@@ -185,19 +163,11 @@ grep -Fq '[ "$SETTINGS_ONLY" -eq 1 ] && [ "$DRY_RUN_FORCED" -eq 0 ] && [ "$DRY_R
 grep -q 'SETTINGS_CONTROL_PLANE=1' "$SYNC_FILE" || fail 'settings-only control-plane activation missing'
 grep -q 'Settings-only control-plane mode: synchronizing settings despite configured Dry Run' "$SYNC_FILE" || fail 'control-plane synchronization log missing'
 
-# A browser is only an accelerator. After a successful Save has released its
-# authenticated dispatcher ownership, the existing backend due worker must be
-# kicked with no inherited parent lock/progress context. This keeps automatic
-# convergence live even when an ASUS/mobile hidden-frame transport is delayed.
-grep -Fq 'handler: settings reconciliation kick scheduled after save' "$EVENT_HANDLER_FILE" || fail 'post-Save backend reconciliation kick missing'
-KICK_BLOCK=$(sed -n '/# A successful WebUI Save may have published a durable node-settings/,/return "\$_se_script_rc"/p' "$EVENT_HANDLER_FILE")
-printf '%s\n' "$KICK_BLOCK" | grep -Fq 'save_vlanmgr|save_vlanmgr_pgt_*) _se_successful_save=1' || fail 'backend reconciliation kick does not recognize tokenized WebUI Save'
-printf '%s\n' "$KICK_BLOCK" | grep -Fq '[ "$_se_successful_save" -eq 1 ]' || fail 'backend reconciliation kick is not restricted to successful Save'
-printf '%s\n' "$KICK_BLOCK" | grep -Fq '[ "$_se_script_rc" -eq 0 ]' || fail 'backend reconciliation kick can follow a failed Save'
-printf '%s\n' "$KICK_BLOCK" | grep -Fq '[ "$_se_release_rc" -eq 0 ]' || fail 'backend reconciliation kick can bypass failed lock cleanup'
-printf '%s\n' "$KICK_BLOCK" | grep -Fq 'unset MERV_ACTION_LOCK_PARENT_HELD' || fail 'backend reconciliation kick inherits stale parent owner context'
-printf '%s\n' "$KICK_BLOCK" | grep -Fq 'MERV_PROGRESS_TOKEN MERV_ACTION_ACK_STAGE' || fail 'backend reconciliation kick inherits Save progress context'
-printf '%s\n' "$KICK_BLOCK" | grep -Fq 'settings_reconcile.sh" due' || fail 'backend reconciliation kick does not use the due gate'
+KICK_BLOCK=$(sed -n '/# Replace the ordinary Save kick/,/return "\$_se_script_rc"/p' "$EVENT_HANDLER_FILE")
+printf '%s\n' "$KICK_BLOCK" | grep -Fq '[ "$_se_script_rc" -eq 0 ]' || fail 'backend wake can follow a failed Save'
+printf '%s\n' "$KICK_BLOCK" | grep -Fq '[ "$_se_release_rc" -eq 0 ]' || fail 'backend wake can bypass failed lock cleanup'
+printf '%s\n' "$KICK_BLOCK" | grep -Fq 'unset MERV_ACTION_LOCK_PARENT_HELD' || fail 'backend wake inherits stale parent ownership'
+printf '%s\n' "$KICK_BLOCK" | grep -Fq 'settings_reconcile.sh" run-wait' || fail 'Save does not wake the bounded backend coordinator'
 
 # Tokenized dispatcher names are internal transport spellings.  A refused
 # browser request must still publish its terminal acknowledgement under the
@@ -206,23 +176,15 @@ printf '%s\n' "$KICK_BLOCK" | grep -Fq 'settings_reconcile.sh" due' || fail 'bac
 grep -Fq '*_pgt_*) _se_ack_action="${_se_key%%_pgt_*}"' "$EVENT_HANDLER_FILE" || fail 'tokenized dispatcher action is not normalized for acknowledgements'
 grep -Fq 'action_ack_lock_failure "$MERV_PROGRESS_TOKEN" "$_se_ack_action"' "$EVENT_HANDLER_FILE" || fail 'lock refusal acknowledgement uses tokenized internal action name'
 
-# Save must release its terminal loading task before starting the distinct
-# settings-only node-sync action. The parent must never show ASUS loading while
-# MerVLAN owns Save loading.
+# The behavioral fixture above checks visible Save-to-Sync continuity. Keep the
+# separate acknowledgement, generation and parent-overlay source contracts here.
 SAVE_BLOCK=$(sed -n '/async function uploadSettingsAndSave/,/^[[:space:]]*return result;[[:space:]]*$/p' "$UI_FILE")
 line_of() { printf '%s\n' "$SAVE_BLOCK" | grep -n -F -- "$1" | head -n 1 | cut -d: -f1; }
-line_of_last() { printf '%s\n' "$SAVE_BLOCK" | grep -n -F -- "$1" | tail -n 1 | cut -d: -f1; }
-complete_line=$(line_of 'loadingTask.complete(saveCompletionMessage);')
-await_line=$(line_of 'if (loadingTask.completion) await loadingTask.completion;')
-close_line=$(line_of "if (typeof MerVLANLoading !== 'undefined') MerVLANLoading.close();")
-pending_guard_line=$(line_of_last "if (nodeSyncStatus === 'pending') {")
-sync_line=$(line_of 'const queued = await queueAutomaticNodeSettingsSync({')
-[ -z "$(printf '%s\n' "$SAVE_BLOCK" | grep -F "await settleCorrelatedTransport(saveSubmission, 'Settings save');")" ] || fail 'settings-only sync is still blocked on hidden-frame transport completion'
-transport_observe_line=$(line_of "void settleCorrelatedTransport(saveSubmission, 'Settings save').catch(error => {")
-[ -n "$complete_line" ] && [ -n "$await_line" ] && [ -n "$close_line" ] && [ -n "$pending_guard_line" ] && [ -n "$sync_line" ] || fail 'Save-to-node-sync lifecycle markers missing'
-printf '%s\n' "$SAVE_BLOCK" | grep -Fq 'convergenceGeneration: nodeSyncGeneration' || fail 'Save does not correlate loader progress with its durable generation'
-[ -n "$transport_observe_line" ] && [ "$transport_observe_line" -lt "$sync_line" ] || fail 'settings transport is not observed without blocking node sync'
-[ "$complete_line" -lt "$await_line" ] && [ "$await_line" -lt "$close_line" ] && [ "$close_line" -lt "$pending_guard_line" ] && [ "$pending_guard_line" -lt "$sync_line" ] || fail 'Save loader is not released before pending node sync'
+sync_line=$(line_of 'MerVLANLoading.observeSavedSync(acknowledged, loadingTask.token)')
+reload_line=$(line_of 'const reloaded = await loadSettings();')
+[ -n "$sync_line" ] && [ -n "$reload_line" ] && [ "$sync_line" -lt "$reload_line" ] || fail 'Sync observation depends on completing the browser reload'
+! printf '%s\n' "$SAVE_BLOCK" | grep -Fq 'queueServiceAction(' || fail 'ordinary Save submits a second browser action'
+! grep -q 'skipPresentationHold' "$UI_FILE" || fail 'ordinary Save still changes reload presentation timing'
 ack_wait_line=$(line_of 'const saveAck = await waitForVerifiedActionResult(')
 settings_match_line=$(line_of 'const ok = await waitForSettingsToMatch(expectedManaged, {')
 [ -n "$ack_wait_line" ] && [ -n "$settings_match_line" ] && [ "$ack_wait_line" -lt "$settings_match_line" ] || fail 'Save can poll public settings before receiving a terminal router acknowledgement'

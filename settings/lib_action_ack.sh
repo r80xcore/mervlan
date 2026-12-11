@@ -1,5 +1,5 @@
 #!/bin/sh
-#              - File: lib_action_ack.sh || version="0.03"                    #
+#              - File: lib_action_ack.sh || version="0.05"                    #
 # Generic correlated action acknowledgements for MerVLAN UI operations.
 
 [ -n "${LIB_ACTION_ACK_LOADED:-}" ] && return 0 2>/dev/null
@@ -127,6 +127,42 @@ _action_ack_publish_json() {
   return 0
 }
 
+# The per-token copy is authoritative even if a later side copy failed.
+action_ack_settings_sync_has_trust() {
+  action_ack_token_valid "$1" || return 1
+  IFS= read -r _aa_sst_record < "$ACTION_ACK_DIR/$1.json" || return 1
+  case "${2:-syncsettings_vlanmgr}" in syncsettings_vlanmgr|sshtrustresume_vlanmgr) ;; *) return 1 ;; esac
+  _aa_sst_prefix='{"request_token":"'"$1"'","action":"'"${2:-syncsettings_vlanmgr}"'","status":'
+  case "$_aa_sst_record" in
+    "$_aa_sst_prefix"'"ssh_trust_required","result":'*|"$_aa_sst_prefix"'"ssh_trust_pending","result":'*) return 0 ;;
+  esac
+  return 1
+}
+
+# Read a private settings-only result only after the worker has been reaped.
+# Exit zero is compatible with either a verified transfer or a clean deferral.
+action_ack_settings_sync_outcome() {
+  [ -f "$1" ] && [ ! -L "$1" ] && action_ack_token_valid "$2" || return 1
+  awk -v prefix='{"request_token":"'"$2"'","action":"syncsettings_vlanmgr","status":' -v rc="$3" '
+    NR == 1 && index($0, prefix) == 1 {
+      body = substr($0, length(prefix) + 1)
+      if (body !~ /,"warnings":\[\],"message":"[A-Za-z0-9 .-]+","completed_at":[0-9]+}$/) next
+      sub(/,"warnings":.*/, "", body)
+      if (rc == 0 && body ~ /^"ok","result":\{"sync_outcome":"verified","verified_generation":(0|[1-9][0-9]*)(,"obligation_id":"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+")?\}$/) {
+        sub(/^.*"verified_generation":/, "", body)
+        if (body + 0 <= 2147483647) outcome = "verified"
+      } else if ((rc == 0 || rc == 78) && body == "\"partial\",\"result\":{\"sync_outcome\":\"deferred\",\"verified_generation\":0}") {
+        outcome = "deferred"
+      } else if (rc != 0 && body == "\"error\",\"result\":{\"sync_outcome\":\"failed\",\"verified_generation\":0}") {
+        outcome = "failed"
+      } else if (body == "\"error\",\"result\":{\"sync_outcome\":\"unconfirmed\",\"verified_generation\":0}") {
+        outcome = "unconfirmed"
+      }
+    }
+    END { if (NR != 1 || outcome == "") exit 1; print outcome }
+  ' "$1"
+}
+
 # action_ack_write <token> <action> <status> <result-json> <message> <warnings-json> [error-code]
 action_ack_write() {
   _aa_token="$1"
@@ -143,6 +179,12 @@ action_ack_write() {
   # result that could be mistaken for a correlated browser request.
   [ -n "$_aa_token" ] || return 0
   action_ack_token_valid "$_aa_token" || return 2
+  if [ "${MERV_ACTION_ACK_STAGE:-0}" = 2 ] && [ "${MERV_SYNC_ACK_PRESERVE_TRUST:-0}" = 1 ] &&
+     { action_ack_settings_sync_has_trust "$_aa_token" 2>/dev/null ||
+       action_ack_settings_sync_has_trust "$_aa_token" sshtrustresume_vlanmgr 2>/dev/null; }; then
+    MERV_ACTION_ACK_PUBLISHED=1
+    return 0
+  fi
   [ -n "$_aa_action" ] || _aa_action="unknown"
   case "$_aa_status" in ok|partial|busy|ssh_trust_required|ssh_trust_pending|expired|error) ;; *) return 2 ;; esac
   case "$_aa_result" in \{*\}|\[*\]) ;; *) return 2 ;; esac

@@ -15,6 +15,8 @@
 : "${MERV_SETTINGS_RECONCILE_PUBLIC_ROOT:=$PUBLIC_MERV_BASE}"
 : "${MERV_SETTINGS_RECONCILE_PUBLIC_FILE:=$MERV_SETTINGS_RECONCILE_PUBLIC_ROOT/tmp/results/settings_reconcile.json}"
 
+[ -n "${LIB_IDENTITY_LOADED:-}" ] || . "$MERV_BASE/settings/lib_identity.sh" || return 1
+
 # Keep the record deliberately small.  Digests are labels emitted by the
 # existing settings/node digest helpers (for example md5:<hex> or
 # cksum:<number>:<number>), not secrets or user-provided shell fragments.
@@ -50,6 +52,15 @@ merv_settings_reconcile_token_valid() {
         *[!A-Za-z0-9._:/-]*) return 1 ;;
     esac
     return 0
+}
+
+merv_settings_reconcile_id_valid() {
+    case "${1:-}" in
+        ''|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+        *.*.*.*.*) return 1 ;;
+        *.*.*.*) [ "${#1}" -le 80 ] ;;
+        *) return 1 ;;
+    esac
 }
 
 merv_settings_reconcile_uint_valid() {
@@ -106,6 +117,7 @@ merv_settings_reconcile_public_write() {
     _msrpp_attempt="${3:-}"
     _msrpp_next_epoch="${4:-}"
     _msrpp_updated_epoch="${5:-}"
+    _msrpp_id="${6:-}"
     _msrpp_path="${MERV_SETTINGS_RECONCILE_PUBLIC_FILE:-}"
 
     merv_settings_reconcile_public_path_valid "$_msrpp_path" || return 1
@@ -114,6 +126,8 @@ merv_settings_reconcile_public_write() {
     merv_settings_reconcile_uint_valid "$_msrpp_attempt" "$MERV_SETTINGS_RECONCILE_MAX_ATTEMPT" || return 1
     merv_settings_reconcile_uint_valid "$_msrpp_next_epoch" "$MERV_SETTINGS_RECONCILE_MAX_EPOCH" || return 1
     merv_settings_reconcile_uint_valid "$_msrpp_updated_epoch" "$MERV_SETTINGS_RECONCILE_MAX_EPOCH" || return 1
+
+    [ -z "$_msrpp_id" ] || merv_settings_reconcile_id_valid "$_msrpp_id" || return 1
 
     case "$_msrpp_status" in
         pending|queued|running|blocked|retry|paused) _msrpp_active=true ;;
@@ -127,9 +141,11 @@ merv_settings_reconcile_public_write() {
     MERV_SETTINGS_RECONCILE_SEQ=$((MERV_SETTINGS_RECONCILE_SEQ + 1))
     _msrpp_tmp="$_msrpp_path.tmp.$$.$MERV_SETTINGS_RECONCILE_SEQ"
     ( umask 022
-        printf '{"format":1,"active":%s,"generation":%s,"status":"%s","attempt":%s,"next_epoch":%s,"updated_epoch":%s}\n' \
+        printf '{"format":1,"active":%s,"generation":%s,"status":"%s","attempt":%s,"next_epoch":%s,"updated_epoch":%s' \
             "$_msrpp_active" "$_msrpp_generation" "$_msrpp_status" \
             "$_msrpp_attempt" "$_msrpp_next_epoch" "$_msrpp_updated_epoch"
+        [ -z "$_msrpp_id" ] || printf ',"obligation_id":"%s"' "$_msrpp_id"
+        printf '}\n'
     ) > "$_msrpp_tmp" 2>/dev/null || { rm -f "$_msrpp_tmp" 2>/dev/null || :; return 1; }
     chmod 644 "$_msrpp_tmp" 2>/dev/null || { rm -f "$_msrpp_tmp" 2>/dev/null || :; return 1; }
     mv -f "$_msrpp_tmp" "$_msrpp_path" 2>/dev/null || {
@@ -165,6 +181,7 @@ merv_settings_reconcile_read() {
             wanted = 8
         }
         NF != 2 { exit 2 }
+        $1 == "obligation_id" { if ($2 == "" || seen[$1]++) exit 2; next }
         !($1 in expected) { exit 2 }
         seen[$1]++
         seen[$1] > 1 { exit 2 }
@@ -175,6 +192,8 @@ merv_settings_reconcile_read() {
         }
     ' "$MERV_SETTINGS_RECONCILE_FILE" >/dev/null 2>&1 || return 1
 
+    _msr_id=$(sed -n 's/^obligation_id=//p' "$MERV_SETTINGS_RECONCILE_FILE" 2>/dev/null)
+    [ -z "$_msr_id" ] || merv_settings_reconcile_id_valid "$_msr_id" || return 1
     _msr_format=$(sed -n 's/^format=//p' "$MERV_SETTINGS_RECONCILE_FILE" 2>/dev/null)
     _msr_generation=$(sed -n 's/^generation=//p' "$MERV_SETTINGS_RECONCILE_FILE" 2>/dev/null)
     _msr_settings_digest=$(sed -n 's/^settings_digest=//p' "$MERV_SETTINGS_RECONCILE_FILE" 2>/dev/null)
@@ -193,6 +212,7 @@ merv_settings_reconcile_read() {
     merv_settings_reconcile_uint_valid "$_msr_next_epoch" "$MERV_SETTINGS_RECONCILE_MAX_EPOCH" || return 1
     merv_settings_reconcile_uint_valid "$_msr_updated_epoch" "$MERV_SETTINGS_RECONCILE_MAX_EPOCH" || return 1
 
+    MERV_SETTINGS_RECONCILE_ID="$_msr_id"
     MERV_SETTINGS_RECONCILE_FORMAT="$_msr_format"
     MERV_SETTINGS_RECONCILE_GENERATION="$_msr_generation"
     MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST="$_msr_settings_digest"
@@ -259,6 +279,9 @@ merv_settings_reconcile_publish() {
         merv_settings_reconcile_generation_valid "$_msrp_generation" || return 1
     fi
 
+    merv_identity_nonce_next || return 1
+    _msrp_id="$MERV_IDENTITY_NONCE"
+    merv_settings_reconcile_id_valid "$_msrp_id" || return 1
     mkdir -p "$MERV_STATE_ROOT" 2>/dev/null || return 1
     chmod 700 "$MERV_STATE_ROOT" 2>/dev/null || return 1
     : "${MERV_SETTINGS_RECONCILE_SEQ:=0}"
@@ -269,7 +292,7 @@ merv_settings_reconcile_publish() {
     ( umask 077
         {
             printf 'format=1\n'
-            printf 'generation=%s\n' "$_msrp_generation"
+            printf 'generation=%s\nobligation_id=%s\n' "$_msrp_generation" "$_msrp_id"
             printf 'settings_digest=%s\n' "$_msrp_settings_digest"
             printf 'node_list_digest=%s\n' "$_msrp_node_list_digest"
             printf 'status=%s\n' "$_msrp_status"
@@ -283,9 +306,10 @@ merv_settings_reconcile_publish() {
         rm -f "$_msrp_tmp" 2>/dev/null || :
         return 1
     }
+    MERV_SETTINGS_RECONCILE_ID="$_msrp_id"
     MERV_SETTINGS_RECONCILE_GENERATION="$_msrp_generation"
     merv_settings_reconcile_public_write "$_msrp_generation" "$_msrp_status" \
-        "$_msrp_attempt" "$_msrp_next_epoch" "$_msrp_now" || :
+        "$_msrp_attempt" "$_msrp_next_epoch" "$_msrp_now" "$_msrp_id" || :
     return 0
 }
 
@@ -321,6 +345,7 @@ merv_settings_reconcile_update() {
         {
             printf 'format=1\n'
             printf 'generation=%s\n' "$_msru_generation"
+            [ -z "$MERV_SETTINGS_RECONCILE_ID" ] || printf 'obligation_id=%s\n' "$MERV_SETTINGS_RECONCILE_ID"
             printf 'settings_digest=%s\n' "$_msru_settings_digest"
             printf 'node_list_digest=%s\n' "$_msru_node_list_digest"
             printf 'status=%s\n' "$_msru_status"
@@ -338,7 +363,7 @@ merv_settings_reconcile_update() {
     MERV_SETTINGS_RECONCILE_ATTEMPT="$_msru_attempt"
     MERV_SETTINGS_RECONCILE_NEXT_EPOCH="$_msru_next_epoch"
     merv_settings_reconcile_public_write "$_msru_generation" "$_msru_status" \
-        "$_msru_attempt" "$_msru_next_epoch" "$_msru_now" || :
+        "$_msru_attempt" "$_msru_next_epoch" "$_msru_now" "$MERV_SETTINGS_RECONCILE_ID" || :
     return 0
 }
 
@@ -357,10 +382,32 @@ merv_settings_reconcile_clear() {
     # read-only observer result and cannot make the durable clear fail.
     _msrc_now=$(date +%s 2>/dev/null || printf '0')
     merv_settings_reconcile_uint_valid "$_msrc_now" "$MERV_SETTINGS_RECONCILE_MAX_EPOCH" || _msrc_now=0
-    merv_settings_reconcile_public_write "$_msrc_generation" verified 0 0 \
-        "$_msrc_now" || :
+    if [ "${2:-verified}" = obsolete ]; then
+        merv_settings_reconcile_public_remove || :
+    else
+        merv_settings_reconcile_public_write "$_msrc_generation" verified 0 0 \
+            "$_msrc_now" "$MERV_SETTINGS_RECONCILE_ID" || :
+    fi
     return 0
 }
+
+# Legacy Saves infer the absent flag from SSH identity availability. A
+# present but unreadable value is never treated as that legacy default.
+merv_settings_reconcile_auto_enabled() (
+    case "$(json_get_flag AUTO_SYNC_SETTINGS "" "$SETTINGS_FILE" 2>/dev/null)" in
+        1|true|yes) return 0 ;;
+        '') ;;
+        *) return 1 ;;
+    esac
+    [ -s "$SETTINGS_FILE" ] || return 1
+    json_get_scalar_strict AUTO_SYNC_SETTINGS "$SETTINGS_FILE" >/dev/null 2>&1
+    [ "$?" -eq 1 ] || return 1
+    if ! type ssh_keys_effectively_installed >/dev/null 2>&1; then
+        [ -f "$MERV_BASE/settings/lib_ssh.sh" ] || return 1
+        . "$MERV_BASE/settings/lib_ssh.sh" || return 1
+    fi
+    MERV_SSH_CONTEXT_READONLY=1 ssh_keys_effectively_installed >/dev/null 2>&1
+)
 
 # Return the current authoritative values needed to decide whether MAIN must
 # converge settings to configured nodes.  This is deliberately derived from
@@ -369,10 +416,8 @@ merv_settings_reconcile_current_values() {
     _msrcv_settings=$(merv_settings_node_sync_digest "${SETTINGS_FILE:-}" 2>/dev/null) || return 1
     _msrcv_nodes=$(merv_node_list_digest 2>/dev/null) || return 1
     _msrcv_list=$(merv_node_list 2>/dev/null) || return 1
-    case "$(json_get_flag AUTO_SYNC_SETTINGS 0 "${SETTINGS_FILE:-}" 2>/dev/null)" in
-        1|true|yes) _msrcv_auto=1 ;;
-        *) _msrcv_auto=0 ;;
-    esac
+    _msrcv_auto=0
+    if merv_settings_reconcile_auto_enabled; then _msrcv_auto=1; fi
     MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS="$_msrcv_settings"
     MERV_SETTINGS_RECONCILE_CURRENT_NODES="$_msrcv_nodes"
     MERV_SETTINGS_RECONCILE_CURRENT_NODE_LIST="$_msrcv_list"
@@ -403,11 +448,18 @@ merv_settings_reconcile_quarantine_invalid() {
 # configured nodes.  The optional `publish` request is used by an authoritative
 # mutation; without it an absent marker remains absent.  Callers must hold the
 # normal action serialization before invoking this helper.
+# A second argument of 1 requires positive empty-inventory evidence and reports
+# the matching settings generation if this normalization clears it.
 merv_settings_reconcile_normalize_current() {
     _msrnc_mode="${1:-existing}"
+    _msrnc_verify_empty="${2:-0}"
+    MERV_SETTINGS_RECONCILE_EMPTY_GENERATION=0
     _msrnc_had_invalid=0
     case "$_msrnc_mode" in existing|publish) ;; *) return 1 ;; esac
     merv_settings_reconcile_current_values || return 1
+    if [ "$_msrnc_verify_empty" = 1 ] && [ -z "$MERV_SETTINGS_RECONCILE_CURRENT_NODE_LIST" ]; then
+        json_settings_node_set_empty "$SETTINGS_FILE" || return 1
+    fi
 
     if ! merv_settings_reconcile_read; then
         if [ -e "$MERV_SETTINGS_RECONCILE_FILE" ]; then
@@ -425,8 +477,15 @@ merv_settings_reconcile_normalize_current() {
     fi
 
     if [ -z "$MERV_SETTINGS_RECONCILE_CURRENT_NODE_LIST" ]; then
-        merv_settings_reconcile_clear "$MERV_SETTINGS_RECONCILE_GENERATION"
-        return $?
+        _msrnc_clear=verified
+        [ "$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST" = "$MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS" ] ||
+            _msrnc_clear=obsolete
+        merv_settings_reconcile_clear "$MERV_SETTINGS_RECONCILE_GENERATION" "$_msrnc_clear" || return $?
+        if [ "$_msrnc_verify_empty" = 1 ] &&
+           [ "$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST" = "$MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS" ]; then
+            MERV_SETTINGS_RECONCILE_EMPTY_GENERATION="$MERV_SETTINGS_RECONCILE_GENERATION"
+        fi
+        return 0
     fi
 
     if [ "$MERV_SETTINGS_RECONCILE_SETTINGS_DIGEST" != "$MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS" ] || \
@@ -449,6 +508,27 @@ merv_settings_reconcile_normalize_current() {
             "$MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS" "$MERV_SETTINGS_RECONCILE_CURRENT_NODES" pending 0 0
     fi
     return $?
+}
+
+# Call again under the action lock before automatic transfer. The unowned
+# caller uses this only as a cheap scheduling hint. Return 2 for future work.
+merv_settings_reconcile_due() {
+    merv_settings_reconcile_auto_enabled || return 1
+    if ! merv_settings_reconcile_read; then
+        [ -e "$MERV_SETTINGS_RECONCILE_FILE" ] && [ "${1:-malformed}" = malformed ] || return 1
+        MERV_SETTINGS_RECONCILE_EXPECT=malformed
+        return 0
+    fi
+    MERV_SETTINGS_RECONCILE_EXPECT="${MERV_SETTINGS_RECONCILE_ID:-legacy:$MERV_SETTINGS_RECONCILE_GENERATION}"
+    [ "${1:-$MERV_SETTINGS_RECONCILE_EXPECT}" = "$MERV_SETTINGS_RECONCILE_EXPECT" ] || return 1
+    case "$MERV_SETTINGS_RECONCILE_STATUS" in
+        pending|queued|running|retry) ;;
+        blocked) [ "${2:-0}" = 1 ] || return 1 ;;
+        *) return 1 ;;
+    esac
+    _msrd_now=$(date +%s 2>/dev/null) || return 1
+    merv_settings_reconcile_uint_valid "$_msrd_now" || return 1
+    [ "$_msrd_now" -ge "$MERV_SETTINGS_RECONCILE_NEXT_EPOCH" ] || return 2
 }
 
 LIB_SETTINGS_RECONCILE_LOADED=1
