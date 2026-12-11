@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: collect_local_clients.sh || version="0.51"            #
+#                - File: collect_local_clients.sh || version="0.52"            #
 # ============================================================================ #
 # - Purpose:    Collect VLAN→client info via bridge FDB (MAC-only) on local    #
 #               node so it can be collected by collect_clients.sh.             #
@@ -747,7 +747,7 @@ preserve_collection_fault() {
   fi
 
   _f_sz=$(wc -c < "$_fault_candidate" 2>/dev/null || printf '0')
-  _f_sz=$(printf '%s' "$_f_sz" | tr -d '[:space:]')
+  _f_sz=$(printf '%s' "$_f_sz" | tr -d ' \t\r\n\v\f')
   _f_ts=$(date +%s 2>/dev/null || printf '0')
 
   # Enforce 0600 on all preserved evidence files

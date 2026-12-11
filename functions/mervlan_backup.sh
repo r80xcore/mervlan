@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_backup.sh || version="0.5"                   #
+#                - File: mervlan_backup.sh || version="0.6"                   #
 # ============================================================================ #
 # Backup inventory, manual backup, deletion, and transactional restore engine. #
 # Public CLI entry remains functions/update_mervlan.sh.                        #
@@ -515,8 +515,8 @@ mb_settings_file_valid() {
   for _mb_settings_key in General SSH Nodes SSH_USER SSH_PORT; do
     grep -q "\"${_mb_settings_key}\"[[:space:]]*:" "$_mb_settings_file" 2>/dev/null || return 1
   done
-  _mb_settings_opens=$(tr -cd '{' < "$_mb_settings_file" 2>/dev/null | wc -c | tr -d '[:space:]')
-  _mb_settings_closes=$(tr -cd '}' < "$_mb_settings_file" 2>/dev/null | wc -c | tr -d '[:space:]')
+  _mb_settings_opens=$(tr -cd '{' < "$_mb_settings_file" 2>/dev/null | wc -c | tr -d ' \t\r\n\v\f')
+  _mb_settings_closes=$(tr -cd '}' < "$_mb_settings_file" 2>/dev/null | wc -c | tr -d ' \t\r\n\v\f')
   [ -n "$_mb_settings_opens" ] && [ "$_mb_settings_opens" = "$_mb_settings_closes" ]
 }
 
@@ -729,7 +729,7 @@ mb_require_space_kb() {
 }
 
 mb_archive_expanded_kb() {
-  _mb_expanded_bytes=$(gzip -dc "$1" 2>/dev/null | wc -c | tr -d '[:space:]')
+  _mb_expanded_bytes=$(gzip -dc "$1" 2>/dev/null | wc -c | tr -d ' \t\r\n\v\f')
   case "$_mb_expanded_bytes" in ''|*[!0-9]*) printf '0'; return ;; esac
   printf '%s' "$(((_mb_expanded_bytes + 1023) / 1024))"
 }
@@ -1017,7 +1017,7 @@ mb_write_inventory() {
   _mb_undo_restore_created=unknown
   if [ -f "$MB_UNDO_RESTORE_ARCHIVE" ]; then
     _mb_undo_restore_available=true
-    _mb_undo_restore_size=$(wc -c < "$MB_UNDO_RESTORE_ARCHIVE" 2>/dev/null | tr -d '[:space:]')
+    _mb_undo_restore_size=$(wc -c < "$MB_UNDO_RESTORE_ARCHIVE" 2>/dev/null | tr -d ' \t\r\n\v\f')
     case "$_mb_undo_restore_size" in ''|*[!0-9]*) _mb_undo_restore_size=0 ;; esac
     _mb_undo_restore_version=$(mb_meta_line "$MB_UNDO_RESTORE_META" 2)
     [ -n "$_mb_undo_restore_version" ] || _mb_undo_restore_version=$(mb_archive_version "$MB_UNDO_RESTORE_ARCHIVE")
@@ -1061,7 +1061,7 @@ mb_write_inventory() {
     _mb_ts=$(mb_archive_timestamp "$_mb_id")
     _mb_created=$(mb_timestamp_display "$_mb_ts")
     _mb_version=$(mb_archive_version "$_mb_path")
-    _mb_size=$(wc -c < "$_mb_path" 2>/dev/null | tr -d '[:space:]')
+    _mb_size=$(wc -c < "$_mb_path" 2>/dev/null | tr -d ' \t\r\n\v\f')
     case "$_mb_size" in ''|*[!0-9]*) _mb_size=0 ;; esac
     [ "$_mb_first" = "1" ] || printf ',' >> "$_mb_tmp"
     _mb_first=0

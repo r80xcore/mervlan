@@ -202,7 +202,7 @@ merv_update_combined_read() {
   bytes=$(wc -c <"$file") || return 1
   [ "$bytes" -gt 0 ] && [ "$bytes" -le 4096 ] || return 1
   [ "$(tr -d '\000' <"$file" | wc -c)" = "$bytes" ] || return 1
-  [ "$(wc -l <"$file" | tr -d '[:space:]')" = 12 ] || return 1
+  [ "$(wc -l <"$file" | tr -d ' \t\r\n\v\f')" = 12 ] || return 1
   record=$(LC_ALL=C awk '
     BEGIN {
       split("format combined_run state tmp_base archive_sha256 backup_id backup_sha256 backup_meta_sha256 owner_pid owner_start owner_nonce activation_started", keys, " ")
@@ -364,7 +364,7 @@ merv_update_journal_state() {
       return 0 ;;
     *) ;;
   esac
-  _mujs_lines=$(wc -l < "$MERV_UPDATE_JOURNAL" 2>/dev/null | tr -d '[:space:]')
+  _mujs_lines=$(wc -l < "$MERV_UPDATE_JOURNAL" 2>/dev/null | tr -d ' \t\r\n\v\f')
   [ "$_mujs_lines" = "19" ] || { MERV_UPDATE_JOURNAL_STATE=malformed; return 2; }
   _mujs_seen=""
   _mujs_format="" _mujs_phase="" _mujs_quiesced="" _mujs_activation=""
@@ -796,7 +796,7 @@ merv_update_quiesce_state() {
   }
   merv_update_state_absent_authoritative "$MERV_UPDATE_QUIESCE_FILE" && return 1
   [ ! -L "$MERV_UPDATE_QUIESCE_FILE" ] && [ -f "$MERV_UPDATE_QUIESCE_FILE" ] || { MERV_UPDATE_QUIESCE_STATE=malformed; return 2; }
-  _muqs_lines=$(wc -l < "$MERV_UPDATE_QUIESCE_FILE" 2>/dev/null | tr -d '[:space:]')
+  _muqs_lines=$(wc -l < "$MERV_UPDATE_QUIESCE_FILE" 2>/dev/null | tr -d ' \t\r\n\v\f')
   [ "$_muqs_lines" = "3" ] || { MERV_UPDATE_QUIESCE_STATE=malformed; return 2; }
   for _muqs_key in format run_id created_epoch; do
     _muqs_count=$(grep -c "^${_muqs_key}=" "$MERV_UPDATE_QUIESCE_FILE" 2>/dev/null)

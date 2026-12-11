@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                    - File: install.sh || version="0.74"                      #
+#                    - File: install.sh || version="0.75"                      #
 # ============================================================================ #
 # - Purpose:    Enable the MerVLAN addon and set up necessary files            #
 #                                                                              #
@@ -238,7 +238,7 @@ install_handoff_archive_fingerprint() {
 install_staged_handoff_record_valid() {
     _ishrv_file="$1" _ishrv_fingerprint=""
     [ -f "$_ishrv_file" ] && [ ! -L "$_ishrv_file" ] || return 1
-    [ "$(wc -l <"$_ishrv_file" 2>/dev/null | tr -d '[:space:]')" = 12 ] || return 1
+    [ "$(wc -l <"$_ishrv_file" 2>/dev/null | tr -d ' \t\r\n\v\f')" = 12 ] || return 1
     _ishrv_fingerprint=$(install_handoff_archive_fingerprint "$MERV_INSTALL_STAGED_ARCHIVE" 2>/dev/null || printf '')
     [ -n "$_ishrv_fingerprint" ] || return 1
     for _ishrv_line in \

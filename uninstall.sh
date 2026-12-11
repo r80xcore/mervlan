@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: uninstall.sh || version: 0.50                      #
+#                   - File: uninstall.sh || version: 0.51                      #
 # ============================================================================ #
 # - Purpose:    Disable the MerVLAN addon and clean up necessary files.        #
 #                                                                              #
@@ -394,7 +394,7 @@ json_get_int() {
     raw="$(json_get_flag "$key" "$default_value" "$file")"
 
     # Strip whitespace and quotes (handles "1", " 1 ", etc.)
-    num="$(printf '%s' "$raw" | tr -d '[:space:]"')"
+    num="$(printf '%s' "$raw" | tr -d ' \t\r\n\v\f"')"
 
     case "$num" in
         ''|*[!0-9]*)

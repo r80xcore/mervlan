@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.16"                     #
+#             - File: sync_nodes.sh || version="0.72.17"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -1984,7 +1984,7 @@ sync_node_boot_reconcile_body() {
                 return 1
             fi
 
-            _snbr_desired=$(json_get_flag BOOT_ENABLED "" "$_snbr_settings" 2>/dev/null | tr -d '[:space:]')
+            _snbr_desired=$(json_get_flag BOOT_ENABLED "" "$_snbr_settings" 2>/dev/null | tr -d ' \t\r\n\v\f')
             case "$_snbr_desired" in
                 1) _snbr_action=enable ;;
                 0) _snbr_action=disable ;;

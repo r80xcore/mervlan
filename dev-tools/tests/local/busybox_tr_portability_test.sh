@@ -1,5 +1,5 @@
 #!/bin/sh
-# GROUP=SETTINGS HARDWARE VLAN MAC_SHIELD
+# GROUP=SETTINGS HARDWARE VLAN MAC_SHIELD BOOT NODES INSTALL UPDATE RECOVERY
 # Focused portability test for R3-M2c-R2: native ASUS XT8 BusyBox 1.25.1 tr
 # compiled without CONFIG_FEATURE_TR_CLASSES (literal [:class:] handling).
 #
@@ -17,10 +17,11 @@ set -u
 
 BASE_DIR=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd) || exit 1
 ORIG_REF="${MERV_ORIG_REF:-8abb4352792fe18f426b32174754154e68d4aae9}"
-TEST_ROOT="/tmp/mervlan_tmp/selftest.busybox-tr-portability.$$"
 umask 077
-mkdir -p "$TEST_ROOT/bin" "$TEST_ROOT/inv" "$TEST_ROOT/ssh" || exit 1
+mkdir -p /tmp/mervlan_tmp || exit 1
+TEST_ROOT=$(mktemp -d /tmp/mervlan_tmp/selftest.busybox-tr-portability.XXXXXX) || exit 1
 trap 'rm -rf "$TEST_ROOT"' 0 1 2 3 15
+mkdir -p "$TEST_ROOT/bin" "$TEST_ROOT/inv" "$TEST_ROOT/ssh" || exit 1
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -47,6 +48,7 @@ find_abs_bin() {
 
 REAL_TR=$(find_abs_bin tr) || { printf 'FATAL: tr not found\n' >&2; exit 1; }
 REAL_AWK=$(find_abs_bin awk) || { printf 'FATAL: awk not found\n' >&2; exit 1; }
+REAL_WC=$(find_abs_bin wc) || { printf 'FATAL: wc not found\n' >&2; exit 1; }
 
 if [ "${MERV_TEST_AWK:-host}" = busybox ]; then
   cat > "$TEST_ROOT/bin/awk" <<'EOF'
@@ -161,7 +163,7 @@ else
   fail "self-check: explicit 6-char ASCII whitespace deletion got [$_self_ws_good]"
 fi
 
-# 1. Negative control: prove unmodified published HEAD fails under XT8-mode tr
+# 1. Negative control: prove the pinned historical source fails under XT8-mode tr
 ORIG_JSON="$TEST_ROOT/lib_json.orig.sh"
 if git -C "$BASE_DIR" show "${ORIG_REF}:settings/lib_json.sh" > "$ORIG_JSON" 2>/dev/null; then
   NEG_SETTINGS="$TEST_ROOT/neg_settings.json"
@@ -188,8 +190,8 @@ EOF
     merv_effective_eth_vlan 4 "$NEG_SETTINGS" none >/dev/null 2>&1 && _neg_ok=1
     [ "$_neg_ok" -eq 0 ] || exit 1
     [ "$(merv_effective_eth_vlan 5 "$NEG_SETTINGS" none)" = "187" ] || exit 2
-  ) && pass "negative control: published HEAD reproduces native trunk/asus/TRUNK/ASUS failure under XT8-mode tr" \
-    || fail "negative control: published HEAD did not fail as expected under XT8-mode tr"
+  ) && pass "negative control: pinned source reproduces native trunk/asus/TRUNK/ASUS failure under XT8-mode tr" \
+    || fail "negative control: pinned source did not fail as expected under XT8-mode tr"
 fi
 
 # Load candidate libraries under XT8-mode tr
@@ -211,6 +213,7 @@ extract_fn() {
     $0 ~ ("^" n "\\(\\)[[:space:]]*\\{") { on=1 }
     on { print }
     on && (/^}$/ || ($0 ~ ("^" n "\\(\\)") && /; }$/)) { exit }
+    END { if (!on) exit 1 }
   ' "$1" > "$3" || exit 1
 }
 
@@ -419,6 +422,107 @@ if merv_settings_merge_preserved "$OLD_MERGE" "$NEW_MERGE" "$TEST_ROOT/merge_wor
   pass "merv_settings_merge_preserved count normalization works under XT8-mode tr"
 else
   fail "merv_settings_merge_preserved failed under XT8-mode tr (extracted=${MERV_SETTINGS_MERGE_EXTRACTED:-unset})"
+fi
+
+# 7. The uninstall integer parser consumes the flag reader's raw output.
+# Load just the function and inject bytes the line-oriented JSON fixture cannot carry.
+uninstall_int() (
+  extract_fn "$BASE_DIR/uninstall.sh" json_get_int "$TEST_ROOT/uninstall_int.sh"
+  . "$TEST_ROOT/uninstall_int.sh" || exit 1
+  json_get_flag() { printf '%s' "$raw_int"; }
+  raw_int="$1"
+  json_get_int BOOT_ENABLED 9 "$INT_JSON"
+)
+
+assert_eq "combined deletion removes only ASCII whitespace and double quotes" \
+  "$(printf ' \t"[s:\rp\na\013c\014e]":x' | tr -d ' \t\r\n\v\f"')" '[s:pace]:x'
+assert_eq "uninstall integer parser accepts a whitespace-padded quoted number" \
+  "$(uninstall_int "$(printf ' \t"1\r\n2\013\014"')")" 12
+int_rc=0
+int_result=$(uninstall_int '12[:space:]') || int_rc=$?
+assert_eq "uninstall integer parser preserves invalid characters and returns the default" \
+  "$int_result:$int_rc" '9:1'
+
+# 8. Source the actual generated remote body in this shell so tr goes through
+# the emulation even under standalone ash. The boot command is a local stub.
+node_boot_detail() (
+  extract_fn "$BASE_DIR/functions/sync_nodes.sh" sync_node_boot_reconcile_body "$TEST_ROOT/boot_emitter.sh"
+  . "$TEST_ROOT/boot_emitter.sh" || exit 1
+  sync_node_boot_reconcile_body > "$TEST_ROOT/boot_body.sh" || exit 1
+  . "$TEST_ROOT/boot_body.sh" || exit 1
+  mkdir -p "$TEST_ROOT/node/settings" || exit 1
+  cp "$INT_JSON" "$TEST_ROOT/node/settings/settings.json" || exit 1
+  printf '%s\n' 'json_get_flag() { printf "%s" "$boot_flag"; }' > "$TEST_ROOT/node/settings/lib_json.sh" || exit 1
+  SCRIPTS_DIR="$TEST_ROOT/node/scripts"
+  boot_flag="$1"
+  sh() {
+    [ "$1" = "$TEST_ROOT/node/functions/mervlan_boot.sh" ] || return 99
+    printf '%s\n' "$2" >> "$TEST_ROOT/boot_calls"
+    return 17
+  }
+  : > "$TEST_ROOT/boot_calls"
+  boot_rc=0
+  sync_node_boot_reconcile "$TEST_ROOT/node" || boot_rc=$?
+  printf '%s:%s:%s' "$boot_rc" "$SYNC_NODE_BOOT_DETAIL" "$(cat "$TEST_ROOT/boot_calls")"
+)
+assert_eq "generated Sync Nodes boot helper selects enable with padded flag" \
+  "$(node_boot_detail "$(printf ' \t\r\n\013\0141 ')")" '1:boot-enable-failed:enable'
+assert_eq "generated Sync Nodes boot helper rejects literal class characters before boot" \
+  "$(node_boot_detail '0[:space:]')" '1:invalid-boot-enabled:'
+
+# 9. Feed real count consumers the field padding that host wc may omit.
+wc() {
+  local _wc_count
+  _wc_count=$("$REAL_WC" "$@") || return 1
+  if [ "$1" = "${padded_wc:-}" ]; then
+    printf ' \t\r\n\013\014%s\n' "$_wc_count"
+  else
+    printf '%s\n' "$_wc_count"
+  fi
+}
+(
+  padded_wc=-l
+  MERV_STATE_ROOT="$TEST_ROOT/state"
+  MERV_UPDATE_JOURNAL="$MERV_STATE_ROOT/update.journal"
+  MERV_UPDATE_QUIESCE_FILE="$MERV_STATE_ROOT/update.quiesce"
+  . "$BASE_DIR/settings/lib_update_state.sh" || exit 1
+  merv_update_journal_write tr-test completed ref 1 1 0 0 0 none &&
+    merv_update_journal_state && [ "$MERV_UPDATE_JOURNAL_STATE" = completed ] &&
+    printf 'format=1\nrun_id=tr-test\ncreated_epoch=1\n' > "$MERV_UPDATE_QUIESCE_FILE" &&
+    merv_update_quiesce_state && [ "$MERV_UPDATE_QUIESCE_STATE" = active ] &&
+    printf 'extra=1\n' >> "$MERV_UPDATE_QUIESCE_FILE" &&
+    { merv_update_quiesce_state; [ "$?" = 2 ] && [ "$MERV_UPDATE_QUIESCE_STATE" = malformed ]; }
+) && pass "padded wc counts preserve Update journal and quiesce classification" \
+  || fail "padded wc counts broke Update journal or quiesce classification"
+
+archive_size_kb() (
+  padded_wc=-c
+  extract_fn "$BASE_DIR/functions/mervlan_backup.sh" mb_archive_expanded_kb "$TEST_ROOT/archive_size.sh"
+  . "$TEST_ROOT/archive_size.sh" || exit 1
+  printf 'fixture\n' | gzip -c > "$TEST_ROOT/archive.gz" || exit 1
+  mb_archive_expanded_kb "$TEST_ROOT/archive.gz"
+)
+assert_eq "backup expanded archive size accepts a padded byte count" "$(archive_size_kb)" 1
+
+# 10. Scan shipped shell and template text, including generated remote bodies.
+# Limit the match to the tr command segment so later sed/grep/awk classes are allowed.
+if awk '
+  FNR == 1 { source = "" }
+  /^[[:space:]]*#/ { next }
+  source == "" { line = FNR }
+  { source = source $0 }
+  sub(/\\$/, "", source) { next }
+  source ~ /(^|[[:space:]|;&(\/])tr[[:space:]]+[^|;&)]*\[:[[:alpha:]]+:\]/ {
+    printf "%s:%d: %s\n", FILENAME, line, source
+    bad = 1
+  }
+  { source = "" }
+  END { if (bad) exit 1 }
+' "$BASE_DIR"/functions/*.sh "$BASE_DIR"/settings/*.sh "$BASE_DIR"/templates/*.sh \
+  "$BASE_DIR/install.sh" "$BASE_DIR/uninstall.sh" "$BASE_DIR/mervlan.asp"; then
+  pass "shipped shell and templates have no tr character-class operands"
+else
+  fail "found a tr character-class operand in shipped shell or templates"
 fi
 
 printf 'BUSYBOX_TR_PORTABILITY_SUMMARY pass=%s fail=%s\n' "$PASS_COUNT" "$FAIL_COUNT"

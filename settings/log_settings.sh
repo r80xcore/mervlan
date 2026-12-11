@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: log_settings.sh || version="0.72.3"                   #
+#             - File: log_settings.sh || version="0.72.4"                   #
 # ============================================================================ #
 # - Purpose:    Define logging settings and environment variables used         #
 #               throughout the MerVLAN addon. Enables colored output,          #
@@ -167,8 +167,8 @@ _log_trim_file() {
     case "$_ltf_bytes" in ''|*[!0-9]*) _ltf_bytes=0 ;; esac
     [ "$_ltf_lines" -gt 0 ] 2>/dev/null || [ "$_ltf_bytes" -gt 0 ] 2>/dev/null || return 0
 
-    _ltf_count=$(wc -l < "$_ltf_file" 2>/dev/null | tr -d '[:space:]')
-    _ltf_size=$(wc -c < "$_ltf_file" 2>/dev/null | tr -d '[:space:]')
+    _ltf_count=$(wc -l < "$_ltf_file" 2>/dev/null | tr -d ' \t\r\n\v\f')
+    _ltf_size=$(wc -c < "$_ltf_file" 2>/dev/null | tr -d ' \t\r\n\v\f')
     case "$_ltf_count" in ''|*[!0-9]*) _ltf_count=0 ;; esac
     case "$_ltf_size" in ''|*[!0-9]*) _ltf_size=0 ;; esac
     _ltf_over=0
@@ -185,7 +185,7 @@ _log_trim_file() {
         cp "$_ltf_file" "$_ltf_tmp" 2>/dev/null || return 1
     fi
 
-    _ltf_trimmed_size=$(wc -c < "$_ltf_tmp" 2>/dev/null | tr -d '[:space:]')
+    _ltf_trimmed_size=$(wc -c < "$_ltf_tmp" 2>/dev/null | tr -d ' \t\r\n\v\f')
     case "$_ltf_trimmed_size" in ''|*[!0-9]*) _ltf_trimmed_size=0 ;; esac
     if [ "$_ltf_bytes" -gt 0 ] 2>/dev/null && [ "$_ltf_trimmed_size" -gt "$_ltf_bytes" ] 2>/dev/null; then
         if ! tail -c "$_ltf_bytes" "$_ltf_tmp" > "$_ltf_byte_tmp" 2>/dev/null; then

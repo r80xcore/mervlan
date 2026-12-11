@@ -530,7 +530,7 @@ standalone_update_fence_clear() {
   bytes=$(wc -c <"$journal") || return 1
   [ "$bytes" -gt 0 ] && [ "$bytes" -le 16384 ] &&
     [ "$(tr -d '\000' <"$journal" | wc -c)" = "$bytes" ] &&
-    [ "$(wc -l <"$journal" | tr -d '[:space:]')" = 19 ] || return 1
+    [ "$(wc -l <"$journal" | tr -d ' \t\r\n\v\f')" = 19 ] || return 1
   paths=$(LC_ALL=C awk '
     BEGIN {
       n = split("format run_id phase ref boot_enabled backup_ready quiesced activation_started nodes_touched detail tmp_base archive_path stage_path original_path jffs_stage_path jffs_old_path old_version new_version updated_epoch", keys, " ")

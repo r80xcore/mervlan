@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_recover.sh || version="0.21"                 #
+#                - File: mervlan_recover.sh || version="0.22"                 #
 # ============================================================================ #
 # Standalone emergency recovery from a validated persistent MerVLAN backup.    #
 # This file must remain usable when /jffs/addons/mervlan is missing or broken.  #
@@ -849,8 +849,8 @@ recovery_settings_valid() {
   for recovery_key in General SSH Nodes SSH_USER SSH_PORT; do
     grep -q "\"${recovery_key}\"[[:space:]]*:" "$recovery_settings" 2>/dev/null || return 1
   done
-  recovery_opens=$(tr -cd '{' < "$recovery_settings" 2>/dev/null | wc -c | tr -d '[:space:]')
-  recovery_closes=$(tr -cd '}' < "$recovery_settings" 2>/dev/null | wc -c | tr -d '[:space:]')
+  recovery_opens=$(tr -cd '{' < "$recovery_settings" 2>/dev/null | wc -c | tr -d ' \t\r\n\v\f')
+  recovery_closes=$(tr -cd '}' < "$recovery_settings" 2>/dev/null | wc -c | tr -d ' \t\r\n\v\f')
   [ -n "$recovery_opens" ] && [ "$recovery_opens" = "$recovery_closes" ]
 }
 

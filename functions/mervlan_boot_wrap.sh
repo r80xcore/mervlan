@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: mervlan_boot_wrap.sh || version="0.72.13"                 #
+#          - File: mervlan_boot_wrap.sh || version="0.72.14"                 #
 # ============================================================================ #
 # - Purpose:    Boot-time wrapper that gates install/manager/cron execution.   #
 #               All ordering and flag logic lives here — core scripts are      #
@@ -807,7 +807,7 @@ _merv_boot_watchdog_retire_abandoned_context() {
     [ "${MERV_BOOT_WATCHDOG_CONTEXT_HANDOFF:-}" = pending ] &&
       [ "${MERV_BOOT_WATCHDOG_CONTEXT_STATE:-}" = abandoned ] &&
       [ "$_MERV_BOOT_WATCHDOG_BODY" = "$_expected" ] || return 1
-    _bytes=$(wc -c < "$_file" 2>/dev/null | tr -d '[:space:]') || return 1
+    _bytes=$(wc -c < "$_file" 2>/dev/null | tr -d ' \t\r\n\v\f') || return 1
     [ "$_bytes" = 79 ] || return 1
     for _marker in "$LOCKDIR/merv_boot_shield.active" \
       "$LOCKDIR/merv_boot_shield.pid" "$LOCKDIR/merv_boot_shield.pid.start" \
