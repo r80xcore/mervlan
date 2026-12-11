@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES CORE
 # Focused contract test for mnj_pool_run() progress consolidation, bounded
 # adaptive polling (250 -> 250 -> 500 -> 1000 ms), launch/release resets,
 # and permanent per-invocation sleep-1 fallback on usleep absence/failure.

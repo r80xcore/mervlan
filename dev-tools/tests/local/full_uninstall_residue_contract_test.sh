@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL RECOVERY REPAIR CORE
 # Contract coverage for exact Full Uninstall residual cleanup boundaries.
 
 set -eu

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE RECOVERY REPAIR
 # Real shell processes with lock lifecycle checkpoints in a disposable root.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH
 # Focused deterministic workspace isolation and ownership tests for:
 #   - Defect A: settings/lib_ssh.sh merv_ssh_prepare_known_host()
 #   - Defect B: settings/lib_ssh_trust.sh merv_ssh_trust_derive_fingerprint()

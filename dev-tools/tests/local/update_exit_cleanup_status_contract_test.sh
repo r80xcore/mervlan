@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE CORE
 # Run the production EXIT-status wrapper under Dash and BusyBox ash.
 set -eu
 

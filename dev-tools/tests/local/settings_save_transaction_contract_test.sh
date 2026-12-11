@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS CORE
 # Focused R3 source contracts for staged settings durability and draft truth.
 
 set -eu

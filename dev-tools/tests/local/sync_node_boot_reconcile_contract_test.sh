@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES BOOT
 # Focused contract for Sync Nodes' staged node boot-lifecycle reconciliation.
 
 set -eu

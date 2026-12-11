@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS
 # Focused M1b Save Settings batch-integration runtime tests.
 # Exercises the real functions/save_settings.sh end-to-end inside an isolated
 # disposable workspace under the caller's shell (dash or busybox ash).

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH
 # Contract for merv_ssh_test stdout capture and caller-visible diagnostics.
 set -eu
 

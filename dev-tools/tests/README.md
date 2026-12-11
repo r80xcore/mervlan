@@ -18,6 +18,27 @@ local tests. A host-shell result does not prove ASUSWRT BusyBox compatibility;
 affected shell files must also pass `busybox sh -n` and focused tests in the
 router-capable environment.
 
+New maintained tests must declare functional groups using a single comment
+within their first ten lines, after any shebang: `# GROUP=UPDATE REPAIR` for
+shell or `// GROUP=WEBUI UPDATE` for JavaScript.
+
+See the approved group list and classification policy in
+[`../RULES.md`](../RULES.md). Group metadata is plain text and does not
+change direct test execution. Run the union of selected groups with, for example:
+
+```sh
+sh dev-tools/tests/local/run_all.sh --group UPDATE --group REPAIR
+```
+
+Each matching test runs once. Validate the maintained inventory without
+executing tests with:
+
+```sh
+sh dev-tools/tests/local/run_all.sh --check-metadata
+```
+
+Filtered runs are focused evidence, not a complete gate pass.
+
 ## Native Linux preflight
 
 See `dev-tools/docs/platform-linux.md` for the Ubuntu package baseline.
@@ -33,9 +54,13 @@ for tool in sh busybox node ssh scp openssl; do
 done
 ```
 
-Run `dev-tools/tests/local/run_all.sh` for the complete local gate. It runs the
-maintained shell tests and the checked-in Node.js behavior tests sequentially;
-it does not run historical `deep_audit_*.sh` fixtures.
+Follow the test selection and user-authorization policy in
+[`../RULES.md`](../RULES.md). When complete qualification is required,
+run the maintained local gate sequentially from the repository root:
+
+```sh
+sh dev-tools/tests/local/run_all.sh
+```
 
 ## Windows/WSL2 preflight
 

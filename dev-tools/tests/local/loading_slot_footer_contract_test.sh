@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=WEBUI
 # Source-level contract for the permanent MerVLAN action status slot and
 # experimental footer geometry. Browser execution remains separate.
 

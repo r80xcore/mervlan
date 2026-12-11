@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS NODES
 # Focused Save/reconcile handoff regression.
 #
 # The Step 6 seam is extracted from save_settings.sh so this fixture exercises

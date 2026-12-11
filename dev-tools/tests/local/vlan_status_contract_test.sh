@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN WEBUI SETTINGS
 # Source contract for browser-owned persisted/working row status semantics.
 
 set -eu

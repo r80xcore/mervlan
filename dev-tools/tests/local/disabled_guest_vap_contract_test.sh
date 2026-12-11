@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN HARDWARE
 # Issue #59. Run the production phases with a synthetic NVRAM and netdev tree.
 set -u
 

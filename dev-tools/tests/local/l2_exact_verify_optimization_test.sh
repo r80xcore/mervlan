@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN MAC_SHIELD
 # Focused differential and fault-injection suite for R3-M2a exact L2
 # verification optimization in settings/lib_mervqt.sh.
 #

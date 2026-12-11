@@ -1,3 +1,4 @@
+// GROUP=VLAN WEBUI
 // Behavioral regression test for the WAN Native node popup draft model.
 // Run with: node dev-tools/tests/local/wan_native_draft_behavior_test.mjs
 // This evaluates the production popup functions with a small DOM fixture; it

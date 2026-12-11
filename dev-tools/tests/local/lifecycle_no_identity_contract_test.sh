@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE
 # Static/structural contract for fail-closed worker identity handling.
 
 set -u

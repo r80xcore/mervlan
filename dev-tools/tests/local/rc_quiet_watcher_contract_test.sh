@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN MAC_SHIELD HARDWARE
 # Contract tests for wait_for_rc_quiet() timing and semantics.
 #
 # Covers:

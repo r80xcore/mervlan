@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS NODES SSH
 #
 # Focused Node Settings Sync Contract Test (Round 1)
 #

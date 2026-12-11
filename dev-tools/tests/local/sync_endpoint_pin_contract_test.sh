@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES SSH VLAN
 # Deterministic Sync endpoint-pin contract.  The real preflight emits a
 # slot/canonical/verified-endpoint map; the real resolver consumes that map
 # only when Sync enables it, while fake transfer boundaries record every

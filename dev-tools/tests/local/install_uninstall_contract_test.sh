@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL CORE
 # Static contract for release installer/uninstaller recovery paths.
 # This test does not mutate a router.
 set -eu
@@ -66,7 +67,15 @@ grep -Fq 'archive_fingerprint=$_ishrv_fingerprint' "$INSTALL" || fail 'staged ha
 grep -Fq 'type md5sum >/dev/null 2>&1' "$INSTALL" || fail 'staged handoff md5sum digest fallback missing'
 grep -Fq 'openssl dgst -md5' "$INSTALL" || fail 'staged handoff OpenSSL digest fallback missing'
 ! grep -Fq 'cksum "$_ihaf_archive"' "$INSTALL" || fail 'staged handoff still requires cksum'
-grep -Fq 'raw.githubusercontent.com/r80xcore/mervlan/refs/heads/pre_v0.53.28-dev/install.sh' "$MERV_BASE/docs/HELP.md" || fail 'custom bootstrap raw-url guidance missing'
+awk '
+  /^1\. Set `BRANCH` to `pre_v0\.53\.28-dev`:/ { example=1; next }
+  example && /^[[:space:]]*```sh$/ { block=1; next }
+  block && /^[[:space:]]*```$/ { closed=1; exit }
+  example && /^2\./ { exit }
+  block && /^[[:space:]]*BRANCH=pre_v0\.53\.28-dev$/ { branch=1 }
+  block && index($0, "\"https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/$BRANCH/install.sh\"") { url=1 }
+  END { exit !(closed && branch && url) }
+' "$MERV_BASE/docs/HELP.md" || fail 'custom bootstrap branch assignment or parameterized raw URL missing'
 grep -Fq 'confirm_full_uninstall || exit 0' "$UNINSTALL" || fail 'full uninstall confirmation missing'
 grep -Fq 'Also permanently delete retained MerVLAN update/manual backups?' "$UNINSTALL" || fail 'full uninstall backup-deletion prompt missing'
 grep -Fq 'mervlan_metadata_remove_all' "$UNINSTALL" || fail 'precise MerVLAN metadata cleanup missing'

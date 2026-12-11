@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION CORE
 # CLIENT-MAIN-TIMEOUT contract: a hung MAIN collector is terminated and
 # reaped by its independent deadline before any remote pool work can start.
 # The prior public inventory must remain byte-for-byte unchanged.

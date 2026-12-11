@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN SSH
 # WAN-PREFLIGHT-01 contract: an ambiguous WAN Native rc=7/probe-failed may use
 # the ASUS recovery endpoint only when a bounded ICMP probe also proves the
 # future endpoint absent. A reachable endpoint remains fail-closed.

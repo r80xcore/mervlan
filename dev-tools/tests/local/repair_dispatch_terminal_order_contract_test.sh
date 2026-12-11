@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR WEBUI CORE
 # Runtime contract for the WebUI repair terminal handoff. It executes the
 # dispatcher body with a supervised repair-shaped worker and records the
 # lifecycle rather than relying on source ordering alone.

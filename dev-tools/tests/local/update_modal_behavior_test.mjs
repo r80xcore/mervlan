@@ -1,3 +1,4 @@
+// GROUP=UPDATE WEBUI
 // Exercise production Update modal and parent code with a fake DOM and router.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

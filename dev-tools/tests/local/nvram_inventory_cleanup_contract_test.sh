@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HARDWARE CORE
 # Contract coverage for process-scoped NVRAM inventory exit cleanup and
 # PID-reuse-safe bounded stale artifact pruning in /tmp/mervlan_tmp.
 

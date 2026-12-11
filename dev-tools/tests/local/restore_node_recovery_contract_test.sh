@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=RECOVERY NODES SSH
 # Behavioral contract for Restore's SSH readiness gate and canonical NODE
 # follow-up ownership.  The orchestration fixture is extracted from the
 # production Restore block so the ordering/skip assertions exercise the actual

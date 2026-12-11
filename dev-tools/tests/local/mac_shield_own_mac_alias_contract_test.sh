@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD OBSERVATION NODES
 # Focused MAC Shield collector regression for exact own-interface/U/L aliases.
 # The fixture exercises local assoclist/FDB collection, remote NODE collection,
 # and the explicit reset path without contacting SSH, ebtables, or hardware.

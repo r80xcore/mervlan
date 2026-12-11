@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT NODES
 # Exercise real settings parsing and hook writes. Device operations are fixtures.
 set -eu
 

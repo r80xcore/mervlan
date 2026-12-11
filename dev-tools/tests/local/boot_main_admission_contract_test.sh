@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT CORE
 # Focused contract test for R2-N1 MAIN boot admission sequencing.
 # Exercises real production boot wrapper, mervlan_boot.sh cronenable,
 # mervlan_manager.sh lock admission/cleanup, and lib_action_lock.sh under

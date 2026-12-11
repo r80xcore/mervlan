@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HEAL REPAIR CORE
 # Execute source-derived event, Heal admission, and five-minute cron branches
 # against private fixture state. No installed paths or router commands run.
 set -eu

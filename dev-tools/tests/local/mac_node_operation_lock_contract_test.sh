@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD NODES CORE
 # MAC Shield node operations and Sync share the canonical action owner.
 
 set -u

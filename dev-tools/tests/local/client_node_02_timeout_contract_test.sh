@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION NODES SSH
 # CLIENT-NODE-02 contract: a NODE1 session timeout (SSH rc=5) is a failed
 # collection generation.  Its private error artifact is diagnostic only; the
 # previous public inventory must remain byte-for-byte unchanged.

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD SETTINGS
 # Required MAC Shield callers must expose strict local-enforcement failure
 # truthfully.  This test uses fixture libraries and extracted production
 # functions only; it never invokes ebtables, SSH, or router state.

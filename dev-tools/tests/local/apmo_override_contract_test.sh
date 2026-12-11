@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HARDWARE SETTINGS
 #
 # Focused APMO / Hardware_Override contract test.
 #
@@ -212,13 +213,13 @@ for report in \
     'Hardware profile stored in settings.json'; do
     grep -Fq "info -c vlan \"$report" "$MERV_BASE/functions/hw_probe.sh" || \
         fail "HW probe does not publish '$report' to the VLAN log"
+    if grep -Eq "info -c [^[:space:]]*cli[^[:space:]]* \"$report" "$MERV_BASE/functions/hw_probe.sh"; then
+        fail "HW probe publishes '$report' to the CLI log"
+    fi
 done
-grep -Fq 'info -c cli "Refreshing hardware profile for $_OVR_TARGET..."' "$MERV_BASE/functions/hw_probe.sh" || \
+grep -Fq 'info -c cli,vlan "Refreshing hardware profile for $_OVR_TARGET..."' "$MERV_BASE/functions/hw_probe.sh" || \
     fail "HW probe CLI start summary missing"
-grep -Fq 'info -c cli "Hardware profile refreshed: $MODEL ($MAX_ETH_PORTS LAN ports; WAN $WAN_IF)"' "$MERV_BASE/functions/hw_probe.sh" || \
+grep -Fq 'info -c cli,vlan "Hardware profile refreshed: $MODEL ($MAX_ETH_PORTS LAN ports; WAN $WAN_IF)"' "$MERV_BASE/functions/hw_probe.sh" || \
     fail "HW probe CLI completion summary missing"
-if grep -Fq 'info -c cli,vlan' "$MERV_BASE/functions/hw_probe.sh"; then
-    fail "HW probe duplicates its detailed report into the CLI log"
-fi
 
 printf 'APMO_OVERRIDE_CONTRACT_OK\n'

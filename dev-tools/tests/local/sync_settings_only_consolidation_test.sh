@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES SSH SETTINGS
 # R3-M3a-P2 focused contract test for Settings-only Sync transfer/verification
 # consolidation. Exercises real functions/sync_nodes.sh, settings/lib_ssh.sh,
 # settings/lib_ssh_trust.sh, settings/lib_json.sh, and settings/lib_node_jobs.sh

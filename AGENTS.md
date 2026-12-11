@@ -109,12 +109,27 @@ At minimum, run the checks relevant to the change:
 git diff --check
 ```
 
-For shell, runtime, or test changes, also run the complete maintained local
-gate:
+For shell, runtime, or test changes, select the smallest sufficient focused
+qualification set, accounting for affected callers and shared dependencies.
+Run affected shell behavior tests under Dash and BusyBox ash where applicable.
+Reuse valid evidence for unchanged behavior.
+
+Follow the test selection and mandatory group metadata policy in
+[`dev-tools/RULES.md`](dev-tools/RULES.md).
+
+The complete maintained local gate remains required for final release
+qualification and whenever broader regression evidence is necessary:
 
 ```sh
 sh dev-tools/tests/local/run_all.sh
 ```
+
+Do not launch the complete gate unless the user explicitly requests it.
+When it is needed, explain why and provide the exact command for the user
+to run on the native Linux host.
+
+Report pending qualification explicitly. Focused or filtered test results
+do not constitute a complete gate pass.
 
 For documentation-only changes, do not run the full runtime suite merely to
 fill a checklist; validate links/routes and keep `git diff --check` clean.

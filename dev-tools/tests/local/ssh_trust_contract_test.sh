@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH
 # Local contract test for the main-router-owned SSH trust database.
 # It creates only bounded, disposable state below /tmp/mervlan_tmp.
 

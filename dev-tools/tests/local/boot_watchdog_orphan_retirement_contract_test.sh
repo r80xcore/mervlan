@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT VLAN CORE
 # Run the complete one-shot executable against private synthetic state.
 set -u
 

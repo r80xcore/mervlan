@@ -14,7 +14,12 @@ for tool in sh busybox node ssh scp openssl; do
 done
 ```
 
-Run the complete maintained host gate:
+Follow the local test selection and group metadata policy in
+[`../RULES.md`](../RULES.md). Use the smallest sufficient focused qualification
+set during implementation.
+
+When the complete maintained host gate is required, ask the user to execute
+it directly unless explicitly asked to run it:
 
 ```sh
 sh dev-tools/tests/local/run_all.sh

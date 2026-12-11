@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS CORE
 # Focused regression and differential tests for shared batch JSON updates
 # (json_apply_kv_file, json_batch_append, json_apply_batch). Uses jq as an
 # independent JSON reader.

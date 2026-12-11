@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT SETTINGS
 # Exercise the production settings seams using only disposable files.
 set -eu
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN HARDWARE
 # Round 1 permanent contract: a single strict Ethernet resolver supplies all
 # consumers, unknown state fails closed, and bridge proof is exact.
 

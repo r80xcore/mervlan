@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE WEBUI
 # Source contract for fail-closed Custom branch update validation.
 set -eu
 

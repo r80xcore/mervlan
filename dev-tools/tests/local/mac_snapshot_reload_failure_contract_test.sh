@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD
 # Regression reproduction: a failed MERV_MAC shield reload must not be
 # reported as successful/reloaded.  This test uses only temporary DB state and
 # a stubbed ebtables lifecycle function; it never touches router interfaces.

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS VLAN
 # Deterministic contract for opt-in WAN Native persistent diagnostics.
 set -eu
 

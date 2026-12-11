@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE RECOVERY CORE
 # Local contract coverage for Backup and Update signal/EXIT cleanup.
 #
 # The handlers are extracted from the production scripts (without sourcing

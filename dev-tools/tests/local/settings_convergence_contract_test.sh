@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS NODES
 # Behavioral state-transition coverage for durable MAIN-to-node convergence.
 # This uses only the protected marker library and private files; it never
 # starts Sync Nodes, SSH, or a router action.

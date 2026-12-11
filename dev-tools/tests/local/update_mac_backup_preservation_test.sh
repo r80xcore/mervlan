@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE MAC_SHIELD RECOVERY
 # Exercise the real Update MAC backup helper using only synthetic files.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

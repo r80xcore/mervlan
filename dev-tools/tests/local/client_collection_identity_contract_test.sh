@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION NODES SSH VLAN
 # Exercise MAIN collection and real NODE coordinators across a local SSH fixture.
 set -u
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HARDWARE CORE BOOT VLAN
 # Manager NVRAM inventory contract.
 #
 # Exercises the production inventory reader, timeout seam, and manager main

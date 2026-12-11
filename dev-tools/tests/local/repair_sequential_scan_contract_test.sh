@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR CORE
 # Confirm Repair inspects process argv sequentially and repeats admission scans.
 set -eu
 
@@ -362,7 +363,7 @@ if [ "$phase" = initial ]; then
   for width in 1 2; do
     (
       MERV_BASE="$fixture/publish-$width" STAGE="$fixture/stage-$width"
-      TXN_ID=fixture FULL=1 PUBLISHED=0 VERIFIED=0 REPLACEMENTS=2 scans=0 checks=0
+      TXN_ID=fixture FULL=1 PUBLISHED=0 VERIFIED=0 REPLACEMENTS=2 STAGED_FILES=2 scans=0 checks=0
       mkdir "$MERV_BASE" "$STAGE"
       : >"$fixture/publish-index-$width"
       for target in first second; do

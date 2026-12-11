@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN WEBUI
 # Source contract for the browser-owned managed VLAN validator.
 # This test does not contact a router or AP.
 

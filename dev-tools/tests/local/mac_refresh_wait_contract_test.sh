@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION
 # Focused contract test for the synchronous MAC refresh observation wait.
 set -u
 

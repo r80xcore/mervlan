@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES WEBUI
 # Source-level UI contract for the shared Node Role state; no browser/router.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

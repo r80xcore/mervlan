@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD NODES CORE
 # MAC Shield node observation and DB push use the shared bounded pool while
 # trust preflight, validation, merge, and local enforcement stay parent-owned.
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH
 # Focused regression coverage for the bounded first-contact SSH host-key
 # probe.  The fixture exercises functions/ssh_hostkey_probe.sh itself; it does
 # not use the trust-library probe-file shortcut.

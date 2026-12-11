@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL RECOVERY CORE
 # Focused contract for the staged fresh-bootstrap ownership lifecycle.
 # This exercises the real owner/recovery/update libraries in an isolated
 # temporary tree; it never touches a router or the live addon paths.

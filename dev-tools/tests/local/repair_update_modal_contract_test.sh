@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR UPDATE WEBUI
 # A single source-bound WebUI request, with a backend-owned terminal result.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

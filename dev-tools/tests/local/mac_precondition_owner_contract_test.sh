@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD HEAL CORE
 # Canonical owner-state decision matrix for MAC precondition healing.  This
 # isolates admission only: no production heal or router operation is run.
 

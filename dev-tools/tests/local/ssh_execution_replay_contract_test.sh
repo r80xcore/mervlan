@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH
 # Deterministic execution-layer contract: real merv_ssh_exec_endpoint calls
 # must never replay a potentially mutating remote command by default.
 set -u

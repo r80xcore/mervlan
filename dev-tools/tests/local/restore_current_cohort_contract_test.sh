@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=RECOVERY
 # Contract test for normal Restore's current-code plus persistent-state
 # candidate.  The fixture deliberately gives the backup different executable
 # markers and state values; the production candidate helper must keep the

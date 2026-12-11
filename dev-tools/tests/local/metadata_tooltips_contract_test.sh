@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=WEBUI
 # Source contract for native metadata-editor titles.
 # This test does not contact a router or AP.
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS VLAN WEBUI
 # Source-level offline contract for R4 authoritative settings and fail-closed
 # Apply routing.  Browser execution is intentionally separate: this project
 # has no local JavaScript runtime in the supported test environment.

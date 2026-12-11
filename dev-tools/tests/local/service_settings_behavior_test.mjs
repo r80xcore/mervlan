@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// GROUP=SETTINGS WEBUI NODES
 // Behavioral Settings-modal transaction and convergence observer contract.
 // Runs production pure helpers from www/index.html in a private VM only.
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT INSTALL CORE VLAN
 # Composed boot-order contract test
 # Exercises real template definitions and boot wrapper dispatch to verify
 # that boot composition satisfies the required ordering invariants:

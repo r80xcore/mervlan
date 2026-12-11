@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE
 # Local-only lifecycle coverage for the live-test guard scheduler handoff.
 set -eu
 

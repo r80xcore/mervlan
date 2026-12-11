@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT
 # Non-mutating test-only child bootstrap and actual boot initialization block.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

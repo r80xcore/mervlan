@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE
 # Local-only contract coverage for the safe local-archive Update source.
 set -eu
 

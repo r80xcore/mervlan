@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE VLAN
 # Focused local regression coverage for lifecycle lock failure paths.
 # This test never contacts a router or AP and uses only an isolated DHCP state
 # root plus a preflight-checked observation lock under the test runtime root.

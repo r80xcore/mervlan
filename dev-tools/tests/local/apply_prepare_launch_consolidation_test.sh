@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS SSH NODES HARDWARE
 # R3-M3a-P1-Lean focused contract test for Apply preparation and launch consolidation.
 # Exercises real functions/execute_nodes.sh, settings/lib_ssh.sh,
 # settings/lib_ssh_trust.sh, settings/lib_json.sh, settings/lib_node_jobs.sh,

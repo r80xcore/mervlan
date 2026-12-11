@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL WEBUI
 # Behavioral regression coverage for Merlin's canonical /www/user WebUI alias.
 
 set -eu

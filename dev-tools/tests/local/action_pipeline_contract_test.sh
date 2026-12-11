@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=WEBUI SETTINGS UPDATE
 # Source-level contracts for request-owned WebUI transport, correlated Save
 # acknowledgement publication, and updater diagnostics.
 

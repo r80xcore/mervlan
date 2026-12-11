@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS WEBUI
 # Focused source contract for main-page Save ownership and Preset UI state.
 set -eu
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR INSTALL
 # Permanent acceptance fixture for repairing an installation whose active tree
 # is the real v0.53.15 tag. The tag is used as an object, not recreated from
 # the current source, so old-tree drift cannot silently invalidate the test.

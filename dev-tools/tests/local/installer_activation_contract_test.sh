@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL CORE
 # Focused contract coverage for staged installer activation diagnostics and
 # pre-admission workspace ownership.  The fixtures never touch live addon
 # paths or the router.

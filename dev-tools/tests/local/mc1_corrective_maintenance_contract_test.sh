@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE SETTINGS HARDWARE SSH NODES MAC_SHIELD BOOT
 # Exercise MC1 entry points with local router-path and transport fixtures.
 set -eu
 

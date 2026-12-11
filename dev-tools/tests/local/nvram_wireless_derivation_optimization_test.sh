@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HARDWARE MAC_SHIELD VLAN
 # Focused contract and regression suite for R3-M2b NVRAM inventory consumption
 # and expected wireless interface/VLAN derivation in settings/mac_shield_snapshot.sh.
 

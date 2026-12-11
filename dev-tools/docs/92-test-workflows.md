@@ -24,7 +24,20 @@ sh dev-tools/tests/local/run_all.sh
 The maintained runner discovers `*_test.sh` files and runs their registered
 shell cases, then invokes `*_test.mjs` with `node`. Nonzero test exits and
 missing Node.js count as failures. The runner reports shell, Node, failure,
-and skip counts.
+and skip counts. Multiple `--group` options select the union of groups, and a
+test matching more than one selected group still runs once:
+
+```sh
+sh dev-tools/tests/local/run_all.sh --group SETTINGS --group NODES
+```
+
+Use `sh dev-tools/tests/local/run_all.sh --check-metadata` to validate all
+maintained group comments without executing tests. This is useful before a
+filtered qualification; the unfiltered gate remains the broader behavioral run.
+When a new local test is included in an already-required native Linux
+qualification, preferably capture elapsed time and peak resource use then. Do
+not execute the test again solely for profiling; use `/usr/bin/time -v` for
+that qualification run when available.
 
 Run both after changing action tokens, polling, terminal state, button locks,
 or loading text. If a harness needs production paths, set an explicit
@@ -126,13 +139,14 @@ focused contract checks above. Do not run `all`, `live-audit`, Apply, Update,
 or other disruptive paths as part of a non-disruptive documentation or static
 round; retain the reason and focused evidence instead.
 
-Useful focused groups are DHCP Hold/ownership (`dhcp-api`, `dhcp-owners`,
+Useful focused router selftest selectors are DHCP Hold/ownership
+(`dhcp-api`, `dhcp-owners`,
 `dhcp-phases`), recovery/healing (`heal-handoff`, `boot-handoff`, `recovery`),
 observation (`post-apply`, `observation-concurrency`,
 `observation-generations`, `client-refresh-contract`), node operations
 (`node-worker-pool`, `execute-node-runner`, `sync-node-pool`), UI action
 contracts (`action-lifecycle`, `failure-propagation`, `logging-polling`), and
-syntax/read-only audit (`shell-syntax`, `live-audit`). Choose the group that
+syntax/read-only audit (`shell-syntax`, `live-audit`). Choose the selector that
 matches the changed contract; do not run disruptive Apply merely because a
 selftest case has the word “apply” in its name.
 

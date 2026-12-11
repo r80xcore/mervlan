@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HEAL VLAN MAC_SHIELD
 # Exercise production Heal branches with real lock, inventory and Shield
 # helpers. Only fixture ebtables, NVRAM, workers and bridge probes are reachable.
 set -eu

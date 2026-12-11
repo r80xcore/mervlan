@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES SSH
 # Focused contract for the bounded SSH timeout used by staged node activation.
 
 set -eu

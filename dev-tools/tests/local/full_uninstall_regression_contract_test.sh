@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL NODES CORE
 # Focused regression coverage for the Full Uninstall maintenance-release and
 # node cron-teardown contracts.  All fixtures stay beneath a private /tmp
 # directory; no router or live addon paths are touched.

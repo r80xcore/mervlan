@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=RECOVERY CORE
 # Standalone recovery rollback/EXIT preservation contract.
 
 set -u

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD NODES
 # MAC Shield must not create MerVLAN residue on a stripped or partial node.
 
 set -u

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN HARDWARE
 # Round 2 permanent contract: exact Ethernet placement is required for attach,
 # correction, and final security success. Uses only a temporary virtual sysfs.
 

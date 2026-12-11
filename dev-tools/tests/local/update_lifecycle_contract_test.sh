@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE NODES CORE
 # Local contract test for the durable Update journal and bounded node retry
 # marker. This test uses only isolated PC temporary state; it never contacts a
 # router and never creates a router backup.

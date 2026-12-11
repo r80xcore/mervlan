@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HEAL CORE
 # Focused deterministic contracts for heal_event.sh wall-clock timing,
 # structural restart detection, cache refresh, and EXIT cleanup ownership.
 # No router, bridge, ebtables, or live service state is touched.

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR UPDATE RECOVERY
 set -eu
 TEST_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$TEST_DIR/../../.." && pwd)

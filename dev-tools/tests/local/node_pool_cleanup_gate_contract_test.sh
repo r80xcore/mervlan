@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES CORE
 # Direct lifecycle contract for Execute/Sync cleanup ownership gates.
 # This is a local-only harness: no router, SSH, or node action is contacted.
 

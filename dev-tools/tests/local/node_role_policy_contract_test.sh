@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES SETTINGS VLAN
 # Deterministic Round 6 policy contract.  No router state is read or changed.
 set -eu
 

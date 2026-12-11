@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD NODES CORE
 # Executable local behavior harness for caller-owned MAC push cleanup.
 #
 # Each case extracts the production cleanup/signal functions into an isolated

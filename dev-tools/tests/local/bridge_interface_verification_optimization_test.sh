@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN HARDWARE
 # Focused differential and contract suite for R3-M2c bridge, Ethernet expected
 # state, interface discovery, and Manager security verification optimization.
 #

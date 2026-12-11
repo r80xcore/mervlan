@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE
 # Contract coverage for RAM-backed temporary workspaces used by supported
 # installer, update, Sync Nodes, Execute, collection, repair, backup, and
 # recovery flows. User-selected tarball staging is intentionally excluded:

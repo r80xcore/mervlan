@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD NODES
 # Strict local MAC Shield enforcement must gate changed, force-reload, and
 # intentional empty-reset snapshot outcomes before any node push is attempted.
 

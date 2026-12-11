@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS NODES
 #
 # Verify that the node-sync digest ignores main-router/WebUI-local settings
 # while still changing for a node-relevant setting.

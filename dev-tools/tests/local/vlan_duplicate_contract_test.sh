@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN WEBUI
 # Source contract for duplicate VLAN presentation in the browser UI.
 # This test is static and does not contact a router or AP.
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=WEBUI
 # Focused self-check for js_source_helpers.sh. It must tolerate indentation,
 # nested blocks, strings, comments, and an async declaration while failing
 # closed for missing or unterminated functions.

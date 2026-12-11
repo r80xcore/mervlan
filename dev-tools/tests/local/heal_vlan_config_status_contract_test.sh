@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HEAL VLAN
 # Contract coverage for resolver status propagation in heal VLAN checks.
 #
 # The check callers are extracted from production so this test catches the

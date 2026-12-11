@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN WEBUI
 # Static browser contract for optional MAIN ASUS recovery and live trunk drafts.
 # This test does not contact a router or AP.
 set -eu

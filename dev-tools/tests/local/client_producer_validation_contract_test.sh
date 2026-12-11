@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION
 # Real client producer / real validator contract test
 # Exercises the REAL functions/collect_local_clients.sh serializer against the
 # REAL production json_validate_file() AWK parser from settings/lib_json.sh.

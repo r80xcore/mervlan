@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=RECOVERY SSH
 # Contract for the normal Restore candidate remote-auth gate.  The fake SSH
 # probe is injected at the library boundary; the production helper still
 # owns the private trust context, direct diagnostic-preserving call shape, and

@@ -1,3 +1,4 @@
+// GROUP=WEBUI
 // Deterministic Help fragment regression: valid anchors still scroll, while a
 // malformed percent-encoded hash falls back to the document top.
 import assert from 'node:assert/strict';

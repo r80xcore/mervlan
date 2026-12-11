@@ -1,3 +1,4 @@
+// GROUP=NODES WEBUI
 // Actual viewer script in an isolated DOM/transport harness; no browser/network.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

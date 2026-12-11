@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS HARDWARE VLAN MAC_SHIELD
 # Focused portability test for R3-M2c-R2: native ASUS XT8 BusyBox 1.25.1 tr
 # compiled without CONFIG_FEATURE_TR_CLASSES (literal [:class:] handling).
 #

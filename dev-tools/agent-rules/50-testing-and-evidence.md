@@ -4,7 +4,11 @@ Use for tests, debugging, guarded recovery, or live validation.
 
 - Maintained deterministic tests: `dev-tools/tests/router/mervlan_selftest.sh`.
 - Live disruption safety guard: `dev-tools/safety/mervlan_live_test_guard.sh`.
-- Add permanent runtime regression cases to `dev-tools/tests/router/mervlan_selftest.sh`; temporary PC-only harnesses belong in `dev-tools/tests/local/`.
+- Add permanent router regression cases to
+  `dev-tools/tests/router/mervlan_selftest.sh` and maintained deterministic
+  host-only regression tests to `dev-tools/tests/local/`. Preferably capture
+  each new local test's timing and peak resource use during an already-required
+  native Linux qualification run; do not repeat it solely for profiling.
 - Use `dev-tools/docs/92-test-workflows.md` for exact commands and selection.
   Run static/local checks before router checks, and router/node checks before
   asking for a human disruptive test.

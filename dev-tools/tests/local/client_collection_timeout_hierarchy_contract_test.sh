@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION CORE
 # Client Collection timeout hierarchy contract.  The source assertions protect
 # the exact production defaults; the isolated fixture exercises the real
 # collector without contacting a router or waiting for production deadlines.

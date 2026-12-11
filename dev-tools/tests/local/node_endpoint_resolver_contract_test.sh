@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH VLAN
 # Deterministic contract for dual ASUS/WAN-Native node management endpoints.
 set -u
 

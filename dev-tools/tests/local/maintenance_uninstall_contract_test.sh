@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL CORE
 # Focused R5 maintenance admission and full-uninstall ordering contracts.
 # Uses only an isolated owner record; no router, node, or live addon paths.
 

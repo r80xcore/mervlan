@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR RECOVERY CORE
 # Isolated standalone source and publication checks.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
@@ -677,8 +678,15 @@ case "$BOOT_CASE" in
 esac
 CURL
 chmod 700 "$WORK/bootstrap-bin/curl"
-awk '/^#### Emergency Update Repair$/ { section=1; next } section && /^```sh$/ { code=1; next } code && /^```$/ { exit } code { print }' "$ROOT/docs/HELP.md" | sed 's@D=/tmp/mervlan-bootstrap\..*@D="$BOOT_DIR"@' >"$WORK/bootstrap-command"
-[ "$(wc -l <"$WORK/bootstrap-command")" -eq 3 ] || fail 'could not extract documented bootstrap'
+awk '
+  /^##### Standalone Repair$/ { section=1; next }
+  section && /^#/ { exit }
+  section && /^```sh$/ { code=1; next }
+  code && /^```$/ { closed=1; exit }
+  code && /^D=\/tmp\/mervlan-bootstrap\./ { $0="D=\"$BOOT_DIR\""; redirected++ }
+  code { print }
+  END { exit !(closed && redirected == 1) }
+' "$ROOT/docs/HELP.md" >"$WORK/bootstrap-command" || fail 'could not isolate documented Standalone Repair bootstrap'
 for boot_case in empty oversized partial valid; do
   BOOT_DIR="$WORK/bootstrap_$boot_case" BOOT_MARKER="$WORK/boot_marker_$boot_case" BOOT_CASE=$boot_case
   export BOOT_DIR BOOT_MARKER BOOT_CASE

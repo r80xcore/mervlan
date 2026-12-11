@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=WEBUI
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)

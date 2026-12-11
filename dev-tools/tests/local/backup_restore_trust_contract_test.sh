@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH RECOVERY
 # Focused contract test for durable SSH trust in restorable backup state.
 
 set -u

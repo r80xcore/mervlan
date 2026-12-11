@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT CORE
 # Early boot watchdog diagnostic contract test
 # Exercises early watchdog startup stages to verify:
 # 1. Failure remains nonzero

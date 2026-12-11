@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=VLAN WEBUI
 # Behavioral coverage for the best-effort MAIN-only Apply advisory and durable
 # memory evidence. These helpers are extracted from the manager so this test
 # never invokes an actual router mutation.

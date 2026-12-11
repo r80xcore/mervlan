@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR UPDATE CORE
 # Compare production admission functions without creating locks or publishing.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

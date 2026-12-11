@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS WEBUI OBSERVATION
 #
 # Focused service-settings and page-load client-refresh contract test.
 #

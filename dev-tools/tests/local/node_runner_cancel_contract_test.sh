@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES CORE
 # Focused local regression for authenticated detached-runner cancellation.
 
 set -u

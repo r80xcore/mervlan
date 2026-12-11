@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT VLAN CORE
 # Offline H-04 regression coverage for the token-owned boot watchdog.
 #
 # The harness extracts only the production watchdog functions and supplies

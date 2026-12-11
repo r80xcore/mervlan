@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=RECOVERY UPDATE CORE
 # Process-boundary durable maintenance-recovery contract.
 
 set -u

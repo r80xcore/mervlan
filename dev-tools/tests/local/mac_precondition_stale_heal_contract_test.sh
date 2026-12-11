@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=MAC_SHIELD HEAL CORE
 # Regression reproduction: malformed canonical event ownership must block
 # automatic MAC-precondition self-healing.  A malformed owner is unknown, not
 # stale/absent; the temporary heal stub must therefore never be launched.

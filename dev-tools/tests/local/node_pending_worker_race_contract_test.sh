@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES CORE
 # Deterministic real-parent TERM coverage for the pool's pending-worker window.
 # The worker and process identities are local fakes only; no router action runs.
 set -u

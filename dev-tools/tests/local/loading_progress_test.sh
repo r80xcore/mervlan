@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE WEBUI
 # Isolated tests for settings/lib_progress.sh. This test writes only beneath
 # /tmp/mervlan_tmp/selftest.loading-progress.<pid>.
 

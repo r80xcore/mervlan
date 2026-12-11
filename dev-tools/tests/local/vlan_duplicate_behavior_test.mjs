@@ -1,3 +1,4 @@
+// GROUP=VLAN WEBUI
 // Focused browser-logic regression coverage for VLAN duplicate detection and
 // row-status behavior. This uses the functions from index.html with a minimal
 // DOM model, so it requires no browser or added dependency.

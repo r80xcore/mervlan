@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS CORE
 # Runtime R3 fault-injection fixture.  The setter and finalization snippets
 # are extracted verbatim from save_settings.sh; only JSON/log/sync operations
 # are stubbed so this test exercises the production transaction seam.

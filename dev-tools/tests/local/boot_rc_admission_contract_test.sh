@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=BOOT CORE
 # Offline contract coverage for the deliberately small boot RC admission layer.
 
 set -u

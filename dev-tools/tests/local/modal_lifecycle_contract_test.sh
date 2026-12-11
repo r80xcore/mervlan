@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=WEBUI
 # Browser-owned modal lifecycle source contract. This does not contact devices.
 
 set -eu

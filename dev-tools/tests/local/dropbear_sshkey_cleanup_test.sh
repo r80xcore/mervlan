@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SSH CORE WEBUI
 # Focused BusyBox regression coverage for dropbear_sshkey_gen.sh terminal
 # status handling.  The fixture owns an isolated action lock and progress
 # backend; no router, SSH, or live action is contacted.

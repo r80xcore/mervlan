@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS NODES
 # P1 deterministic contract: effective node-operation width, Save validation,
 # local-only Save classification, and Sync/Apply resolver wiring.
 

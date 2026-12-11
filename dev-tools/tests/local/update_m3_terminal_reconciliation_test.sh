@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE RECOVERY CORE
 # Host-only contracts for retained format-2 Recovery.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

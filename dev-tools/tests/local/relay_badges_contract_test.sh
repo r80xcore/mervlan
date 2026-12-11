@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=WEBUI
 # Source contract for presentation-only relay client badges.
 
 set -eu

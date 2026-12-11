@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES CORE MAC_SHIELD
 # Targeted lifecycle-closure contract for the shared node pool and MAC Shield.
 # The worker is real; only the handler, identity fixture paths, and Shield
 # device actions are local fakes. No router, SSH, or live action is contacted.

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE REPAIR RECOVERY CORE NODES
 # Real sequential manager, Repair, Update and cached Recovery on relocated
 # roots. Device-facing commands use fixture hooks and a configured NODE model.
 set -eu

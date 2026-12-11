@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=INSTALL UPDATE
 # Focused installer/update contract fixture for script modes and legacy
 # pre-correction installation classification.  All state is disposable.
 

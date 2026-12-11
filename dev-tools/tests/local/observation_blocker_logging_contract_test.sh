@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION WEBUI
 # Focused contract test for observation blocker and resume diagnostics.
 set -u
 

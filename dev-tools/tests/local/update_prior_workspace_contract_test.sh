@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=UPDATE CORE
 # Prior Update workspaces are retained until inspected; this test executes the
 # production classifier under Dash and BusyBox ash with isolated tmp roots.
 set -eu

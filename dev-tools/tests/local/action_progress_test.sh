@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE WEBUI
 # Isolated tests for settings/lib_action_progress.sh. This test writes only
 # beneath /tmp/mervlan_tmp/selftest.action-progress.<pid>.
 

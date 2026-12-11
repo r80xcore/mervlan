@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES CORE
 # Structural contract for Execute Nodes' no-node/full manager lifecycle.
 
 set -u

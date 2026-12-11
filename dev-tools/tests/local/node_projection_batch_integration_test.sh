@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=NODES SETTINGS
 # Focused M1c-B NODE Settings Projection batch-integration tests.
 # Exercises mnj_prepare_node_settings() in settings/lib_node_jobs.sh under Dash
 # and host BusyBox ash without relying on host-only utilities (no command,

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS
 # Focused local contract test for the durable settings-convergence state.
 # The harness is isolated and never contacts a router or sources state data.
 

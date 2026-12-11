@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=SETTINGS CORE
 # Local JSON publisher regression contract. Uses jq as an independent reader.
 set -eu
 

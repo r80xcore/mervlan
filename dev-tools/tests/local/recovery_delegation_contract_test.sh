@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=RECOVERY CORE
 # Standalone Recovery authenticated-child delegation contract.
 
 set -u

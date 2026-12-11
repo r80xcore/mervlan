@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HARDWARE SETTINGS
 # Focused M1c-A Hardware Probe batch-integration runtime tests.
 # Exercises the real functions/hw_probe.sh end-to-end inside an isolated
 # disposable workspace under Dash or host BusyBox ash without relying on

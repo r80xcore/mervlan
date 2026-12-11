@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=OBSERVATION NODES CORE
 # Deterministic Client Collection integration contract for the bounded node
 # pool.  The real collector and, for the marker cases, its parent-side result
 # checks run against isolated fixture libraries; no router or SSH is contacted.

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=CORE WEBUI
 # Runtime M-06 contract: failed child-context export must launch no worker.
 
 set -u

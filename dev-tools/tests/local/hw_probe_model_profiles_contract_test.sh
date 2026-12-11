@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=HARDWARE
 # Keep supported hardware profiles authoritative and separate from candidates.
 set -eu
 

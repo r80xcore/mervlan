@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// GROUP=RECOVERY WEBUI
 // Behavioral contract for the GUI maintenance archive-action transport.
 // The frontend functions and the handler parser/decoder are loaded from the
 // production sources; the final worker dispatch is a local recording stub.

@@ -1,4 +1,5 @@
 #!/bin/sh
+# GROUP=REPAIR HEAL CORE
 # Isolated runtime contract for the Heal/Manager maintenance admission race.
 # It executes the exact production lock-admission and cleanup functions with
 # synthetic locks; no router commands or production state are accessed.
