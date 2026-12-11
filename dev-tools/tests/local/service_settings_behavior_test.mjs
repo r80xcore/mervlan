@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // GROUP=SETTINGS WEBUI NODES
 // Behavioral Settings-modal transaction and convergence observer contract.
-// Runs production pure helpers from www/index.html in a private VM only.
+// Runs production Settings code from www/index.html in a private VM only.
 
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -17,13 +17,14 @@ function fail(message) {
   process.exit(1);
 }
 function pass(message) { console.log(`PASS: ${message}`); }
-function expect(value, message) { if (!value) fail(message); }
-function equal(actual, expected, message) { if (actual !== expected) fail(`${message}: expected ${expected}, got ${actual}`); }
+let assertions = 0;
+function expect(value, message) { assertions++; if (!value) fail(message); }
+function equal(actual, expected, message) { expect(actual === expected, `${message}: expected ${expected}, got ${actual}`); }
 
 function extractFunction(name) {
   const start = source.indexOf(`function ${name}(`);
   if (start < 0) fail(`production helper missing: ${name}`);
-  const brace = source.indexOf('{', start);
+  const brace = source.indexOf(') {', start) + 2;
   let depth = 0;
   for (let i = brace; i < source.length; i++) {
     if (source[i] === '{') depth++;
@@ -195,6 +196,167 @@ equal(context.describeServiceSyncProgress({ state: 'complete', message: 'Synchro
 equal(context.describeServiceSyncProgress({ state: 'failed', message: 'Synchronization failed' }), null, 'loader failure is left to durable reconciliation truth');
 pass('loader progress is mirrored without becoming convergence authority');
 
+function transactionRow() {
+  const classes = new Set();
+  const row = { mutations: 0, get message() { return fields['.svc-transaction-message'].textContent; } };
+  const fields = Object.fromEntries(['label', 'message'].map(name => {
+    let text = '';
+    return [`.svc-transaction-${name}`, {
+      get textContent() { return text; },
+      set textContent(value) { row.mutations++; text = value; }
+    }];
+  }));
+  row.querySelector = selector => fields[selector];
+  row.classList = {
+    contains: key => classes.has(key),
+    add(...keys) { row.mutations++; keys.forEach(key => classes.add(key)); },
+    remove(...keys) { row.mutations++; keys.forEach(key => classes.delete(key)); },
+    toggle(key, enabled) { enabled ? this.add(key) : this.remove(key); }
+  };
+  return row;
+}
+
+const mainRow = transactionRow();
+const syncRow = transactionRow();
+const detailRow = transactionRow();
+const modal = { style: { display: 'block' } };
+const polls = [];
+const responses = [];
+const noop = () => {};
+let loader;
+let transport = true;
+Object.assign(context, {
+  document: { getElementById: id => ({
+    serviceSettingsModal: modal, svcTransactionSettings: mainRow,
+    svcTransactionAutoSync: syncRow, svcTransactionAutoSyncDetail: detailRow
+  })[id] },
+  window: { setTimeout: poll => polls.push(poll) },
+  fetchServiceConvergenceStatus: () => new Promise(resolve => responses.push(resolve)),
+  actionLocks: new Set(), appendCliText: noop, releaseModalCentering: noop,
+  releaseAnchoredModal: noop, syncInfoLatchVisibility: noop, scheduleHostIframeResize: noop,
+  queueServiceAction: (_action, options) => {
+    let finish;
+    const completion = new Promise(resolve => { finish = resolve; });
+    loader = { progress: options.loadingOptions.onProgress, finish };
+    options.afterSubmit({ completion });
+    return transport;
+  }
+});
+vm.runInContext(source.slice(source.indexOf('let _svcSnapshot ='), source.indexOf('// Last successful status check result')), context);
+[
+  'setServiceTransactionRow', 'setServiceTransactionRows', 'setServiceTransactionStatus',
+  'setServiceConvergenceStatus', 'stopServiceConvergenceObservation', 'observeServiceConvergence',
+  'mirrorServiceAutoSyncProgress', 'closeServiceSettingsModal'
+].forEach(name => vm.runInContext(extractFunction(name), context));
+vm.runInContext('async ' + extractFunction('queueAutomaticNodeSettingsSync'), context);
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const respond = async status => {
+  responses.shift()(context.parseServiceConvergenceStatus(status));
+  await settle();
+};
+const startLoader = generation => context.queueAutomaticNodeSettingsSync({ automatic: true, checkNodes: false, convergenceGeneration: generation });
+const nextPoll = () => polls.shift()();
+const visible = row => row.classList.contains('is-visible');
+
+context.observeServiceConvergence(7, { publicFailure: true });
+await startLoader(7);
+await respond(running);
+const primary = syncRow.message;
+const primaryMutations = syncRow.mutations;
+const mainMutations = mainRow.mutations;
+loader.progress({ state: 'running', message: 'Synchronizing NODE1…' });
+equal(syncRow.message, primary, 'loader progress never replaces the authoritative Auto-sync message');
+expect(visible(detailRow) && detailRow.message === 'Synchronizing NODE1…', 'detail is visible below Auto-sync');
+expect(/id="svcTransactionAutoSync"[\s\S]*?<\/div>\s*<div id="svcTransactionAutoSyncDetail" class="svc-transaction-row"/.test(source), 'HTML places the detail directly below Auto-sync with existing row styling');
+nextPoll();
+expect(visible(syncRow) && visible(detailRow) && syncRow.message === primary, 'in-flight poll preserves both rows');
+await respond(running);
+loader.progress({ state: 'running', message: 'Synchronizing NODE2…' });
+equal(detailRow.message, 'Synchronizing NODE2…', 'loader detail updates independently across observer responses');
+const detailMutations = detailRow.mutations;
+loader.progress({ state: 'running', message: 'Synchronizing NODE2…' });
+equal(detailRow.mutations, detailMutations, 'identical detail does not touch the DOM');
+equal(syncRow.mutations, primaryMutations, 'unchanged primary text, visibility and activity classes are undisturbed');
+equal(mainRow.mutations, mainMutations, 'unchanged MAIN row is undisturbed');
+expect(mainRow.classList.contains('is-warning') && mainRow.message.includes('publication warning'), 'progress retains the MAIN publication warning');
+
+for (const [status, message] of [[retry, 'retry'], [blocked, 'trust'], [paused, 'Disabled'], [null, 'unavailable']]) {
+  nextPoll();
+  await respond(status);
+  loader.progress({ state: 'running', message: 'Obsolete node progress' });
+  expect(syncRow.classList.contains('is-warning') && syncRow.message.includes(message) && !visible(detailRow), `${message} supersedes obsolete detail`);
+}
+nextPoll();
+await respond(running);
+loader.progress({ state: 'running', message: 'Finishing node sync' });
+loader.finish({ state: 'complete' });
+await settle();
+expect(syncRow.classList.contains('is-info') && !visible(detailRow), 'loader completion clears detail while durable verification is in flight');
+await respond(verified);
+loader.progress({ state: 'running', message: 'Late progress' });
+expect(syncRow.classList.contains('is-success') && syncRow.message.includes('synchronized') && !visible(detailRow), 'verified completion supersedes previous progress');
+expect(mainRow.classList.contains('is-warning'), 'verified node completion retains the MAIN publication warning');
+await nextPoll(); // Stale timer replaced by the loader completion wake-up.
+
+context.observeServiceConvergence(7);
+await startLoader(7);
+const olderLoader = loader;
+await respond(running);
+olderLoader.progress({ state: 'running', message: 'Generation 7 detail' });
+nextPoll();
+await respond({ ...running, generation: 8 });
+olderLoader.progress({ state: 'running', message: 'Late generation 7' });
+olderLoader.finish({ state: 'complete' });
+await settle();
+expect(syncRow.message.includes('newer') && !visible(detailRow) && responses.length === 0, 'older progress and completion cannot reclaim a superseded generation');
+
+await startLoader(8);
+nextPoll();
+await respond({ ...running, generation: 8 });
+loader.progress({ state: 'running', message: 'Generation 8 detail' });
+expect(visible(detailRow), 'detail is active immediately before close');
+nextPoll();
+context.closeServiceSettingsModal();
+loader.progress({ state: 'running', message: 'Closed modal progress' });
+expect(!visible(detailRow), 'closing the modal clears progress detail');
+modal.style.display = 'block';
+context.setServiceTransactionStatus('Settings loaded.');
+context.observeServiceConvergence();
+await respond({ ...verified, generation: 8 }); // Outstanding poll from the closed modal.
+expect(mainRow.message === 'Settings loaded.' && !visible(syncRow), 'closed modal poll cannot overwrite the reopened modal');
+await respond({ ...running, generation: 8 });
+loader.progress({ state: 'running', message: 'Prior modal progress' });
+loader.finish({ state: 'complete' });
+await settle();
+expect(syncRow.message === primary && !visible(detailRow) && responses.length === 0, 'prior modal callbacks cannot reclaim even the same generation after reopen');
+
+await startLoader(8);
+loader.progress({ state: 'running', message: 'Current modal progress' });
+nextPoll();
+await respond({ ...verified, generation: 8 });
+loader.progress({ state: 'running', message: 'Stale after verification' });
+loader.finish({ state: 'complete' });
+await settle();
+expect(syncRow.classList.contains('is-success') && !visible(detailRow) && responses.length === 0,
+  'durable verification clears detail and rejects even a live loader’s late callbacks');
+
+context.stopServiceConvergenceObservation();
+context.setServiceTransactionStatus('Saving settings…');
+let finishTransport;
+transport = new Promise(resolve => { finishTransport = resolve; });
+const handoff = context.queueAutomaticNodeSettingsSync({
+  automatic: true, checkNodes: false, settingsModal: true, convergenceGeneration: 9, publicFailure: true
+});
+equal(responses.length, 1, 'Settings Save starts durable observation before Sync transport settles');
+await respond({ ...pending, generation: 9 });
+loader.progress({ state: 'starting', message: 'Preparing node sync' });
+expect(syncRow.message.includes('pending') && visible(detailRow) && mainRow.classList.contains('is-warning'),
+  'embedded progress and MAIN publication warning are visible during the Save-to-Sync handoff');
+finishTransport(true);
+await handoff;
+pass('Settings presentation keeps durable state and loader detail independent across polls and modal lifecycles');
+
 const noNodes = context.serviceSettingsAutoSyncPrerequisites({ SSH_KEYS_INSTALLED: '1' });
 expect(!noNodes.ready && noNodes.message.includes('No nodes'), 'no nodes preserves Auto-sync prerequisite');
 const noKeys = context.serviceSettingsAutoSyncPrerequisites({ NODE1: '192.0.2.10' });
@@ -212,4 +374,4 @@ pass('local-only and paused Save outcomes remain truthful');
 expect(!source.includes("transactionWarnings.length ? transactionWarnings.join(' ') : 'Settings Saved!'"), 'modal no longer overwrites convergence state with generic success');
 expect(source.includes('stopServiceConvergenceObservation();'), 'modal close stops only its observer');
 expect(source.includes('Browser auto-sync accelerator did not start; observing backend convergence.'), 'browser/boundary race is not reported as node failure');
-console.log('SERVICE_SETTINGS_BEHAVIOR_OK');
+console.log(`SERVICE_SETTINGS_BEHAVIOR_OK (${assertions} assertions)`);

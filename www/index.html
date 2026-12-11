@@ -2488,6 +2488,10 @@
             <span class="svc-transaction-activity" aria-hidden="true"></span>
             <span class="svc-transaction-message"></span>
           </div>
+          <div id="svcTransactionAutoSyncDetail" class="svc-transaction-row">
+            <span class="svc-transaction-label">Progress</span>
+            <span class="svc-transaction-message"></span>
+          </div>
         </div>
 
         <!-- Developer Tools is intentionally outside the Settings definitions and
@@ -10227,17 +10231,22 @@
       function setServiceTransactionRow(id, row = null) {
         const el = document.getElementById(id);
         if (!el) return;
-        const visible = !!(row && row.message);
-        el.classList.remove('is-visible', 'is-info', 'is-success', 'is-warning', 'is-error');
-        if (!visible) return;
-        const allowed = new Set(['info', 'success', 'warning', 'error']);
-        const state = allowed.has(row.state) ? row.state : '';
-        const label = el.querySelector('.svc-transaction-label');
         const message = el.querySelector('.svc-transaction-message');
-        if (label) label.textContent = row.label || '';
-        if (message) message.textContent = row.message;
-        el.classList.add('is-visible');
-        if (state) el.classList.add('is-' + state);
+        if (!row?.message) {
+          if (el.classList.contains('is-visible')) el.classList.remove('is-visible');
+          if (message?.textContent) message.textContent = '';
+          return;
+        }
+        const label = el.querySelector('.svc-transaction-label');
+        const labelText = row.label || '';
+        if (label && label.textContent !== labelText) label.textContent = labelText;
+        if (message && message.textContent !== row.message) message.textContent = row.message;
+        for (const state of ['info', 'success', 'warning', 'error']) {
+          const className = 'is-' + state;
+          const enabled = row.state === state;
+          if (el.classList.contains(className) !== enabled) el.classList.toggle(className, enabled);
+        }
+        if (!el.classList.contains('is-visible')) el.classList.add('is-visible');
       }
 
       function setServiceTransactionRows(settings = null, autoSync = null) {
@@ -10247,6 +10256,8 @@
 
       function setServiceTransactionStatus(message, state = '') {
         setServiceTransactionRows(message ? { label: 'Status', message, state } : null, null);
+        if (_svcConvergenceObservation) _svcConvergenceObservation.progressActive = false;
+        setServiceTransactionRow('svcTransactionAutoSyncDetail');
       }
 
       function describeServiceConvergenceSettings(publicFailure = false) {
@@ -10373,6 +10384,7 @@
       function stopServiceConvergenceObservation() {
         _svcConvergenceObservationSequence++;
         _svcConvergenceObservation = null;
+        setServiceTransactionRow('svcTransactionAutoSyncDetail');
       }
 
       function observeServiceConvergence(generation = 0, options = {}) {
@@ -10380,22 +10392,26 @@
         if (!modal || modal.style.display === 'none') return;
         const token = ++_svcConvergenceObservationSequence;
         const expected = Number.isInteger(Number(generation)) && Number(generation) > 0 ? Number(generation) : 0;
-        const retainedWarning = _svcConvergenceObservation && _svcConvergenceObservation.generation === expected &&
-          _svcConvergenceObservation.publicFailure === true;
-        _svcConvergenceObservation = { token, generation: expected, publicFailure: options.publicFailure === true || retainedWarning };
+        const previous = _svcConvergenceObservation?.generation === expected ? _svcConvergenceObservation : null;
+        const observation = _svcConvergenceObservation = {
+          token, generation: expected, terminal: false, progressActive: previous?.progressActive === true,
+          publicFailure: options.publicFailure === true || previous?.publicFailure === true
+        };
+        if (!previous) setServiceTransactionRow('svcTransactionAutoSyncDetail');
         const poll = async () => {
           if (token !== _svcConvergenceObservationSequence || modal.style.display === 'none') return;
           const status = await fetchServiceConvergenceStatus();
           if (token !== _svcConvergenceObservationSequence || modal.style.display === 'none') return;
-          const observedGeneration = adoptServiceConvergenceGeneration(
-            _svcConvergenceObservation?.generation || expected, status
-          );
-          if (_svcConvergenceObservation && observedGeneration) _svcConvergenceObservation.generation = observedGeneration;
+          const observedGeneration = adoptServiceConvergenceGeneration(observation.generation, status);
           const description = describeServiceConvergence(status, observedGeneration);
-          if (description.generation && _svcConvergenceObservation) _svcConvergenceObservation.generation = description.generation;
+          observation.generation = description.generation || observedGeneration;
+          observation.terminal = description.terminal;
+          observation.progressActive = status?.active === true && status.generation === observedGeneration &&
+            ['pending', 'queued', 'running'].includes(status.status);
+          if (!observation.progressActive) setServiceTransactionRow('svcTransactionAutoSyncDetail');
           if (!description.silent) {
             setServiceConvergenceStatus(description.message, description.state, {
-              publicFailure: _svcConvergenceObservation?.publicFailure === true
+              publicFailure: observation.publicFailure
             });
           }
           if (!description.terminal) window.setTimeout(poll, 1200);
@@ -10403,15 +10419,11 @@
         void poll();
       }
 
-      function mirrorServiceAutoSyncProgress(status, generation = 0, options = {}) {
+      function mirrorServiceAutoSyncProgress(status) {
         const modal = document.getElementById('serviceSettingsModal');
-        if (!modal || modal.style.display === 'none') return;
-        const expected = Number.isInteger(Number(generation)) && Number(generation) > 0 ? Number(generation) : 0;
-        if (_svcConvergenceObservation?.generation && expected && _svcConvergenceObservation.generation !== expected) return;
+        if (!modal || modal.style.display === 'none' || !_svcConvergenceObservation?.progressActive) return;
         const progress = describeServiceSyncProgress(status);
-        if (progress) setServiceConvergenceStatus(progress.message, progress.state, {
-          publicFailure: options.publicFailure === true || _svcConvergenceObservation?.publicFailure === true
-        });
+        if (progress) setServiceTransactionRow('svcTransactionAutoSyncDetail', { label: 'Progress', ...progress });
       }
 
       function describeServiceSaveResult(saveResult) {
@@ -10771,6 +10783,7 @@
           return;
         }
         setServiceSettingsBusy(true);
+        stopServiceConvergenceObservation();
         stopPolling();
         const transactionWarnings = [];
         let settingsSaveResult = null;
@@ -10827,7 +10840,7 @@
             // that separate warning into a false node-sync or reload failure.
             appendCliText('Settings saved on MAIN; public WebUI settings publication failed.\n', { scroll: 'force' });
           } else {
-            setServiceTransactionStatus('Refreshing settings…');
+            if (!_svcConvergenceObservation) setServiceTransactionStatus('Refreshing settings…');
             await refreshSettingsCacheFromDisk();
           }
           _svcSnapshot = captureServiceSettingsSnapshot();
@@ -10838,9 +10851,11 @@
           setServiceSettingsBusy(false);
           markSvcSettingsDirty();
           if (saveSummary.observe) {
-            observeServiceConvergence(saveSummary.generation, {
-              publicFailure: saveSummary.publicFailure
-            });
+            if (!_svcConvergenceObservation) {
+              observeServiceConvergence(saveSummary.generation, {
+                publicFailure: saveSummary.publicFailure
+              });
+            }
           } else if (transactionWarnings.length) {
             setServiceTransactionStatus(transactionWarnings.join(' '), 'warning');
           } else {
@@ -10850,6 +10865,7 @@
             appendCliText(transactionWarnings.join(' ') + '\n', { scroll: 'force' });
           }
         } catch (error) {
+          stopServiceConvergenceObservation();
           try { await refreshSettingsCacheFromDisk(); } catch (_) { }
           if (CURRENT_SETTINGS_CACHE) {
             _svcSnapshot = captureServiceSettingsSnapshot();
@@ -14340,6 +14356,7 @@
 
       async function queueAutomaticNodeSettingsSync(options = {}) {
         const automatic = options.automatic === true;
+        const settingsLoadSequence = _svcSettingsLoadSequence;
         const convergenceGeneration = Number.isInteger(Number(options.convergenceGeneration)) && Number(options.convergenceGeneration) > 0
           ? Number(options.convergenceGeneration) : 0;
         const actionDescription = options.description || (automatic
@@ -14372,12 +14389,17 @@
           appendCliText('Recovering a stale local settings-sync action lock.\n', { scroll: 'force' });
           releaseActionLock(syncAction);
         }
+        // The Settings Save has the durable generation before the accelerator's
+        // transport returns. Observe it while the embedded loader is active.
+        if (options.settingsModal && convergenceGeneration && settingsLoadSequence === _svcSettingsLoadSequence) {
+          observeServiceConvergence(convergenceGeneration, { publicFailure: options.publicFailure === true });
+        }
+        const matchesSettingsObservation = () => convergenceGeneration > 0 &&
+          settingsLoadSequence === _svcSettingsLoadSequence &&
+          _svcConvergenceObservation?.generation === convergenceGeneration && !_svcConvergenceObservation.terminal;
+        let progressFinished = false;
         const mirrorProgress = status => {
-          if (convergenceGeneration && typeof mirrorServiceAutoSyncProgress === 'function') {
-            mirrorServiceAutoSyncProgress(status, convergenceGeneration, {
-              publicFailure: options.publicFailure === true
-            });
-          }
+          if (!progressFinished && matchesSettingsObservation()) mirrorServiceAutoSyncProgress(status);
           if (typeof options.onProgress === 'function') options.onProgress(status);
         };
         return queueServiceAction(syncAction, {
@@ -14393,6 +14415,7 @@
             if (!loadingTask || !loadingTask.completion) return;
             void loadingTask.completion.then(terminal => {
               if (!terminal) return;
+              progressFinished = true;
               if (terminal.state === 'complete') {
                 appendCliText('Auto-sync settings to node(s) complete.\n', { scroll: 'force' });
               } else if (terminal.state === 'partial') {
@@ -14402,7 +14425,8 @@
               }
               // The loader terminal is only a prompt to inspect the durable marker;
               // it is not sufficient proof that the matching generation verified.
-              if (convergenceGeneration && typeof observeServiceConvergence === 'function') {
+              if (matchesSettingsObservation()) {
+                setServiceTransactionRow('svcTransactionAutoSyncDetail');
                 observeServiceConvergence(convergenceGeneration);
               }
             });
@@ -15590,6 +15614,7 @@
                 automatic: true,
                 announce: false,
                 checkNodes: false,
+                settingsModal: verificationScope === 'service',
                 convergenceGeneration: nodeSyncGeneration,
                 publicFailure: publicSettings === 'failed'
               });
