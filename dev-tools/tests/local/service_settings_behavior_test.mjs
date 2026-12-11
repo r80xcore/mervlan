@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // GROUP=SETTINGS WEBUI NODES
-// Behavioral Settings-modal transaction and convergence observer contract.
+// Behavioral Settings-modal presentation, transaction and convergence contract.
 // Runs production Settings code from www/index.html in a private VM only.
 
 import fs from 'node:fs';
@@ -374,4 +374,154 @@ pass('local-only and paused Save outcomes remain truthful');
 expect(!source.includes("transactionWarnings.length ? transactionWarnings.join(' ') : 'Settings Saved!'"), 'modal no longer overwrites convergence state with generic success');
 expect(source.includes('stopServiceConvergenceObservation();'), 'modal close stops only its observer');
 expect(source.includes('Browser auto-sync accelerator did not start; observing backend convergence.'), 'browser/boundary race is not reported as node failure');
+
+const settingsMarkup = source.slice(source.indexOf('<div id="serviceSettingsModal"'),
+  source.indexOf('<!-- ======== Development-only Developer Tools Modal'));
+const categories = [
+  ['Network behavior', ['svcToggleSTP', 'svcToggleENS']],
+  ['Boot &amp; Heal', ['svcToggleBoot', 'svcBootRcTimeout', 'svcTogglePause']],
+  ['Node synchronization', ['svcToggleAutoSync', 'svcNodeParallelismSelect']],
+  ['WebUI', ['svcClientRefreshSelect']],
+  ['Advanced &amp; diagnostics', ['svcToggleDryRun', 'svcToggleExperimental', 'svcTogglePersistentDebug']]
+];
+const sections = [...settingsMarkup.matchAll(/<h4 class="svc-settings-category">([^<]+)<\/h4>([\s\S]*?)(?=<h4|<!-- Service status)/g)];
+equal(sections.length, categories.length, 'all visible categories are present');
+const elements = { serviceSettingsModal: modal, svcSettingsApplyBtn: { disabled: true } };
+const helpButtons = [];
+for (const [index, [heading, ids]] of categories.entries()) {
+  const [, actualHeading, section] = sections[index];
+  equal(actualHeading, heading, 'category heading and order');
+  const controls = [...section.matchAll(/<(input|select)\b[^>]*\bid="([^"]+)"[^>]*>/g)];
+  equal(controls.map(control => control[2]).join(','), ids.join(','), `setting controls in ${heading}`);
+  for (const [tag, type, id] of controls) {
+    const expectedType = id.endsWith('Select') ? 'select' : id === 'svcBootRcTimeout' ? 'number' : 'checkbox';
+    equal(type === 'select' ? type : tag.match(/type="([^"]+)"/)?.[1], expectedType, `${id} retains its input type`);
+    expect(tag.includes('onchange="markSvcSettingsDirty()"'), `${id} retains the dirty-state handler`);
+    elements[id] = { dataset: {} };
+  }
+  const help = [...section.matchAll(/<button type="button" class="svc-help-icon" aria-label="Help for [^"]+"\s+aria-expanded="false" aria-controls="([^"]+)"\s+onclick="setServiceSettingsHelp\(this\)">/g)];
+  equal(help.map(button => button[1]).join(','), ids.map(id => id + 'Help').join(','), `accessible help buttons in ${heading}`);
+  for (const [, id] of help) {
+    expect(section.includes(`id="${id}" hidden>`), `${id} is collapsed in the initial markup`);
+    elements[id] = { hidden: true };
+    const attributes = { 'aria-controls': id, 'aria-expanded': 'false' };
+    helpButtons.push({
+      getAttribute: name => attributes[name],
+      setAttribute: (name, value) => { attributes[name] = value; }
+    });
+  }
+}
+expect(/id="svcNodeParallelismSelect"[\s\S]*?<option value="1">1<\/option>\s+<option value="2">2<\/option>\s+<option value="3">3<\/option>\s+<option value="4">4<\/option>\s+<option value="5">5<\/option>\s*<\/select>/.test(settingsMarkup), 'parallelism options are unchanged');
+expect(/id="svcClientRefreshSelect"[\s\S]*?<option value="0">OFF<\/option>\s+<option value="5">5m<\/option>\s+<option value="10">10m<\/option>\s+<option value="15">15m<\/option>\s+<option value="30">30m<\/option>\s+<option value="60">60m<\/option>\s*<\/select>/.test(settingsMarkup), 'client refresh options are unchanged');
+expect(settingsMarkup.includes('type="number" min="0" max="120" step="1"'), 'boot timeout bounds and step are unchanged');
+expect(settingsMarkup.includes('(Recommended)'), 'auto-sync retains its Recommended indicator');
+expect(/id="svcSettingsHelpAll"\s+onclick="setServiceSettingsHelp\(\)">Show all help<\/button>\s+<button class="modal__close"/.test(settingsMarkup), 'global help is in the header beside Close');
+expect(/id="svcToggleAutoSyncHelp" hidden>[\s\S]*?<\/span>\s+<span [^>]+id="svcToggleAutoSyncHint" role="status" hidden>/.test(settingsMarkup), 'warning is a sibling of the static auto-sync help');
+expect(/class="svc-settings-action-pair">\s+<button [^>]+id="svcSettingsApplyBtn"[\s\S]*?<button [^>]+id="svcSettingsCancelBtn"[\s\S]*?<\/div>\s+<div id="developmentSettingsSection" style="display:none;" aria-hidden="true">\s+<button type="button" class="button_gen" id="developerToolsBtn" onclick="showDeveloperToolsModal\(\)"\s+aria-label="Developer Tools" title="Developer Tools"/.test(settingsMarkup), 'dev gear is hidden initially and outside the centered action pair');
+
+const globalHelp = elements.svcSettingsHelpAll = { textContent: 'Show all help' };
+const warning = elements.svcToggleAutoSyncHint = { hidden: true, textContent: '' };
+const gear = elements.developmentSettingsSection = { style: { display: 'none' }, setAttribute(name, value) { this[name] = value; } };
+const autoSync = elements.svcToggleAutoSync;
+const devModal = elements.developerToolsModal = { style: { display: 'none' } };
+const readySettings = { NODE1: '192.0.2.10', SSH_KEYS_INSTALLED: '1' };
+let version = '0.53.29';
+let settingsRequests = 0;
+Object.assign(context, {
+  document: { getElementById: id => elements[id] },
+  CURRENT_SETTINGS_CACHE: readySettings,
+  ensureConfigViewForModal: noop, anchorModalToForm: noop, observeServiceConvergence: noop,
+  captureMainPageDraftSnapshot: noop, restoreMainPageDraftToCache: noop, refreshMainSaveNeededState: noop,
+  loadSettings: async () => { settingsRequests++; return true; },
+  getIndexHtmlVersion: () => version,
+  setDeveloperToolsModalVisible: visible => { devModal.style.display = visible ? 'flex' : 'none'; },
+  updateDeveloperSelftestCommand: noop, refreshDeveloperSnapshot: noop
+});
+modal.querySelectorAll = selector => selector === '.svc-help-icon' ? helpButtons : [];
+modal.style.display = 'none';
+vm.runInContext(source.slice(source.indexOf('const SERVICE_SETTINGS_DEFINITIONS ='), source.indexOf('let _svcSnapshot =')), context);
+vm.runInContext('let _svcLastStatusData = null, _developerToolsOperation = null, _developerToolsSettingsDraft = null;', context);
+[
+  'getServiceSettingValue', 'writeServiceSettingControl', 'syncServiceSettingsControls',
+  'readServiceSettingsControls', 'captureServiceSettingsSnapshot', 'calculateServiceSettingsChanges',
+  'markSvcSettingsDirty', 'setServiceSettingsBusy', 'setServiceSettingsLoadState', 'setServiceSettingsHelp',
+  'isDeveloperToolsBuild', 'updateDeveloperToolsVisibility', 'captureDeveloperSettingsDraft',
+  'restoreDeveloperSettingsDraft', 'showDeveloperToolsModal', 'closeDeveloperToolsModal', 'backToSettingsFromDeveloperTools'
+].forEach(name => vm.runInContext(extractFunction(name), context));
+vm.runInContext('async ' + extractFunction('showServiceSettingsModal'), context);
+
+function expectHelp(indices, label, message) {
+  expect(helpButtons.every((button, index) => {
+    const shown = indices.includes(index);
+    return elements[button.getAttribute('aria-controls')].hidden === !shown &&
+      button.getAttribute('aria-expanded') === String(shown);
+  }), message);
+  equal(globalHelp.textContent, label, 'global action matches individual visibility');
+}
+const allHelp = helpButtons.map((_, index) => index);
+const opening = context.showServiceSettingsModal();
+expectHelp([], 'Show all help', 'fresh open begins collapsed during the load');
+context.setServiceSettingsHelp(helpButtons[0]);
+await Promise.all([opening, context.showServiceSettingsModal()]);
+equal(settingsRequests, 1, 'repeated open during loading stays single-flight');
+expectHelp([0], 'Show all help', 'repeated open and load completion preserve expanded help');
+context.setServiceSettingsHelp(helpButtons[1]);
+expectHelp([0, 1], 'Show all help', 'multiple individual explanations remain open');
+context.setServiceSettingsHelp(helpButtons[0]);
+expectHelp([1], 'Show all help', 'an individual explanation collapses independently');
+await context.showServiceSettingsModal();
+expectHelp([1], 'Show all help', 'repeating open after loading preserves help');
+context.setServiceSettingsHelp();
+expectHelp(allHelp, 'Hide all help', 'global Show all expands every explanation from a mixed state');
+context.setServiceSettingsHelp(helpButtons[0]);
+expectHelp(allHelp.slice(1), 'Show all help', 'collapsing one from all-expanded restores Show all');
+context.setServiceSettingsHelp(helpButtons[0]);
+expectHelp(allHelp, 'Hide all help', 'individually expanding the last item restores Hide all');
+context.setServiceSettingsHelp();
+expectHelp([], 'Show all help', 'global Hide all collapses every explanation');
+context.markSvcSettingsDirty();
+expect(elements.svcSettingsApplyBtn.disabled, 'help interactions leave Apply clean and controls equal to the saved snapshot');
+
+for (const [settings, trust, message] of [
+  [{}, [], 'No nodes are configured'],
+  [{ NODE1: '192.0.2.10' }, [], 'SSH keys are not installed'],
+  [readySettings, ['NODE1'], 'Configured node host keys are not verified']
+]) {
+  context.sshTrustRegistryNeeds = trust;
+  context.syncServiceSettingsControls({ ...settings, AUTO_SYNC_SETTINGS: '1' });
+  expect(!warning.hidden && warning.textContent.includes(message), `collapsed help leaves warning visible: ${message}`);
+  expect(autoSync.disabled && !autoSync.checked, 'prerequisites still disable and uncheck auto-sync');
+  equal(context.readServiceSettingsControls().AUTO_SYNC_SETTINGS, '1', 'disabled auto-sync preserves the saved value');
+  context.setServiceSettingsHelp();
+  expect(!warning.hidden && warning.textContent.includes(message), 'global expand leaves the warning visible');
+  context.setServiceSettingsHelp();
+  expect(!warning.hidden && elements.svcToggleAutoSyncHelp.hidden, 'global collapse keeps the warning visible');
+}
+context.sshTrustRegistryNeeds = [];
+context.setServiceSettingsHelp(helpButtons[0]);
+context.syncServiceSettingsControls(readySettings);
+expect(warning.hidden && !warning.textContent && !autoSync.disabled && autoSync.checked, 'ready prerequisites clear the warning and restore auto-sync');
+expectHelp([0], 'Show all help', 'a prerequisite refresh preserves individual help');
+context.closeServiceSettingsModal();
+await context.showServiceSettingsModal();
+expectHelp([], 'Show all help', 'closing and reopening restores the compact default');
+
+for (const stable of ['0.53.29', '0.53.29-dev-extra', '0.53.29-DEV', '']) {
+  version = stable;
+  equal(context.showDeveloperToolsModal(), false, `Developer Tools rejects "${stable}"`);
+  expect(gear.style.display === 'none' && gear['aria-hidden'] === 'true' && devModal.style.display === 'none', 'stable builds fully hide the gear');
+}
+version = '0.53.29-dev';
+expect(context.updateDeveloperToolsVisibility() && gear.style.display === '' && gear['aria-hidden'] === 'false', 'exact -dev suffix reveals the gear');
+elements.svcToggleSTP.checked = true;
+context.markSvcSettingsDirty();
+context.setServiceSettingsHelp();
+expect(!elements.svcSettingsApplyBtn.disabled, 'help leaves an already-dirty draft eligible to Apply');
+expect(context.showDeveloperToolsModal() && devModal.style.display === 'flex' && modal.style.display === 'none', 'gear action opens Developer Tools from Settings');
+expect(context.backToSettingsFromDeveloperTools(), 'Developer Tools can return to Settings');
+await settle();
+expect(elements.svcToggleSTP.checked && !elements.svcSettingsApplyBtn.disabled, 'Developer Tools Back restores unsaved Settings');
+expectHelp([], 'Show all help', 'returning from Developer Tools starts a fresh help session');
+pass('compact help, independent warnings and the Developer Tools gear preserve Settings behavior');
+
 console.log(`SERVICE_SETTINGS_BEHAVIOR_OK (${assertions} assertions)`);

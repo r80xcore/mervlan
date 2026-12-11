@@ -497,6 +497,10 @@
 
     #versionModal.version-modal--restore,
     #versionModal.version-modal--restore .backup-inventory-list,
+    #serviceSettingsModal .svc-settings-scroll,
+    #serviceSettingsModal .svc-status-detail,
+    #developerToolsModal .modal__body,
+    #developerToolsModal .dev-tools-output,
     .update-changelog-pre {
       scrollbar-width: thin;
       scrollbar-color: #569AC7 #1F2D35;
@@ -504,6 +508,10 @@
 
     #versionModal.version-modal--restore::-webkit-scrollbar,
     #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar,
+    #serviceSettingsModal .svc-settings-scroll::-webkit-scrollbar,
+    #serviceSettingsModal .svc-status-detail::-webkit-scrollbar,
+    #developerToolsModal .modal__body::-webkit-scrollbar,
+    #developerToolsModal .dev-tools-output::-webkit-scrollbar,
     .update-changelog-pre::-webkit-scrollbar {
       width: 10px;
       height: 10px;
@@ -511,12 +519,20 @@
 
     #versionModal.version-modal--restore::-webkit-scrollbar-track,
     #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-track,
+    #serviceSettingsModal .svc-settings-scroll::-webkit-scrollbar-track,
+    #serviceSettingsModal .svc-status-detail::-webkit-scrollbar-track,
+    #developerToolsModal .modal__body::-webkit-scrollbar-track,
+    #developerToolsModal .dev-tools-output::-webkit-scrollbar-track,
     .update-changelog-pre::-webkit-scrollbar-track {
       background: #1F2D35;
     }
 
     #versionModal.version-modal--restore::-webkit-scrollbar-thumb,
     #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-thumb,
+    #serviceSettingsModal .svc-settings-scroll::-webkit-scrollbar-thumb,
+    #serviceSettingsModal .svc-status-detail::-webkit-scrollbar-thumb,
+    #developerToolsModal .modal__body::-webkit-scrollbar-thumb,
+    #developerToolsModal .dev-tools-output::-webkit-scrollbar-thumb,
     .update-changelog-pre::-webkit-scrollbar-thumb {
       background: #569AC7;
       border-radius: 8px;
@@ -525,12 +541,20 @@
 
     #versionModal.version-modal--restore::-webkit-scrollbar-thumb:hover,
     #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-thumb:hover,
+    #serviceSettingsModal .svc-settings-scroll::-webkit-scrollbar-thumb:hover,
+    #serviceSettingsModal .svc-status-detail::-webkit-scrollbar-thumb:hover,
+    #developerToolsModal .modal__body::-webkit-scrollbar-thumb:hover,
+    #developerToolsModal .dev-tools-output::-webkit-scrollbar-thumb:hover,
     .update-changelog-pre::-webkit-scrollbar-thumb:hover {
       background: #77A5C6;
     }
 
     #versionModal.version-modal--restore::-webkit-scrollbar-corner,
     #versionModal.version-modal--restore .backup-inventory-list::-webkit-scrollbar-corner,
+    #serviceSettingsModal .svc-settings-scroll::-webkit-scrollbar-corner,
+    #serviceSettingsModal .svc-status-detail::-webkit-scrollbar-corner,
+    #developerToolsModal .modal__body::-webkit-scrollbar-corner,
+    #developerToolsModal .dev-tools-output::-webkit-scrollbar-corner,
     .update-changelog-pre::-webkit-scrollbar-corner {
       background: #1F2D35;
     }
@@ -2114,17 +2138,81 @@
       }
 
       /* ---- modal rows ---- */
+      #serviceSettingsModal {
+        flex-direction: column;
+      }
+
+      #serviceSettingsModal > .modal__header,
+      #serviceSettingsModal > .svc-settings-feedback,
+      #serviceSettingsModal > .modal__actions {
+        flex: none;
+      }
+
+      #serviceSettingsModal > .svc-settings-scroll {
+        flex: 1 1 0;
+        min-height: 0;
+        margin-bottom: 0;
+        padding-inline: 4px;
+        overflow-y: auto;
+        scrollbar-gutter: stable;
+      }
+
+      #serviceSettingsModal .modal__header {
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+
+      #serviceSettingsModal .modal__close {
+        flex-shrink: 0;
+      }
+
+      #serviceSettingsModal .svc-help-all {
+        white-space: nowrap;
+      }
+
+      @media (max-width: 320px) {
+        #serviceSettingsModal {
+          padding-inline: 12px;
+        }
+      }
+
+      #serviceSettingsModal .merv-toggle__track {
+        inset: 2px 3px;
+      }
+
+      #serviceSettingsModal .merv-toggle__track::before {
+        width: 16px;
+        height: 16px;
+        left: 2px;
+        bottom: 2px;
+      }
+
+      #serviceSettingsModal .merv-toggle input:checked+.merv-toggle__track::before {
+        transform: translateX(18px);
+      }
+
+      #serviceSettingsModal .input_option {
+        box-sizing: border-box;
+        height: 20px;
+        max-width: 45%;
+        padding-block: 0;
+        line-height: normal;
+      }
+
+      .svc-settings-category {
+        margin: 8px 0 0;
+        color: #91c9ef;
+        font-size: 0.9em;
+        border-bottom: 1px solid rgba(108, 186, 245, 0.25);
+      }
+
       .svc-settings-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 16px;
-        padding: 11px 0;
+        gap: 8px;
+        padding: 4px 0;
         border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-      }
-
-      .svc-settings-row:last-of-type {
-        border-bottom: none;
       }
 
       .svc-settings-label {
@@ -2140,8 +2228,96 @@
 
       .svc-settings-hint {
         font-size: 0.81em;
-        color: #777;
+        color: #c1ccd8;
         line-height: 1.35;
+      }
+
+      .svc-settings-warning {
+        color: #ffb432;
+      }
+
+      .svc-help-icon,
+      .svc-help-all {
+        color: #c1ccd8;
+        background: transparent;
+        border: 1px solid #6b879b;
+        cursor: pointer;
+      }
+
+      #serviceSettingsModal .svc-help-icon {
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        margin-left: 4px;
+        border: 3px solid transparent;
+        border-radius: 50%;
+        background-clip: padding-box;
+        box-shadow: inset 0 0 0 1px #6b879b;
+        vertical-align: middle;
+        font: bold 11px/1 Georgia, serif;
+      }
+
+      #serviceSettingsModal .svc-help-icon[aria-expanded="true"] {
+        background-color: rgba(108, 186, 245, 0.16);
+        box-shadow: inset 0 0 0 1px #91c9ef;
+        color: #fff;
+      }
+
+      .svc-help-all {
+        margin-left: auto;
+        min-height: 28px;
+        padding: 3px 8px;
+        border-radius: 4px;
+        font: inherit;
+        font-size: 12px;
+      }
+
+      .svc-help-icon:focus-visible,
+      .svc-help-all:focus-visible,
+      #serviceSettingsModal .merv-toggle input:focus-visible+.merv-toggle__track,
+      #developerToolsBtn:focus-visible {
+        outline: 2px solid #91c9ef;
+        outline-offset: 2px;
+      }
+
+      .svc-settings-actions {
+        display: grid;
+        justify-items: center;
+        grid-template-columns: minmax(0, 1fr);
+        position: relative;
+        container-type: inline-size;
+      }
+
+      .svc-settings-action-pair {
+        display: flex;
+        gap: 12px;
+        max-width: 100%;
+      }
+
+      .svc-settings-action-pair .button_gen {
+        width: 122px;
+        min-width: 0;
+      }
+
+      #developmentSettingsSection {
+        justify-self: end;
+      }
+
+      #developerToolsBtn {
+        width: 33px;
+        min-width: 0;
+        padding: 0;
+        border: 1px solid #6b879b;
+        font-size: 17px;
+      }
+
+      /* 256px for the pair, plus equal clearance for the 33px gear and 12px gap. */
+      @container (min-width: 346px) {
+        #developmentSettingsSection {
+          position: absolute;
+          right: 0;
+          top: 0;
+        }
       }
 
       /* ---- status bar and detail panel ---- */
@@ -2184,6 +2360,11 @@
         background: rgba(108, 186, 245, 0.04);
         border: 1px solid rgba(108, 186, 245, 0.10);
         border-radius: 4px;
+      }
+
+      #serviceSettingsModal .svc-status-detail {
+        max-height: 7em;
+        overflow-y: auto;
       }
 
       .svc-status-ts {
@@ -2315,15 +2496,21 @@
     <div id="serviceSettingsModal" class="modal" style="display:none;">
       <div class="modal__header">
         <h3 class="modal__title">Settings</h3>
+        <button type="button" class="svc-help-all" id="svcSettingsHelpAll"
+          onclick="setServiceSettingsHelp()">Show all help</button>
         <button class="modal__close" onclick="closeServiceSettingsModal()">&#x2715;</button>
       </div>
-      <div class="modal__body">
+      <div class="modal__body svc-settings-scroll">
 
-        <!-- STP -->
+        <h4 class="svc-settings-category">Network behavior</h4>
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Enable STP</span>
-            <span class="svc-settings-hint">Spanning Tree Protocol with deterministic bridge MACs</span>
+            <span>Enable STP
+              <button type="button" class="svc-help-icon" aria-label="Help for Enable STP"
+                aria-expanded="false" aria-controls="svcToggleSTPHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcToggleSTPHelp" hidden>Spanning Tree Protocol with deterministic bridge MACs</span>
           </div>
           <label class="merv-toggle" title="Enable or disable STP">
             <input type="checkbox" id="svcToggleSTP" onchange="markSvcSettingsDirty()">
@@ -2331,23 +2518,14 @@
           </label>
         </div>
 
-        <!-- Dry Run -->
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Dry Run</span>
-            <span class="svc-settings-hint">Simulate only — no changes applied to the router</span>
-          </div>
-          <label class="merv-toggle" title="Enable or disable dry run mode">
-            <input type="checkbox" id="svcToggleDryRun" onchange="markSvcSettingsDirty()">
-            <span class="merv-toggle__track"></span>
-          </label>
-        </div>
-
-        <!-- ENS -->
-        <div class="svc-settings-row">
-          <div class="svc-settings-label">
-            <span>Enable Native SSID (ENS)</span>
-            <span class="svc-settings-hint">Tag native SSIDs. Off by default — may break tagging on some devices. Use
+            <span>Enable Native SSID (ENS)
+              <button type="button" class="svc-help-icon" aria-label="Help for Enable Native SSID (ENS)"
+                aria-expanded="false" aria-controls="svcToggleENSHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcToggleENSHelp" hidden>Tag native SSIDs. Off by default — may break tagging on some devices. Use
               Guest SSIDs instead.</span>
           </div>
           <label class="merv-toggle" title="Enable or disable native SSID tagging">
@@ -2356,11 +2534,15 @@
           </label>
         </div>
 
-        <!-- Apply on Boot -->
+        <h4 class="svc-settings-category">Boot &amp; Heal</h4>
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Apply on Boot</span>
-            <span class="svc-settings-hint">Run MerVLAN automatically at router startup and enable the cron health
+            <span>Apply on Boot
+              <button type="button" class="svc-help-icon" aria-label="Help for Apply on Boot"
+                aria-expanded="false" aria-controls="svcToggleBootHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcToggleBootHelp" hidden>Run MerVLAN automatically at router startup and enable the cron health
               check</span>
           </div>
           <label class="merv-toggle" title="Enable or disable MerVLAN auto-start on boot">
@@ -2369,13 +2551,48 @@
           </label>
         </div>
 
-        <!-- Automatically Sync Settings to Nodes -->
+        <div class="svc-settings-row">
+          <div class="svc-settings-label">
+            <span>Boot RC timeout
+              <button type="button" class="svc-help-icon" aria-label="Help for Boot RC timeout"
+                aria-expanded="false" aria-controls="svcBootRcTimeoutHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcBootRcTimeoutHelp" hidden>Maximum time for each ASUS network-settle check during boot. Set to 0 to disable.</span>
+          </div>
+          <input id="svcBootRcTimeout" class="input_option" type="number" min="0" max="120" step="1"
+            onchange="markSvcSettingsDirty()" title="0 disables boot RC admission; otherwise use 5 to 120 seconds">
+        </div>
+
+        <div class="svc-settings-row">
+          <div class="svc-settings-label">
+            <span>Pause Event Reactions
+              <button type="button" class="svc-help-icon" aria-label="Help for Pause Event Reactions"
+                aria-expanded="false" aria-controls="svcTogglePauseHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcTogglePauseHelp" hidden>Suspend router-triggered rebuilds during bulk ASUS WiFi changes to avoid
+              repeated rebuilds. Not needed for single changes. Disable to resume normal operation. If nodes are used,
+              run a node sync whenever this setting is changed. Cleared automatically on reboot.</span>
+          </div>
+          <label class="merv-toggle" title="Pause router-event-driven rebuilds (UI buttons still work)">
+            <input type="checkbox" id="svcTogglePause" onchange="markSvcSettingsDirty()">
+            <span class="merv-toggle__track"></span>
+          </label>
+        </div>
+
+        <h4 class="svc-settings-category">Node synchronization</h4>
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Automatically sync settings to nodes <span
-                style="color:#4caf50;font-size:11px;font-weight:bold;margin-left:4px;">(Recommended)</span></span>
-            <span class="svc-settings-hint" id="svcToggleAutoSyncHint">Keep node settings.json updated automatically on
+                style="color:#4caf50;font-size:11px;font-weight:bold;margin-left:4px;">(Recommended)</span>
+              <button type="button" class="svc-help-icon" aria-label="Help for Automatically sync settings to nodes"
+                aria-expanded="false" aria-controls="svcToggleAutoSyncHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcToggleAutoSyncHelp" hidden>Keep node settings.json updated automatically on
               save. Requires configured nodes and SSH keys.</span>
+            <span class="svc-settings-hint svc-settings-warning" id="svcToggleAutoSyncHint" role="status" hidden></span>
           </div>
           <label class="merv-toggle" title="Automatically sync settings.json to nodes after save">
             <input type="checkbox" id="svcToggleAutoSync" onchange="markSvcSettingsDirty()">
@@ -2383,11 +2600,14 @@
           </label>
         </div>
 
-        <!-- Node operation parallelism -->
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Node operation parallelism</span>
-            <span class="svc-settings-hint">Maximum number of node operations allowed at once (1–5). Serial trust
+            <span>Node operation parallelism
+              <button type="button" class="svc-help-icon" aria-label="Help for Node operation parallelism"
+                aria-expanded="false" aria-controls="svcNodeParallelismSelectHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcNodeParallelismSelectHelp" hidden>Maximum number of node operations allowed at once (1–5). Serial trust
               preflight remains enforced.</span>
           </div>
           <select id="svcNodeParallelismSelect" class="input_option" onchange="markSvcSettingsDirty()"
@@ -2400,11 +2620,15 @@
           </select>
         </div>
 
-        <!-- Auto-refresh clients on page load -->
+        <h4 class="svc-settings-category">WebUI</h4>
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Auto-refresh clients on page load</span>
-            <span class="svc-settings-hint">Refresh the VLAN client list in the background after loading the page. OFF
+            <span>Auto-refresh clients on page load
+              <button type="button" class="svc-help-icon" aria-label="Help for Auto-refresh clients on page load"
+                aria-expanded="false" aria-controls="svcClientRefreshSelectHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcClientRefreshSelectHelp" hidden>Refresh the VLAN client list in the background after loading the page. OFF
               disables this completely.</span>
           </div>
           <select id="svcClientRefreshSelect" class="input_option" onchange="markSvcSettingsDirty()"
@@ -2418,35 +2642,30 @@
           </select>
         </div>
 
-        <!-- Boot RC timeout -->
+        <h4 class="svc-settings-category">Advanced &amp; diagnostics</h4>
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Boot RC timeout</span>
-            <span class="svc-settings-hint">Maximum time for each ASUS network-settle check during boot. Set to 0 to disable.</span>
+            <span>Dry Run
+              <button type="button" class="svc-help-icon" aria-label="Help for Dry Run"
+                aria-expanded="false" aria-controls="svcToggleDryRunHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcToggleDryRunHelp" hidden>Simulate only — no changes applied to the router</span>
           </div>
-          <input id="svcBootRcTimeout" class="input_option" type="number" min="0" max="120" step="1"
-            onchange="markSvcSettingsDirty()" title="0 disables boot RC admission; otherwise use 5 to 120 seconds">
-        </div>
-
-        <!-- Pause Event Reactions -->
-        <div class="svc-settings-row">
-          <div class="svc-settings-label">
-            <span>Pause Event Reactions</span>
-            <span class="svc-settings-hint">Suspend router-triggered rebuilds during bulk ASUS WiFi changes to avoid
-              repeated rebuilds. Not needed for single changes. Disable to resume normal operation. If nodes are used,
-              run a node sync whenever this setting is changed. Cleared automatically on reboot.</span>
-          </div>
-          <label class="merv-toggle" title="Pause router-event-driven rebuilds (UI buttons still work)">
-            <input type="checkbox" id="svcTogglePause" onchange="markSvcSettingsDirty()">
+          <label class="merv-toggle" title="Enable or disable dry run mode">
+            <input type="checkbox" id="svcToggleDryRun" onchange="markSvcSettingsDirty()">
             <span class="merv-toggle__track"></span>
           </label>
         </div>
 
-        <!-- Experimental Features -->
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Experimental Features</span>
-            <span class="svc-settings-hint">Enable new features that may not be stable. A Save is performed
+            <span>Experimental Features
+              <button type="button" class="svc-help-icon" aria-label="Help for Experimental Features"
+                aria-expanded="false" aria-controls="svcToggleExperimentalHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcToggleExperimentalHelp" hidden>Enable new features that may not be stable. A Save is performed
               automatically when applying.</span>
           </div>
           <label class="merv-toggle" title="Enable or disable experimental features">
@@ -2455,11 +2674,14 @@
           </label>
         </div>
 
-        <!-- Persistent WAN Native diagnostics (opt-in, bounded flash writes) -->
         <div class="svc-settings-row">
           <div class="svc-settings-label">
-            <span>Persistent WAN Native debug logging</span>
-            <span class="svc-settings-hint">Troubleshooting only: writes selected, bounded lifecycle breadcrumbs to
+            <span>Persistent WAN Native debug logging
+              <button type="button" class="svc-help-icon" aria-label="Help for Persistent WAN Native debug logging"
+                aria-expanded="false" aria-controls="svcTogglePersistentDebugHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcTogglePersistentDebugHelp" hidden>Troubleshooting only: writes selected, bounded lifecycle breadcrumbs to
               JFFS. Leave OFF during normal use.</span>
           </div>
           <label class="merv-toggle" title="Enable bounded persistent WAN Native diagnostic logging">
@@ -2468,6 +2690,8 @@
           </label>
         </div>
 
+      </div>
+      <div class="modal__body svc-settings-feedback">
         <!-- Service status (read-only) with refresh -->
         <div class="svc-settings-status">
           <span id="svcBootStatusLine" style="flex:1;">Boot service: —</span>
@@ -2494,25 +2718,18 @@
           </div>
         </div>
 
-        <!-- Developer Tools is intentionally outside the Settings definitions and
-           normal Save pipeline.  It is exposed only by the exact -dev build
-           marker after the page has initialized. -->
-        <div id="developmentSettingsSection" class="svc-settings-row dev-tools-settings-section" style="display:none;">
-          <div class="svc-settings-label">
-            <span>Development</span>
-            <span class="svc-settings-hint">Runtime diagnostics and one-shot developer testing tools.</span>
-          </div>
-          <button type="button" class="button_gen dev-tools-open-btn" id="developerToolsBtn"
-            onclick="showDeveloperToolsModal()" title="Open development diagnostics and selftests">Developer
-            Tools</button>
-        </div>
-
       </div>
-      <div class="modal__actions">
-        <button type="button" class="button_gen" id="svcSettingsApplyBtn" onclick="applyServiceSettings()"
-          disabled>Apply</button>
-        <button type="button" class="button_gen" id="svcSettingsCancelBtn"
-          onclick="closeServiceSettingsModal()">Cancel</button>
+      <div class="modal__actions svc-settings-actions">
+        <div class="svc-settings-action-pair">
+          <button type="button" class="button_gen" id="svcSettingsApplyBtn" onclick="applyServiceSettings()"
+            disabled>Apply</button>
+          <button type="button" class="button_gen" id="svcSettingsCancelBtn"
+            onclick="closeServiceSettingsModal()">Cancel</button>
+        </div>
+        <div id="developmentSettingsSection" style="display:none;" aria-hidden="true">
+          <button type="button" class="button_gen" id="developerToolsBtn" onclick="showDeveloperToolsModal()"
+            aria-label="Developer Tools" title="Developer Tools">&#x2699;&#xFE0E;</button>
+        </div>
       </div>
     </div>
 
@@ -2702,15 +2919,6 @@
         border-radius: 4px;
         padding: 7px;
         font: 0.76em/1.35 monospace;
-      }
-
-      .dev-tools-settings-section {
-        align-items: flex-start;
-      }
-
-      .dev-tools-open-btn {
-        flex: 0 0 auto;
-        white-space: nowrap;
       }
 
       @media (max-width: 480px) {
@@ -10137,21 +10345,21 @@
         });
 
         const autoSyncInput = document.getElementById('svcToggleAutoSync');
-        const autoSyncHint = document.getElementById('svcToggleAutoSyncHint');
+        const autoSyncWarning = document.getElementById('svcToggleAutoSyncHint');
         const autoSyncDefinition = SERVICE_SETTINGS_DEFINITIONS.find(definition => definition.key === 'AUTO_SYNC_SETTINGS');
         const persistedAutoSyncValue = autoSyncDefinition ? getServiceSettingValue(autoSyncDefinition, source) : '1';
         const prerequisites = serviceSettingsAutoSyncPrerequisites(source);
 
         if (autoSyncInput) {
           autoSyncInput.dataset.persistedValue = persistedAutoSyncValue;
-          if (!prerequisites.ready) {
-            autoSyncInput.disabled = true;
-            autoSyncInput.checked = false;
-            if (autoSyncHint) autoSyncHint.textContent = prerequisites.message;
-          } else {
-            autoSyncInput.disabled = false;
-            if (autoSyncHint) autoSyncHint.textContent = prerequisites.message;
-          }
+          autoSyncInput.disabled = !prerequisites.ready;
+          if (!prerequisites.ready) autoSyncInput.checked = false;
+        }
+        const warning = prerequisites.ready ? '' : prerequisites.message;
+        if (autoSyncWarning && (autoSyncWarning.hidden !== prerequisites.ready || autoSyncWarning.textContent !== warning)) {
+          autoSyncWarning.textContent = warning;
+          autoSyncWarning.hidden = prerequisites.ready;
+          scheduleHostIframeResize();
         }
       }
 
@@ -10629,6 +10837,21 @@
         statusLine.style.color = bootOn ? '#4caf50' : '#aaa';
       }
 
+      function setServiceSettingsHelp(button = null, expanded) {
+        const modal = document.getElementById('serviceSettingsModal');
+        const buttons = Array.from(modal.querySelectorAll('.svc-help-icon'));
+        const isExpanded = control => control.getAttribute('aria-expanded') === 'true';
+        const targets = button ? [button] : buttons;
+        const show = expanded ?? targets.some(control => !isExpanded(control));
+        targets.forEach(control => {
+          document.getElementById(control.getAttribute('aria-controls')).hidden = !show;
+          control.setAttribute('aria-expanded', String(show));
+        });
+        document.getElementById('svcSettingsHelpAll').textContent =
+          buttons.every(isExpanded) ? 'Hide all help' : 'Show all help';
+        if (modal.style.display !== 'none') scheduleHostIframeResize();
+      }
+
       async function showServiceSettingsModal() {
         const modal = document.getElementById('serviceSettingsModal');
         if (!modal) return;
@@ -10637,7 +10860,8 @@
         // Open immediately, then load authoritative settings into the visible
         // shell. Controls remain disabled until this request reaches a terminal
         // state, so a slow router cannot expose stale values for editing.
-        modal.style.display = 'block';
+        if (modal.style.display === 'none') setServiceSettingsHelp(null, false);
+        modal.style.display = 'flex';
         anchorModalToForm(modal);
         scheduleHostIframeResize();
         const overlay = document.getElementById('leftPanelOverlay');
@@ -11698,8 +11922,8 @@
       let anchoredModalResizeObserver = null;
       let anchoredModalResizeFrame = 0;
 
-      function observeAnchoredModal(modal) {
-        if (!modal || typeof ResizeObserver !== 'function') return;
+      function observeAnchoredModal(target) {
+        if (!target || typeof ResizeObserver !== 'function') return;
         if (!anchoredModalResizeObserver) {
           anchoredModalResizeObserver = new ResizeObserver(() => {
             if (!anchoredModal || anchoredModal.style.display === 'none') return;
@@ -11713,7 +11937,7 @@
           });
         }
         anchoredModalResizeObserver.disconnect();
-        anchoredModalResizeObserver.observe(modal);
+        anchoredModalResizeObserver.observe(target);
       }
 
       function centerModalOverForm(modal) {
@@ -11765,8 +11989,9 @@
         if (!form) return;
 
         const modalChanged = anchoredModal !== modal;
+        const fillsForm = modal.id === 'serviceSettingsModal';
         anchoredModal = modal;
-        if (modalChanged) observeAnchoredModal(modal);
+        if (modalChanged) observeAnchoredModal(fillsForm ? form : modal);
 
         requestAnimationFrame(() => {
           if (anchoredModal !== modal) return;
@@ -11780,7 +12005,9 @@
             ? Math.max(0, Number.parseFloat(window.getComputedStyle(form).getPropertyValue('--ssid-assign-extension')) || 0)
             : 0;
           let anchorOffset = 0;
-          if (modal.id === 'versionModal' || modal.id === 'sshKeyModal' || modal.id === 'developerToolsModal' || isSshTrustUi) {
+          if (fillsForm) {
+            modal.style.height = `${formRect.height}px`;
+          } else if (modal.id === 'versionModal' || modal.id === 'sshKeyModal' || modal.id === 'developerToolsModal' || isSshTrustUi) {
             const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
             const visibleTop = Math.max(0, formRect.top);
             const visibleBottom = viewportHeight ? Math.min(viewportHeight, formRect.bottom) : formRect.bottom;
@@ -11826,6 +12053,7 @@
         modal.style.transform = '';
         modal.style.position = '';
         modal.style.maxHeight = '';
+        if (modal.id === 'serviceSettingsModal') modal.style.height = '';
       }
 
       function positionMaintenanceConfirmationOverlay() {
