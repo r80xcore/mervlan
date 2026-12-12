@@ -7,23 +7,34 @@
 set -eu
 
 BASE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd) || exit 1
-ROOT="${TMPDIR:-/tmp}/mervlan-settings-convergence.$$"
+umask 077
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/mervlan-settings-convergence.XXXXXX") || exit 1
 cleanup() {
     if [ -n "${RUNNER_HOLDER_PID:-}" ]; then
-        kill "$RUNNER_HOLDER_PID" 2>/dev/null || :
+        : > "$RUNNER_RELEASE" || :
         wait "$RUNNER_HOLDER_PID" 2>/dev/null || :
     fi
     rm -rf "$ROOT"
 }
-trap cleanup 0 1 2 3 15
-mkdir -p "$ROOT/state" || exit 1
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
+mkdir -p "$ROOT/state" "$ROOT/tmp" || exit 1
 
-export MERV_BASE="$BASE_DIR"
+# Keep the production libraries intact and redirect paths in the fixture copy
+# before any case loads it. Copies for the child cases rebase on their MERV_BASE.
+cp -R "$BASE_DIR/settings" "$ROOT/settings" || exit 1
+sed -e 's|^readonly TMPDIR=.*|readonly TMPDIR="$MERV_BASE/tmp"|' \
+    -e 's|^readonly PUBLIC_MERV_BASE=.*|readonly PUBLIC_MERV_BASE="$MERV_BASE/public"|' \
+    "$BASE_DIR/settings/var_settings.sh" > "$ROOT/settings/var_settings.sh" || exit 1
+export MERV_BASE="$ROOT"
 export MERV_STATE_ROOT="$ROOT/state"
 export MERV_SETTINGS_RECONCILE_FILE="$MERV_STATE_ROOT/settings_reconcile.state"
+export LOGROOT="$ROOT/logs" LOG_SYSLOG=0
+unset LOG_chan_cli LOG_chan_vlan LOG_chan_boot
+unset MERV_SETTINGS_RECONCILE_PUBLIC_ROOT MERV_SETTINGS_RECONCILE_PUBLIC_FILE
 
-. "$BASE_DIR/settings/var_settings.sh"
-. "$BASE_DIR/settings/lib_settings_reconcile.sh"
+. "$MERV_BASE/settings/var_settings.sh"
+. "$MERV_BASE/settings/lib_settings_reconcile.sh"
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -52,6 +63,7 @@ merv_settings_reconcile_normalize_current() { return 0; }
 
 # A/B: browser loss cannot remove a Save-published obligation.
 publish md5:save-a cksum:nodes-a || fail browser-save-publish
+[ -s "$ROOT/public/tmp/results/settings_reconcile.json" ] || fail private-projection-publish
 merv_settings_reconcile_read || fail browser-save-read
 [ "$MERV_SETTINGS_RECONCILE_GENERATION" = 1 ] || fail browser-generation
 [ "$MERV_SETTINGS_RECONCILE_STATUS" = pending ] || fail browser-pending
@@ -133,8 +145,8 @@ RUNNER_CALLED="$RUNNER_BASE/sync-called"
 RUNNER_ACTION_LOCK="$RUNNER_STATE/mervlan_action.lock"
 RUNNER_QUIESCE="$RUNNER_STATE/update.quiesce"
 RUNNER_HOLDER_PID=
-mkdir -p "$RUNNER_BASE/functions" "$RUNNER_BASE/settings" "$RUNNER_STATE" || fail runner-root
-cp -R "$BASE_DIR/settings/." "$RUNNER_BASE/settings/" || fail runner-libraries
+mkdir -p "$RUNNER_BASE/functions" "$RUNNER_BASE/tmp/locks" "$RUNNER_STATE" || fail runner-root
+cp -R "$ROOT/settings" "$RUNNER_BASE/settings" || fail runner-libraries
 cp "$BASE_DIR/functions/settings_reconcile.sh" "$RUNNER_BASE/functions/settings_reconcile.sh" || fail runner-copy
 cat > "$RUNNER_BASE/functions/sync_nodes.sh" <<EOF
 #!/bin/sh
@@ -325,7 +337,7 @@ pass global-action-owner-obstructions-fail-closed
 REAL_ROOT="$ROOT/real-current"
 REAL_BASE="$REAL_ROOT/addon"
 mkdir -p "$REAL_ROOT/state" "$REAL_BASE" || fail real-current-root
-cp -R "$BASE_DIR/settings" "$REAL_BASE/settings" || fail real-current-libraries
+cp -R "$ROOT/settings" "$REAL_BASE/settings" || fail real-current-libraries
 cat > "$REAL_BASE/settings/settings.json" <<'EOF'
 {
   "General": {
@@ -401,7 +413,7 @@ pass malformed-state-fails-closed
 CAP_ROOT="$ROOT/capture-reuse"
 CAP_BASE="$CAP_ROOT/addon"
 mkdir -p "$CAP_ROOT/state" "$CAP_BASE" || fail capture-reuse-root
-cp -R "$BASE_DIR/settings" "$CAP_BASE/settings" || fail capture-reuse-libs
+cp -R "$ROOT/settings" "$CAP_BASE/settings" || fail capture-reuse-libs
 cat > "$CAP_BASE/settings/settings.json" <<'EOF'
 {
   "General": {
@@ -449,7 +461,7 @@ sh -c '
   SYNC_RECONCILE_VERIFIED=0
   MERV_SETTINGS_RECONCILE_CURRENT_SETTINGS="md5:stale-before-capture"
   MERV_SETTINGS_RECONCILE_CURRENT_NODES="cksum:999.9"
-  MERV_SETTINGS_RECONCILE_QUARANTINED="/tmp/stale-quarantine"
+  MERV_SETTINGS_RECONCILE_QUARANTINED="$CAP_ROOT/stale-quarantine"
   sync_settings_reconcile_capture || exit 13
   test "$SYNC_RECONCILE_ACTIVE" = 1 || exit 14
   test "$SYNC_RECONCILE_SETTINGS_DIGEST" = "$expected_sd" || exit 15
@@ -511,8 +523,6 @@ pass capture-reuse-and-fallback-contract
 # stub that returns the same private admission codes as the production seam.
 # Use shell functions in the runner because standalone BusyBox ash can
 # resolve its applets ahead of a PATH shim.
-sed 's|^readonly TMPDIR=.*|readonly TMPDIR="$MERV_BASE/tmp"|' \
-    "$BASE_DIR/settings/var_settings.sh" > "$RUNNER_BASE/settings/var_settings.sh"
 cat > "$RUNNER_BASE/functions/service-event-handler.sh" <<'SH'
 #!/bin/sh
 set -eu

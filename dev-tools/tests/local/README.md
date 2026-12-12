@@ -14,9 +14,10 @@ sh dev-tools/tests/local/run_all.sh
 
 The runner automatically discovers maintained `*_test.sh` and `*_test.mjs`
 files directly in this directory. Historical `deep_audit_*.sh` fixtures are
-not discovered. The runner also explicitly excludes
-`update_r1a_controller_test.sh` and
-`rc3_manager_publication_barrier_contract_test.sh`.
+not discovered. The historical exclusions for `update_r1a_controller_test.sh`
+and `rc3_manager_publication_barrier_contract_test.sh` remain in the runner
+after removal of those scripts. `local_group_runner_contract_test.sh` checks
+both names with synthetic entries.
 
 Node.js is required for the complete local gate. Tests remain sequential
 so they do not share mutable temporary state.
