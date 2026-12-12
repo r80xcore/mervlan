@@ -1,8 +1,7 @@
 #!/bin/sh
 # GROUP=INSTALL NODES CORE
-# Focused regression coverage for the Full Uninstall maintenance-release and
-# node cron-teardown contracts.  All fixtures stay beneath a private /tmp
-# directory; no router or live addon paths are touched.
+# Full Uninstall completion, manual Emergency Full Cleanup, maintenance
+# release, and node cron teardown. Fixtures stay in a private /tmp directory.
 
 set -u
 
@@ -104,17 +103,181 @@ MERV_MAINTENANCE_ENTRY_OWNED=0
 pass 'old ordering is rejected by authoritative owner release'
 
 # The production terminal order is source-guarded as well as behavior-tested:
-# explicit release, trap removal, and only then full-runtime cleanup.
+# explicit release before full-runtime cleanup, with EXIT handling still
+# available to report a failure removing the runtime root.
 _fur_release_line=$(grep -n '^if ! uninstall_maintenance_release; then' "$UNINSTALL" |
   tail -n 1 | cut -d: -f1)
-_fur_trap_line=$(grep -n '^trap - EXIT$' "$UNINSTALL" | tail -n 1 | cut -d: -f1)
 _fur_tmp_line=$(grep -n 'rm -rf /tmp/mervlan_tmp' "$UNINSTALL" | tail -n 1 | cut -d: -f1)
-[ -n "$_fur_release_line" ] && [ -n "$_fur_trap_line" ] && [ -n "$_fur_tmp_line" ] ||
+[ -n "$_fur_release_line" ] && [ -n "$_fur_tmp_line" ] ||
   fail 'terminal cleanup order markers missing'
-[ "$_fur_release_line" -lt "$_fur_trap_line" ] &&
-  [ "$_fur_trap_line" -lt "$_fur_tmp_line" ] ||
+! grep -q '^trap - EXIT$' "$UNINSTALL" || fail 'EXIT handling disarmed before terminal cleanup'
+[ "$_fur_release_line" -lt "$_fur_tmp_line" ] ||
   fail 'runtime cleanup still precedes maintenance release'
 pass 'production terminal cleanup order is source-guarded'
+
+MANUAL_COMMAND='if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; else sh /jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh; fi'
+STARTUP="$TEST_ROOT/uninstall-startup.sh"
+sed -n '/^MERV_BASE=/,/^\. \/usr\/sbin\/helper\.sh$/p' "$UNINSTALL" |
+  sed '/^[[:space:]]*echo /! {
+    s|/tmp/|$FIXTURE/tmp/|g
+    s|/jffs/addons/mervlan|$FIXTURE/addon|g
+    s|/usr/sbin/helper.sh|"$FIXTURE/helper.sh"|
+  }' > "$STARTUP"
+grep -Fq '. "$FIXTURE/helper.sh"' "$STARTUP" || fail 'startup extraction'
+grep -Fxq "$MANUAL_COMMAND" "$BASE_DIR/README.md" || fail 'README manual command differs'
+grep -Fxq "$MANUAL_COMMAND" "$BASE_DIR/docs/HELP.md" || fail 'Help manual command differs'
+
+FIXTURE="$TEST_ROOT/early"
+mkdir -p "$FIXTURE/tmp" "$FIXTURE/addon/EMERG" || fail 'startup fixture setup'
+cleaner="$FIXTURE/addon/EMERG/mervlan_full_cleanup.sh"
+staged="$FIXTURE/tmp/mervlan_full_cleanup.sh"
+cp -p "$BASE_DIR/EMERG/mervlan_full_cleanup.sh" "$cleaner" || fail 'cleaner fixture copy'
+cat > "$FIXTURE/helper.sh" <<'EOF'
+printf '%s\n' helper
+if [ "${EXPECT_STAGED:-0}" = "1" ]; then
+  cmp -s "$cleaner" "$staged" || exit 99
+  rm -f "$cleaner" || exit 99
+fi
+exit 7
+EOF
+
+run_uninstall_startup() (
+  exec > "$FIXTURE/out" 2> "$FIXTURE/err"
+  umask 022
+  sh() { printf '%s\n' "$*" >> "$FIXTURE/unexpected-execution"; return 99; }
+  . "$STARTUP"
+)
+
+startup_rc=0
+EXPECT_STAGED=1 run_uninstall_startup full --yes || startup_rc=$?
+[ "$startup_rc" -eq 7 ] || fail 'early failure status or staging happened after helper load'
+cmp -s "$BASE_DIR/EMERG/mervlan_full_cleanup.sh" "$staged" || fail 'staged bytes changed'
+[ "$(stat -c %a "$staged")" = 700 ] || fail 'staged cleaner mode is not 0700'
+[ ! -e "$cleaner" ] || fail 'startup fixture did not remove the installed copy'
+grep -Fxq "$MANUAL_COMMAND" "$FIXTURE/err" || fail 'manual command missing after early failure'
+! grep -Fq 'staged cleaner is unavailable' "$FIXTURE/err" || fail 'verified staged copy reported unavailable'
+rm -f "$staged"
+cp "$BASE_DIR/EMERG/mervlan_full_cleanup.sh" "$cleaner" || fail 'restore installed cleaner fixture'
+
+startup_rc=0
+(
+  cp() { printf '%s\n' partial > "$2"; return 1; }
+  run_uninstall_startup full --yes
+) || startup_rc=$?
+[ "$startup_rc" -eq 7 ] || fail 'failed staging changed the dependency failure status'
+[ ! -e "$staged" ] || fail 'failed copy published a partial cleaner'
+grep -Fq 'Could not verify staging' "$FIXTURE/err" || fail 'staging warning missing'
+grep -Fq 'staged cleaner is unavailable' "$FIXTURE/err" || fail 'unavailable staged copy not reported'
+grep -Fxq "$MANUAL_COMMAND" "$FIXTURE/err" || fail 'manual command missing when staging fails'
+
+mkdir "$FIXTURE/obstruction" || fail 'unsafe target fixture setup'
+ln -s "$FIXTURE/obstruction" "$staged" || fail 'unsafe target symlink setup'
+startup_rc=0
+run_uninstall_startup full --yes || startup_rc=$?
+[ "$startup_rc" -eq 7 ] || fail 'unsafe staging changed the dependency failure status'
+[ -L "$staged" ] && [ -z "$(ls -A "$FIXTURE/obstruction")" ] || fail 'unsafe staging followed the symlink'
+grep -Fq 'Could not verify staging' "$FIXTURE/err" || fail 'unsafe staging warning missing'
+selector=$(grep -Fx "$MANUAL_COMMAND" "$FIXTURE/err") || fail 'manual command missing after unsafe staging'
+rm -f "$staged"
+
+run_uninstall_startup full < /dev/null ||
+  fail 'voluntary cancellation returned failure'
+grep -Fq 'Full uninstall cancelled' "$FIXTURE/out" || fail 'cancellation notice missing'
+! grep -Fxq helper "$FIXTURE/out" && [ ! -e "$staged" ] && [ ! -s "$FIXTURE/err" ] ||
+  fail 'voluntary cancellation loaded a dependency, staged a cleaner, or gave failure guidance'
+for action in standard reinstall; do
+  startup_rc=0
+  run_uninstall_startup "$action" || startup_rc=$?
+  [ "$startup_rc" -eq 7 ] && [ ! -e "$staged" ] && [ ! -s "$FIXTURE/err" ] ||
+    fail "$action staged the cleaner or gave emergency guidance"
+done
+[ ! -e "$FIXTURE/unexpected-execution" ] || fail 'uninstaller automatically invoked a script during startup'
+pass 'staging precedes dependencies, publishes exact bytes at mode 0700, and handles failure without execution'
+
+# Execute the exact emitted selector with only its paths mapped onto fixtures.
+selector=$(printf '%s\n' "$selector" |
+  sed 's|/tmp/mervlan_full_cleanup.sh|"$staged"|g;s|/jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh|"$cleaner"|g')
+printf '%s\n' 'printf "%s\n" installed' > "$cleaner"
+( eval "$selector" ) > "$FIXTURE/selection" || fail 'installed cleaner selection'
+[ "$(cat "$FIXTURE/selection")" = installed ] || fail 'absent staged file did not select installed cleaner'
+printf '%s\n' 'printf "%s\n" staged' > "$staged"
+( eval "$selector" ) > "$FIXTURE/selection" || fail 'staged cleaner selection'
+[ "$(cat "$FIXTURE/selection")" = staged ] || fail 'available staged file did not take precedence'
+printf '%s\n' 'printf "%s\n" staged' 'exit 9' > "$staged"
+selector_rc=0
+( eval "$selector" ) > "$FIXTURE/selection" || selector_rc=$?
+[ "$selector_rc" -eq 9 ] && [ "$(cat "$FIXTURE/selection")" = staged ] ||
+  fail 'failed staged cleaner retried or invoked the installed copy'
+rm -f "$staged"
+printf '%s\n' 'printf "%s\n" installed' 'exit 8' > "$cleaner"
+selector_rc=0
+( eval "$selector" ) > "$FIXTURE/selection" || selector_rc=$?
+[ "$selector_rc" -eq 8 ] && [ "$(cat "$FIXTURE/selection")" = installed ] ||
+  fail 'failed installed cleaner was retried'
+pass 'manual selection runs exactly one available copy and preserves its failure status'
+
+TERMINAL_BODY="$TEST_ROOT/uninstall-terminal.sh"
+sed -n '/^# 5\. Mark addon disabled/,$p' "$UNINSTALL" > "$TERMINAL_BODY" ||
+  fail 'uninstall terminal extraction'
+[ -s "$TERMINAL_BODY" ] || fail 'uninstall terminal body empty'
+COMPLETION="$TEST_ROOT/completion.expected"
+cat > "$COMPLETION" <<'EOF'
+[uninstall] Full uninstall completed successfully.
+[uninstall] Existing VLAN configurations may remain active until reboot.
+[uninstall] Reboot MAIN and all previously configured NODEs to complete removal.
+EOF
+CLEANUP_WARNING='[uninstall] WARNING: One or more cleanup operations could not be completed. Verify removal before reinstalling.'
+
+run_uninstall_terminal() (
+  exec > "$TEST_ROOT/terminal.out" 2> "$TEST_ROOT/terminal.err"
+  ACTION="$1"
+  fail_at="${2:-}"
+  FULL_REMOTE_CLEANUP_DONE=1
+  FULL_DELETE_BACKUPS=0
+  MERV_STATE_ROOT=/jffs/addons/mervlan_state
+  LOGTAG=fixture
+  ADDON=fixture
+  logger() { :; }
+  rm() { [ "$2" != "$fail_at" ]; }
+  mervlan_metadata_remove_all() { :; }
+  uninstall_remove_legacy_persistent_page() { :; }
+  uninstall_maintenance_release() { [ "$fail_at" != release ]; }
+  uninstall_remove_empty_recovery_tmp() { [ "$fail_at" != recovery ]; }
+  . "$EXIT_FN"
+  FULL_CLEANUP_STAGED=0
+  trap 'uninstall_maintenance_exit_handler' EXIT
+  . "$TERMINAL_BODY"
+)
+
+run_uninstall_terminal full || fail 'full completion status'
+tail -n 3 "$TEST_ROOT/terminal.out" > "$TEST_ROOT/completion.actual"
+cmp -s "$COMPLETION" "$TEST_ROOT/completion.actual" || fail 'full completion notice'
+! grep -Fxq "$CLEANUP_WARNING" "$TEST_ROOT/terminal.out" || fail 'successful full uninstall printed cleanup warning'
+! grep -Fq 'Emergency Full Cleanup' "$TEST_ROOT/terminal.out" "$TEST_ROOT/terminal.err" || fail 'success printed emergency guidance'
+for action in standard reinstall; do
+  run_uninstall_terminal "$action" || fail "$action terminal status"
+  ! grep -Fxq -f "$COMPLETION" "$TEST_ROOT/terminal.out" || fail "$action printed full completion"
+  ! grep -Fxq "$CLEANUP_WARNING" "$TEST_ROOT/terminal.out" || fail "$action printed cleanup warning"
+done
+for failure in release recovery /jffs/addons/mervlan /www/user/mervlan /jffs/addons/mervlan_state /tmp/mervlan_tmp; do
+  terminal_rc=0
+  run_uninstall_terminal full "$failure" || terminal_rc=$?
+  case "$failure" in
+    release|recovery)
+      [ "$terminal_rc" -eq 1 ] || fail "$failure failure status"
+      ! grep -Fxq "$CLEANUP_WARNING" "$TEST_ROOT/terminal.err" || fail "$failure printed cleanup warning"
+      ;;
+    *)
+      [ "$terminal_rc" -eq 1 ] || fail "$failure incomplete cleanup status"
+      grep -Fxq "$CLEANUP_WARNING" "$TEST_ROOT/terminal.err" || fail "$failure cleanup warning missing"
+      ;;
+  esac
+  grep -Fxq "$MANUAL_COMMAND" "$TEST_ROOT/terminal.err" || fail "$failure manual command missing"
+  ! grep -Fxq -f "$COMPLETION" "$TEST_ROOT/terminal.out" "$TEST_ROOT/terminal.err" || fail "$failure printed full completion"
+  ! grep -Fxq "$CLEANUP_WARNING" "$TEST_ROOT/terminal.out" || fail "$failure printed cleanup warning to stdout"
+  ! grep -Fq 'MerVLAN uninstalled successfully' "$TEST_ROOT/terminal.out" || fail "$failure printed early success"
+done
+pass 'full completion requires successful release and cleanup'
 
 # ---------------------------------------------------------------------------
 # B — successful explicit release must make the EXIT trap a no-op, while a
@@ -131,6 +294,7 @@ merv_maintenance_direct_release() {
   return 0
 }
 MERV_MAINTENANCE_ENTRY_ADMITTED=1
+ACTION=standard
 . "$RELEASE_FN"
 . "$EXIT_FN"
 uninstall_maintenance_release || exit 1
@@ -153,6 +317,7 @@ merv_maintenance_direct_release() {
   return 1
 }
 MERV_MAINTENANCE_ENTRY_ADMITTED=1
+ACTION=standard
 . "$RELEASE_FN"
 . "$EXIT_FN"
 uninstall_maintenance_exit_handler

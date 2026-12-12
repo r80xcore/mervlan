@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: sync_nodes.sh || version="0.72.20"                     #
+#             - File: sync_nodes.sh || version="0.72.21"                     #
 # ============================================================================ #
 # - Purpose:    Synchronize MerVLAN addon files to nodes using SSH keys        #
 # ============================================================================ #
@@ -621,6 +621,7 @@ functions/mac_refresh.sh
 functions/ssh_hostkey_probe.sh
 functions/settings_reconcile.sh
 templates/mervlan_templates.sh
+EMERG/mervlan_full_cleanup.sh
 "
 
 # Developer tools are present on development/test branches only. Keep this
@@ -656,6 +657,7 @@ functions/mervlan_wan.sh
 functions/mac_refresh.sh
 functions/ssh_hostkey_probe.sh
 functions/settings_reconcile.sh
+EMERG/mervlan_full_cleanup.sh
 "
 FILES_TO_COPY_CHMOD="$FILES_TO_COPY_CHMOD $DEV_TOOLS_FILES_TO_COPY_CHMOD"
 # FILES_TO_COPY_CHMOD_644 — Config scripts that should remain non-executable
@@ -2418,7 +2420,7 @@ sync_node_worker() {
                 if [ -e \"\$path\" ] || [ -L \"\$path\" ]; then echo SYNC_STAGE_RECOVERY_PRESENT; exit 0; fi;
             done;
             mkdir -p '/jffs/addons/mervlan_backups' || exit 70;"
-    remote_mkdir_cmd="$_sync_stage_prepare mkdir -p '$REMOTE_MERV_BASE/settings' '$REMOTE_MERV_BASE/functions' '$REMOTE_MERV_BASE/templates' $REMOTE_DEV_TOOLS_DIRS '$TMPDIR' '$LOGDIR' '$LOCKDIR' '$RESULTDIR' '$CHANGES' '$COLLECTDIR'"
+    remote_mkdir_cmd="$_sync_stage_prepare mkdir -p '$REMOTE_MERV_BASE/settings' '$REMOTE_MERV_BASE/functions' '$REMOTE_MERV_BASE/templates' '$REMOTE_MERV_BASE/EMERG' $REMOTE_DEV_TOOLS_DIRS '$TMPDIR' '$LOGDIR' '$LOCKDIR' '$RESULTDIR' '$CHANGES' '$COLLECTDIR'"
     dbg_log "Ensuring base directories on node"
     dbg_var node_ip remote_mkdir_cmd
     if [ "$DRY_RUN" = "yes" ]; then

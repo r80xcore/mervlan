@@ -40,8 +40,8 @@ require settings/lib_action_ack.sh '_aa_keep=64' 'action acknowledgement retenti
 require functions/mervlan_boot.sh 'Could not remove temporary rendered template' 'boot template cleanup failure is not surfaced'
 require templates/mervlan_templates.sh 'rm -f "$tmp" "$tmp_raw"' 'template renderer temporary cleanup missing'
 require settings/mac_shield_snapshot.sh 'merv_nvram_inventory_prune_stale()' 'NVRAM inventory stale-artifact pruner missing'
-require functions/heal_event.sh 'merv_nvram_inventory_invalidate >/dev/null 2>&1 || :' 'heal exit cleanup skips uncached NVRAM inventory invalidation'
-require functions/heal_event.sh 'merv_nvram_inventory_prune_stale >/dev/null 2>&1 || :' 'heal cron does not prune stale NVRAM inventory artifacts'
+require functions/heal_event.sh 'merv_nvram_inventory_invalidate >/dev/null 2>&1 || _heal_cron_start=' 'heal exit must invalidate uncached NVRAM inventory and suppress the cron stamp on failure'
+require functions/heal_event.sh 'merv_nvram_inventory_prune_stale >/dev/null 2>&1 || _heal_cron_start=' 'heal cron must prune stale NVRAM inventory and suppress the cron stamp on failure'
 require functions/post_apply_worker.sh 'merv_nvram_inventory_invalidate >/dev/null 2>&1 || :' 'observation worker cleanup does not invalidate NVRAM inventory'
 require functions/mervlan_manager.sh 'merv_iface_vid_cache_disable >/dev/null 2>&1 || :' 'manager exit cleanup does not disable NVRAM inventory cache'
 

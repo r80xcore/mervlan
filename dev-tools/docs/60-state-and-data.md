@@ -142,6 +142,12 @@ rollback or forensic recovery. Valid `/tmp/mervlan_repair.*` workspaces with
 their ownership/handoff markers, protected snapshot, or retained failure
 evidence are likewise outside Full Uninstall's deletion authority.
 
+After confirmation, Full Uninstall attempts to stage a verified copy of the
+manual cleaner at `/tmp/mervlan_full_cleanup.sh` before maintenance admission.
+This file is outside the runtime tree removed by uninstall. See
+[Emergency Full Cleanup](../../docs/HELP.md#emergency-full-cleanup) for the
+failure command and its file-selection behavior.
+
 This boundary is ownership-specific, not a search for every pathname
 containing `mervlan`: external ASUS SSH authorization, unrelated administrator
 state, retained recovery/repair evidence, and test/diagnostic files are not

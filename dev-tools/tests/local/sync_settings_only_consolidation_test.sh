@@ -4,6 +4,7 @@
 # consolidation. Exercises real functions/sync_nodes.sh, settings/lib_ssh.sh,
 # settings/lib_ssh_trust.sh, settings/lib_json.sh, and settings/lib_node_jobs.sh
 # in isolated virtual-node workspaces with reached fault injections.
+# Full Sync also verifies distribution of the manual emergency cleaner.
 # No real network or router contact is made.
 
 set -u
@@ -390,6 +391,7 @@ setup_case_env() {
         "$_sc_dir/merv_base/settings" \
         "$_sc_dir/merv_base/functions" \
         "$_sc_dir/merv_base/templates" \
+        "$_sc_dir/merv_base/EMERG" \
         "$_sc_dir/merv_base/.ssh" \
         "$_sc_dir/tmp/logs" "$_sc_dir/tmp/locks" "$_sc_dir/tmp/results" \
         "$_sc_dir/tmp/node_jobs" "$_sc_dir/tmp/dbclient_home" \
@@ -402,6 +404,7 @@ setup_case_env() {
     cp "$REPO"/settings/*.sh "$_sc_dir/merv_base/settings/"
     cp "$REPO"/functions/*.sh "$_sc_dir/merv_base/functions/"
     cp "$REPO"/templates/*.sh "$_sc_dir/merv_base/templates/"
+    cp "$REPO/EMERG/mervlan_full_cleanup.sh" "$_sc_dir/merv_base/EMERG/" || fail 'copy emergency cleaner fixture'
     chmod 755 "$_sc_dir/merv_base/functions"/*.sh
 
     cat > "$_sc_dir/merv_base/functions/mervlan_boot.sh" <<'EOF'
@@ -882,6 +885,9 @@ grep -q '"MODEL"[[:space:]]*:[[:space:]]*"ZenWiFi_XT8_NODE1"' "$n9set" || fail '
 grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"1"' "$n9set" || fail 'case9: full sync TRUNK1'
 assert_eq 755 "$(stat -c %a "$C9/nodes/node1/jffs/addons/mervlan/functions/mervlan_manager.sh")" 'case9: full sync executable mode'
 assert_eq 644 "$(stat -c %a "$C9/nodes/node1/jffs/addons/mervlan/settings/lib_json.sh")" 'case9: full sync library mode'
+node_cleaner="$C9/nodes/node1/jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh"
+cmp -s "$REPO/EMERG/mervlan_full_cleanup.sh" "$node_cleaner" || fail 'case9: full sync emergency cleaner bytes'
+assert_eq 755 "$(stat -c %a "$node_cleaner")" 'case9: full sync emergency cleaner mode'
 assert_no_workspace_leaks "$C9" 'case9'
 pass 'case9-full-sync-unchanged'
 

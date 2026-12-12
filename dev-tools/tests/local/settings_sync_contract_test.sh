@@ -81,32 +81,30 @@ printf '%s\n' \
 # Execute the production Dry Run/control-plane decision seam directly.  This
 # proves that an inherited saved DRY_RUN=yes cannot suppress settings-only
 # convergence, while an explicit CLI --dry-run remains a simulation.
-SYNC_DRYRUN_SEAM=$(sed -n '/^if \[ -z "${DRY_RUN:-}" \]; then$/,/^sync_settings_reconcile_capture$/p' "$MERV_BASE/functions/sync_nodes.sh")
+SYNC_DRYRUN_SEAM=$(sed -n '/^if \[ -z "${DRY_RUN:-}" \]; then$/,/^$/p' "$MERV_BASE/functions/sync_nodes.sh")
 [ -n "$SYNC_DRYRUN_SEAM" ] || fail 'could not extract sync dry-run decision seam'
 
-run_settings_control_plane_case() {
+run_settings_control_plane_case() (
     SETTINGS_ONLY=1
     DRY_RUN_FORCED=0
     SETTINGS_CONTROL_PLANE=0
     unset DRY_RUN
     json_get_flag() { printf '%s\n' yes; }
-    sync_settings_reconcile_capture() { :; }
     eval "$SYNC_DRYRUN_SEAM"
     assert_eq 1 "$SETTINGS_CONTROL_PLANE" 'settings-only inherited Dry Run enables control-plane transfer'
     assert_eq no "$DRY_RUN" 'settings-only inherited Dry Run does not become a simulation'
-}
+)
 
-run_explicit_dry_run_case() {
+run_explicit_dry_run_case() (
     SETTINGS_ONLY=1
     DRY_RUN_FORCED=1
     SETTINGS_CONTROL_PLANE=0
     DRY_RUN=yes
     json_get_flag() { printf '%s\n' yes; }
-    sync_settings_reconcile_capture() { :; }
     eval "$SYNC_DRYRUN_SEAM"
     assert_eq 0 "$SETTINGS_CONTROL_PLANE" 'explicit dry-run does not enable control-plane transfer'
     assert_eq yes "$DRY_RUN" 'explicit dry-run remains a simulation'
-}
+)
 
 run_settings_control_plane_case
 run_explicit_dry_run_case
@@ -140,15 +138,30 @@ run_contract_tests() {
 
     # Test 3: sync_nodes.sh --settings-only dry-run verification
     _test_merv="$TEST_ROOT/merv_base_$$"
-    mkdir -p "$_test_merv/settings" "$_test_merv/functions" "$_test_merv/.ssh" "$TEST_ROOT/logs_$$"
+    mkdir -p "$_test_merv/settings" "$_test_merv/functions" "$_test_merv/.ssh" \
+        "$_test_merv/tmp/locks" "$_test_merv/state" "$TEST_ROOT/logs_$$"
     cp -r "$MERV_BASE/settings"/* "$_test_merv/settings/"
     cp -r "$MERV_BASE/functions"/* "$_test_merv/functions/"
+    # Keep the runtime workspace and SSH identity check inside the fixture.
+    sed 's|^readonly TMPDIR="/tmp/mervlan_tmp"$|readonly TMPDIR="$MERV_BASE/tmp"|' \
+        "$MERV_BASE/settings/var_settings.sh" > "$_test_merv/settings/var_settings.sh"
+    sed '/^if .*authorized_keys/s|/root/\.ssh/authorized_keys|"$MERV_BASE/.ssh/authorized_keys"|g' \
+        "$MERV_BASE/functions/sync_nodes.sh" > "$_test_merv/functions/sync_nodes.sh"
     cp "$MAIN_FIXTURE" "$_test_merv/settings/settings.json"
     cp "$TEST_ROOT/.ssh/vlan_manager" "$_test_merv/.ssh/vlan_manager"
     cp "$TEST_ROOT/.ssh/vlan_manager.pub" "$_test_merv/.ssh/vlan_manager.pub"
+    cp "$TEST_ROOT/.ssh/vlan_manager.pub" "$_test_merv/.ssh/authorized_keys"
 
     _sync_res=0
-    _sync_out=$(sh -c "unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_SSH_LOADED LIB_JSON_LOADED LIB_MERVQT_LOADED LIB_NODE_JOBS_LOADED LIB_ACTION_ACK_LOADED SETTINGS_FILE; export MERV_BASE='$_test_merv'; export LOGROOT='$TEST_ROOT/logs_$$'; sh '$_test_merv/functions/sync_nodes.sh' --settings-only --dry-run 2>&1" || _sync_res=$?)
+    _sync_out=$(
+        export MERV_BASE="$_test_merv" MERV_STATE_ROOT="$_test_merv/state"
+        export LOGROOT="$TEST_ROOT/logs_$$" LOG_SYSLOG=0
+        sh -c '
+            unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_SSH_LOADED LIB_JSON_LOADED \
+                LIB_MERVQT_LOADED LIB_NODE_JOBS_LOADED LIB_ACTION_ACK_LOADED SETTINGS_FILE
+            exec sh "$@"
+        ' sh "$_test_merv/functions/sync_nodes.sh" --settings-only --dry-run 2>&1
+    ) || _sync_res=$?
     if [ "$_sync_res" -ne 0 ]; then
         fail "$_prefix: sync_nodes.sh --settings-only failed with rc=$_sync_res (stdout/err: $_sync_out | log: $(cat "$TEST_ROOT/logs_$$/vlan_manager.log" 2>/dev/null || true))"
     fi
@@ -165,7 +178,8 @@ run_contract_tests() {
     # Load activate_staged_node_settings_only function from sync_nodes.sh
     eval "$(sed -n '/^activate_staged_node_settings_only()/,/^}/p' "$MERV_BASE/functions/sync_nodes.sh")"
     merv_ssh_exec() {
-        MERV_BASE="$_act_merv" eval "$3"
+        # Map the simulated node's public settings path to its private root.
+        MERV_BASE="$_act_merv" eval "$(printf '%s\n' "$3" | sed 's|/www/user/mervlan/settings|$base/settings-public|')"
     }
     activate_staged_node_settings_only "127.0.0.1" "1" "$_act_stage" || fail "$_prefix: activate_staged_node_settings_only execution failed"
     [ -d "$_act_stage" ] && fail "$_prefix: staged settings directory was not cleaned up"

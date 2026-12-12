@@ -105,6 +105,7 @@ Open <kbd>Settings</kbd> from the main MerVLAN page and review these options bef
 | **Dry Run** | <kbd>ON</kbd> | Simulates apply without changing the network. Disable it when you are ready to go live. |
 | **Enable Native SSID (ENS)** | <kbd>OFF</kbd> | Allows VLANs on base radios such as wl0 and wl1. Most users should use Guest Network SSIDs instead. |
 | **Apply on Boot** | <kbd>OFF</kbd> | Re-applies MerVLAN after a reboot and enables automatic health checks on the main router and configured nodes. Enable it only after confirming that your live configuration works. |
+| **Periodic Heal interval** | <kbd>5 min</kbd> | Sets the interval for full scheduled Heal passes to 5, 10, 15, 30, 45, or 60 minutes. Longer intervals delay scheduled recovery backstops. |
 | **Pause Event Reactions** | <kbd>OFF</kbd> | Temporarily defers router-triggered rebuilds and periodic automatic VLAN healing while making bulk ASUS Wi-Fi changes. Scheduled Shield maintenance and manual UI actions still work. Pause clears automatically on reboot. Sync nodes after changing it. |
 | **Experimental Features** | <kbd>OFF</kbd> | Enables features that are still under active testing. |
 | **Boot service status** | &mdash; | Shows whether Apply on Boot is currently enabled or disabled. |
@@ -513,7 +514,7 @@ Single router: no mode selection - applies immediately.
 
 ### Boot Persistence & Health Service
 
-By default, VLANs do **not** survive a router reboot. After confirming that a real apply works, open <kbd>Settings</kbd>, enable **Apply on Boot**, and click <kbd>Apply</kbd>. This enables boot persistence and automatic health monitoring on the main router and configured nodes. The status and refresh controls are described in the [Settings Modal](#settings-modal).
+By default, VLANs do **not** survive a router reboot. After confirming that a real apply works, open <kbd>Settings</kbd>, enable **Apply on Boot**, and click <kbd>Apply</kbd>. This enables boot persistence and automatic health monitoring on the main router and configured nodes. The [Settings Modal](#settings-modal) has the interval, status, and refresh controls. See [Auto-Heal System](#auto-heal-system) for the schedule.
 
 > [!NOTE]
 > Apply on Boot (when enabled):
@@ -682,9 +683,15 @@ Logs are stored in RAM and are cleared on reboot. MerVLAN retains the newest com
 
 During an Update, history is kept by default. If you choose Clear, older public log history is cleared once the operation reaches its safe maintenance boundary, and captured diagnostics from the current operation are retained. The usual retention limits still apply. Independent emergency commands or logging failures may also report information directly in SSH or syslog.
 
+<a id="auto-heal-system"></a>
+
 ### Auto-Heal System
 
-When Apply on Boot is enabled, MerVLAN checks VLAN health every five minutes and after relevant firmware events. It waits for wireless changes to settle and only reapplies the configuration when a problem persists. Check the VLAN Manager log if recovery is triggered repeatedly.
+When Apply on Boot is enabled, the cron job triggers every five minutes. **Periodic Heal interval** controls how often a full scheduled pass runs. The choices are 5, 10, 15, 30, 45, and 60 minutes. Five minutes is the original default and remains in effect when the setting is missing or invalid. Existing settings require no migration.
+
+At longer intervals, a lightweight check defers full Heal on ticks when it is not due. An incomplete pass can retry on the next five-minute tick. Pending settings synchronization can still be checked for reconciliation on each tick, even when full Heal is deferred. Relevant firmware events still trigger event-driven Heal directly, with its usual wait for wireless changes to settle.
+
+A longer interval also delays scheduled backstops for MAC Shield restoration, DHCP Hold reconciliation, and deferred boot or NODE recovery. Check the VLAN Manager log if recovery is triggered repeatedly.
 
 ### Active VLAN Clients Panel
 
@@ -794,6 +801,8 @@ Repair transaction bundles (`mervlan.repair.*`) are separate from the automatic 
 
 If another operation is active, a backup inventory request may be refused. Wait for the active operation to settle, then click <kbd>Check Backups</kbd> again. Do not remove lock files to force an inventory or maintenance operation.
 
+<a id="restoring-a-backup"></a>
+
 ### Restoring a Backup
 
 1. Open the version window and select **Restore**.
@@ -805,15 +814,22 @@ If another operation is active, a backup inventory request may be refused. Wait 
 7. Click <kbd>Refresh UI</kbd> when the restore finishes to reload the full router page. Use <kbd>Check Backups</kbd> to refresh the restore points and temporary undo status.
 
 > [!CAUTION]
-> A restore replaces the complete MerVLAN installation, including its version, settings, and stored data. It is not a settings-only restore, so changes made after that backup was created will be replaced.
+> Normal Restore keeps the current MerVLAN code and version. It overlays validated user state from the selected backup and can replace changes made to that state since the backup was created.
+
+Normal Restore handles the following archived state:
+
+- **Settings.** Archived values are merged into the current settings schema.
+- **Persistent client databases.** MAC Shield, MAC Shield overrides, and client-name overrides are restored when present. A missing database leaves the current copy in place.
+- **SSH identity.** The archived MerVLAN key pair must validate and match. An archive that records no installed SSH identity can restore that state too.
+- **Durable NODE SSH trust.** The archived trust state is restored when the backup records it, including a recorded absence of a trust database. An archive that predates trust-state backups uses current trust and must still pass NODE preflight.
 
 Before changing the active installation, MerVLAN validates the selected backup and keeps the current installation available for automatic recovery. If the restored installation cannot be activated or verified on the main unit, MerVLAN attempts to put the previous installation back. If rollback cannot be verified, it preserves recovery evidence and reports that Recovery is required.
 
-Configured nodes are synchronized when they are reachable. A node failure is reported as a warning instead of discarding an otherwise successful restore on the main unit. Existing runtime logs are retained so you can review what happened.
+The current and restored NODE configurations must pass SSH trust checks before activation. Normal Restore also verifies that the restored SSH identity can authenticate to the NODEs it will manage. A later NODE synchronization failure is reported as a warning after a successful MAIN restore. Existing runtime logs are retained.
 
-After a successful restore, **Undo Restore** may be available until reboot. It returns to the installation that was active immediately before the restore. After a successful update, **Undo Update** may be available for the automatic pre-update backup. In an integrated Repair + Update operation, this is the backup taken after Repair, not the pre-Repair generation.
+**Undo Restore** and **Undo Update** can return to the full installation, including code and version, from before the corresponding operation. Undo Restore uses its temporary pre-restore copy. Undo Update uses the automatic pre-update backup, which is taken after Repair in an integrated Repair + Update operation. The temporary undo options expire at reboot.
 
-If Restore or Update reports unresolved Recovery, preserve the backups, recovery records and logs. Follow [Emergency Recovery for an Interrupted Update or Restore](#emergency-recovery-for-an-interrupted-update-or-restore) instead of starting another operation.
+If Restore or Update reports unresolved Recovery, preserve the backups, recovery records and logs. [Emergency Recovery for an Interrupted Update or Restore](#emergency-recovery-for-an-interrupted-update-or-restore) uses an independent helper outside the active installation and can recover MAIN from a validated full backup.
 
 For manual update, backup, restore, and undo commands, see [Update, Backup, and Restore Commands](#update-backup-and-restore-commands).
 
@@ -833,7 +849,9 @@ These commands are useful when working over SSH on the main router. Most users d
 > [!NOTE]
 > **Development & Testing Workflows**
 >
-> Development/test branches include router-capable developer tools. They are not part of the production `main` branch. After installation or update, development tools are available from within the addon's `dev-tools/` tree:
+> The Installer retains the two router-capable tools only when the selected source is identified as `dev`. For Update, the tools are retained when present in a named non-`main` branch or a local archive with a recognized development version in `changelog.txt`. Updates from `main`, tags, and bare commit SHAs exclude them.
+>
+> When installed, the tools are available from within the addon's `dev-tools/` tree:
 >
 > ```sh
 > sh dev-tools/tests/router/mervlan_selftest.sh <case>
@@ -1000,14 +1018,33 @@ These commands are useful after editing local web or public files. They do not d
 
 #### Uninstall
 
+Run Full Uninstall on MAIN. Every configured NODE must be reachable over SSH and pass trust verification before any addon removal begins. A failed preflight stops the operation.
+
 | Command | What it does |
 | --- | --- |
 | `sh uninstall.sh` | Remove the web UI and service hooks while preserving the addon files, settings, and stored data. |
-| `sh uninstall.sh full` | Prompts before removing MerVLAN files, settings, stored data, and reachable node installations; it also asks whether to delete retained update/manual backups. |
-| `sh uninstall.sh full --yes --delete-backups` | Non-interactive full uninstall for a controlled automation run. It explicitly confirms both complete removal and backup deletion. |
+| `sh uninstall.sh full` | Confirm removal of MerVLAN and its data on MAIN and configured NODEs by typing `UNINSTALL`, then answer a separate prompt about deleting retained backups. |
+| `sh uninstall.sh full --yes` | Fully uninstall MerVLAN non-interactively and keep retained backups. |
+| `sh uninstall.sh full --yes --delete-backups` | Fully uninstall MerVLAN non-interactively and permanently delete retained backups. |
+
+After Full Uninstall completes successfully, reboot MAIN and all previously configured NODEs to complete removal. Existing VLAN configurations may remain active until reboot.
 
 > [!CAUTION]
-> A full uninstall permanently removes MerVLAN data. Choosing backup deletion also permanently removes every saved backup. The non-interactive form requires both explicit flags; it is intended only for controlled uninstallation. To refresh the current web UI without changing service state, use the recommended reinstall command instead.
+> A full uninstall permanently removes MerVLAN data. Choosing backup deletion also permanently removes every saved backup. Use the non-interactive forms only for controlled uninstallation. To refresh the current web UI while preserving service state, use the reinstall command above.
+
+<a id="emergency-full-cleanup"></a>
+
+##### Emergency Full Cleanup
+
+If Full Uninstall fails, you can run the standalone cleaner once no MerVLAN operation is active. Follow any instructions for unresolved Recovery first. Run the cleaner locally on MAIN and separately on each affected NODE.
+
+```sh
+if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; else sh /jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh; fi
+```
+
+Full Uninstall attempts to stage the cleaner in `/tmp` on MAIN before removal. Install and Update include the copy under `EMERG/` on MAIN, and Full Sync distributes it to NODEs. If a device has neither copy, manually copy the supplied cleaner to `/tmp/mervlan_full_cleanup.sh`. If staging reported an unverified `/tmp` copy, confirm that file is the supplied cleaner before running the command. The command chooses a single copy by file availability. If that copy fails or refuses cleanup, review its output and address the reported condition.
+
+The cleaner asks for confirmation and keeps backups by default. If you request deletion, only eligible backups are deleted. The cleaner can refuse to proceed when it detects active MerVLAN work or cannot verify that cleanup is safe. Once cleanup succeeds, reboot each cleaned device before reinstalling. The cleaner asks before rebooting.
 
 <a id="update-backup-and-restore-commands"></a>
 
@@ -1269,6 +1306,8 @@ The recovery helper refuses missing or corrupt evidence, unknown target states o
 
 After a committed replacement, Repair keeps its current backup and removes older verified committed or rolled-back Repair backups. Ambiguous or unfinished transactions are preserved. A failed cleanup may leave a retired directory for inspection. Adaptive no-op leaves backups alone.
 
+<a id="emergency-recovery-for-an-interrupted-update-or-restore"></a>
+
 #### Emergency Recovery for an Interrupted Update or Restore
 
 If ordinary Update or Restore reports unresolved recovery, or the installed updater or backup manager is unavailable, use the independent helper stored outside the active installation on MAIN. First inspect the status and available archives:
@@ -1327,15 +1366,15 @@ For a committed target awaiting retirement, use `recover.sh retire-target` with 
 | Command | What it does |
 | --- | --- |
 | `sh functions/update_mervlan.sh restore` | Open the interactive restore and backup-management menu. |
-| `sh functions/update_mervlan.sh restore ARCHIVE` | Restore an exact automatic or manual backup after confirmation. Use the complete filename from the inventory. |
-| `sh functions/update_mervlan.sh restore ARCHIVE yes` | Restore that backup without interactive confirmation. |
+| `sh functions/update_mervlan.sh restore ARCHIVE` | Restore validated user state from the selected automatic or manual backup onto the current version after confirmation. Use the complete filename from the inventory. |
+| `sh functions/update_mervlan.sh restore ARCHIVE yes` | Restore that backup's user state without interactive confirmation. |
 | `sh functions/update_mervlan.sh undo restore` | Undo the last successful restore after confirmation, while its temporary backup is available. |
 | `sh functions/update_mervlan.sh undo update` | Undo the last successful update after confirmation, while its temporary shortcut and automatic backup are available. |
 | `sh functions/update_mervlan.sh undo restore yes` | Undo Restore without interactive confirmation. |
 | `sh functions/update_mervlan.sh undo update yes` | Undo Update without interactive confirmation. |
 
 > [!CAUTION]
-> An optional final `yes` skips interactive confirmation for Restore, Undo and backup creation/deletion. Prefer interactive confirmation unless automating a controlled operation. Check the selected backup name carefully. Ordinary Restore and Undo operate on complete installations, not settings alone.
+> An optional final `yes` skips interactive confirmation for Restore, Undo and backup creation/deletion. Prefer interactive confirmation unless automating a controlled operation. Check the selected backup name carefully. [Normal Restore](#restoring-a-backup) applies archived user state to the current version. Undo restores the previous installation, including its code and version.
 
 ### Service and Boot Control
 
@@ -1556,7 +1595,7 @@ Technical terms used across the guide, in plain language.
 | **Authorized Keys**  | A file on each router listing SSH public keys that are allowed to connect without a password. MerVLAN's public key must be present here on every node.                                            |
 | **Base radio**       | The primary wireless interface for a band - wl0 (2.4 GHz), wl1 (5 GHz), wl2 (6 GHz). Assigning VLANs to base radios is possible but less stable than using Guest Network SSIDs.                   |
 | **br0**              | The router's default LAN bridge. All interfaces are in br0 out of the box. MerVLAN moves relevant interfaces out of br0 and into dedicated per-VLAN bridges during apply.                         |
-| **Cron**             | A time-based job scheduler built into the router OS. MerVLAN's health monitor runs as a cron job every five minutes when Apply on Boot is enabled.                                                |
+| **Cron**             | A time-based job scheduler built into the router OS. When Apply on Boot is enabled, cron triggers MerVLAN every five minutes and the Periodic Heal interval determines when full Heal is due. |
 | **Dropbear**         | The SSH server and client built into Asuswrt-Merlin. MerVLAN uses Dropbear's SSH client to connect from the main router to nodes.                                                                 |
 | **Dry Run**          | A Settings-modal mode where the full apply pipeline runs but no changes are committed to the network. ON by default - used to safely validate a config before going live.                         |
 | **ebtables**         | A packet filtering tool that works at Layer 2 (Ethernet level). MerVLAN uses it to enforce VLAN isolation and quarantine rules on network bridges.                                                |

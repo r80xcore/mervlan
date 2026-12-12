@@ -86,8 +86,8 @@ Out of the box, Asuswrt-Merlin in AP mode treats all physical LAN ports and wire
 - **[SSH Key Management](docs/HELP.md#6-ssh-key-install)** – Automated ED25519 key generation and guided setup for AiMesh and standalone APs.
 - **[Active Clients & MAC Shield](docs/HELP.md#7-logs--monitoring)** – Real-time VLAN client inventory, MAC Shield isolation controls, and live command/runtime logs.
 - **[Settings & Dry Run](docs/HELP.md#settings-modal)** – Safe configuration simulation with Dry Run mode, STP, Pause Event Reactions, and Native SSID (ENS) controls.
-- **[Boot Persistence & Auto-Heal](docs/HELP.md#5-applying-your-configuration)** – Automatic configuration re-apply on boot with continuous 5-minute health monitoring.
-- **[Update, Backup & Restore](docs/HELP.md#8-updating-or-restoring-mervlan)** – One-click updates across release channels, automatic pre-update backups, point-in-time restore, and undo tools.
+- **[Boot Persistence & Auto-Heal](docs/HELP.md#5-applying-your-configuration)** – Automatic configuration re-apply on boot, event-driven healing, and a configurable periodic Heal interval that defaults to five minutes.
+- **[Update, Backup & Restore](docs/HELP.md#8-updating-or-restoring-mervlan)** – One-click updates across release channels, automatic pre-update backups, user-state restore, and undo tools.
 
 ---
 
@@ -168,17 +168,26 @@ If the web UI looks out of sync after manual file changes, use the log-preservin
 
 <h2 id="uninstall">Uninstall <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-Standard uninstall removes the web UI and service hooks while preserving MerVLAN files and stored data. Full uninstall removes the complete addon and its settings, then explicitly asks whether retained update/manual backups should be deleted too.
+Standard uninstall removes the web UI and service hooks while preserving MerVLAN files and stored data. Run Full Uninstall on MAIN. Before removal begins, every configured NODE must be reachable over SSH and pass trust verification. If any NODE fails preflight, Full Uninstall stops before removing the addon.
 
 | Command | What it does |
 | --- | --- |
-| `sh uninstall.sh full` | Fully uninstall MerVLAN after confirmation, with a separate backup-deletion choice. |
-| `sh uninstall.sh full --yes --delete-backups` | Fully uninstall MerVLAN non-interactively, including retained backups, for a controlled automation run. |
+| `sh uninstall.sh full` | Confirm removal interactively by typing `UNINSTALL`, then answer a separate prompt about deleting retained backups. |
+| `sh uninstall.sh full --yes` | Fully uninstall MerVLAN non-interactively and keep retained backups. |
+| `sh uninstall.sh full --yes --delete-backups` | Fully uninstall MerVLAN non-interactively and permanently delete retained backups. |
+
+After Full Uninstall completes successfully, reboot MAIN and all previously configured NODEs to complete removal. Existing VLAN configurations may remain active until reboot.
 
 > [!CAUTION]
 > Choosing backup deletion permanently removes every saved MerVLAN backup.
 
 For standard uninstall and UI refresh commands, see [Install, Reinstall, and Uninstall Commands](docs/HELP.md#install-reinstall-and-uninstall-commands).
+
+If Full Uninstall fails, use [Emergency Full Cleanup](docs/HELP.md#emergency-full-cleanup). When no MerVLAN operation is active, run this separately on MAIN and each affected NODE.
+
+```sh
+if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; else sh /jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh; fi
+```
 
 ---
 
@@ -202,9 +211,9 @@ changed. See the Help Guide for the full safety requirements.
 
 The **Restore** tab keeps the three newest automatic update backups and up to three named manual backups. You can create, restore, or delete backups directly from the web UI.
 
-A restore returns the complete MerVLAN installation—including its version, settings, and stored data—to the selected backup. MerVLAN validates the backup first and keeps the current installation available for automatic recovery if the restored version cannot be activated successfully.
+Normal Restore keeps the current MerVLAN code and version and overlays validated user state from the selected backup. It merges archived settings into the current schema, restores archived MAC Shield and client-name databases where present, and restores the SSH identity and applicable durable NODE trust state. MerVLAN validates the archive and keeps the pre-restore installation available for rollback if activation fails.
 
-After a successful update or restore, a temporary **Undo Update** or **Undo Restore** option may be available until the next reboot.
+**Undo Restore** and **Undo Update** return to the full installation from before the corresponding operation, including its code and version, when the temporary undo option is available. [Independent Emergency Recovery](docs/HELP.md#emergency-recovery-for-an-interrupted-update-or-restore) runs from outside the active installation and can recover MAIN from a validated full backup.
 
 For step-by-step instructions, see [Updating or Restoring MerVLAN](docs/HELP.md#8-updating-or-restoring-mervlan). For manual commands, see [Update, Backup, and Restore Commands](docs/HELP.md#update-backup-and-restore-commands). The same Help Guide is available from <kbd>INFO</kbd> &rarr; <kbd>Help</kbd> in the MerVLAN UI.
 

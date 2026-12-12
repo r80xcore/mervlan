@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: uninstall.sh || version: 0.51                      #
+#                   - File: uninstall.sh || version: 0.52                      #
 # ============================================================================ #
 # - Purpose:    Disable the MerVLAN addon and clean up necessary files.        #
 #                                                                              #
@@ -31,8 +31,6 @@ if [ "$#" -gt 0 ]; then
 else
     ACTION="standard"
 fi
-. /usr/sbin/helper.sh
-
 FULL_DELETE_BACKUPS=0
 FULL_UNINSTALL_ASSUME_YES=0
 FULL_DELETE_BACKUPS_REQUESTED=0
@@ -85,6 +83,78 @@ confirm_full_uninstall() {
     case "$_cfu_backups" in y|Y|yes|YES) FULL_DELETE_BACKUPS=1 ;; esac
     return 0
 }
+
+uninstall_stage_full_cleanup() {
+    local _usfc_source="$MERV_BASE/EMERG/mervlan_full_cleanup.sh"
+    local _usfc_target=/tmp/mervlan_full_cleanup.sh _usfc_dir _usfc_time _usfc_ok=1
+    [ -s "$_usfc_source" ] && [ -f "$_usfc_source" ] && [ ! -L "$_usfc_source" ] || return 1
+    [ ! -L "$_usfc_target" ] &&
+        { [ ! -e "$_usfc_target" ] || [ -f "$_usfc_target" ]; } || return 1
+
+    # This runs before maintenance support is loaded. Reserve a private
+    # directory with mkdir, without relying on mktemp on the router.
+    _usfc_time=$(date +%s) || return 1
+    case "$_usfc_time" in ''|*[!0-9]*) return 1 ;; esac
+    _usfc_dir="/tmp/.mervlan-uninstall-cleaner.$$.$_usfc_time"
+    ( umask 077; mkdir "$_usfc_dir" ) || return 1
+    if cp "$_usfc_source" "$_usfc_dir/mervlan_full_cleanup.sh" &&
+       cmp -s "$_usfc_source" "$_usfc_dir/mervlan_full_cleanup.sh" &&
+       chmod 700 "$_usfc_dir/mervlan_full_cleanup.sh" &&
+       # Give mv the known parent so it cannot interpret the target as a directory.
+       mv -f "$_usfc_dir/mervlan_full_cleanup.sh" /tmp/ &&
+       [ -f "$_usfc_target" ] && [ ! -L "$_usfc_target" ] &&
+       cmp -s "$_usfc_source" "$_usfc_target"; then
+        _usfc_ok=0
+    fi
+    rm -f "$_usfc_dir/mervlan_full_cleanup.sh"
+    rmdir "$_usfc_dir"
+    return "$_usfc_ok"
+}
+
+MERV_MAINTENANCE_ENTRY_ADMITTED=0
+uninstall_maintenance_release() {
+    [ "$MERV_MAINTENANCE_ENTRY_ADMITTED" = "1" ] || return 0
+    merv_maintenance_direct_release || {
+        echo "[uninstall] ERROR: maintenance owner cleanup failed; recovery is required" >&2
+        return 1
+    }
+    MERV_MAINTENANCE_ENTRY_ADMITTED=0
+    return 0
+}
+
+uninstall_maintenance_exit_handler() {
+    local _ume_status=$?
+    trap - EXIT
+    if ! uninstall_maintenance_release; then
+        _ume_status=1
+    fi
+    if [ "$ACTION" = "full" ] && [ "$_ume_status" -ne 0 ]; then
+        echo "[uninstall] Full Uninstall did not finish. You can use the standalone Emergency Full Cleanup tool." >&2
+        echo "[uninstall] If the error reports that Recovery is required, follow the Recovery instructions first." >&2
+        if [ ! -f /tmp/mervlan_full_cleanup.sh ]; then
+            echo "[uninstall] The staged cleaner is unavailable on this device." >&2
+        elif [ "$FULL_CLEANUP_STAGED" != "1" ] || [ -L /tmp/mervlan_full_cleanup.sh ]; then
+            echo "[uninstall] The /tmp copy is unverified. Confirm it is the supplied cleaner before running the command." >&2
+        fi
+        echo "[uninstall] When no MerVLAN operation is active, run this separately on MAIN and each affected NODE:" >&2
+        echo 'if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; else sh /jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh; fi' >&2
+        echo "[uninstall] If neither copy is present on a device, copy the supplied cleaner there manually first." >&2
+    fi
+    exit "$_ume_status"
+}
+
+confirm_full_uninstall || exit 0
+FULL_CLEANUP_STAGED=0
+trap 'uninstall_maintenance_exit_handler' EXIT
+if [ "$ACTION" = "full" ]; then
+    if uninstall_stage_full_cleanup 2>/dev/null; then
+        FULL_CLEANUP_STAGED=1
+    else
+        echo "[uninstall] WARNING: Could not verify staging the Emergency Full Cleanup script in /tmp." >&2
+    fi
+fi
+
+. /usr/sbin/helper.sh
 
 mervlan_metadata_remove_all() {
     _mmra_file="${_am_settings_path:-/jffs/addons/custom_settings.txt}"
@@ -191,7 +261,6 @@ fi
 MERV_MAINTENANCE_RECOVERY_ROOT="${MERV_MAINTENANCE_RECOVERY_ROOT:-${MERV_BASE%/*}/mervlan_backups}"
 MERV_MAINTENANCE_RECOVERY_MARKER="$MERV_MAINTENANCE_RECOVERY_ROOT/.mervlan.recovery"
 
-MERV_MAINTENANCE_ENTRY_ADMITTED=0
 uninstall_maintenance_admit() {
     # v0.53.26 Update parents inherit the authenticated owner tuple and
     # durable activated/quiesced state but do not export the newer descriptive
@@ -222,25 +291,6 @@ uninstall_maintenance_admit() {
     fi
     MERV_MAINTENANCE_ENTRY_ADMITTED=1
     return 0
-}
-
-uninstall_maintenance_release() {
-    [ "$MERV_MAINTENANCE_ENTRY_ADMITTED" = "1" ] || return 0
-    merv_maintenance_direct_release || {
-        echo "[uninstall] ERROR: maintenance owner cleanup failed; recovery is required" >&2
-        return 1
-    }
-    MERV_MAINTENANCE_ENTRY_ADMITTED=0
-    return 0
-}
-
-uninstall_maintenance_exit_handler() {
-    local _ume_status=$?
-    trap - EXIT
-    if ! uninstall_maintenance_release; then
-        _ume_status=1
-    fi
-    exit "$_ume_status"
 }
 
 # ========================================================================== #
@@ -983,9 +1033,7 @@ EOF
     return 0
 }
 
-confirm_full_uninstall || exit 0
 uninstall_maintenance_admit || exit 1
-trap 'uninstall_maintenance_exit_handler' EXIT
 
 if [ "$ACTION" = "full" ]; then
     preflight_full_uninstall_nodes || exit 1
@@ -1179,7 +1227,7 @@ fi
 if [ "$ACTION" = "reinstall" ]; then
     logger -t "$LOGTAG" "$ADDON public/runtime publication removed for reinstall"
     echo "[uninstall] MerVLAN public/runtime publication removed for reinstall"
-else
+elif [ "$ACTION" != "full" ]; then
     logger -t "$LOGTAG" "$ADDON uninstalled"
     echo "[uninstall] MerVLAN uninstalled successfully"
 fi
@@ -1188,19 +1236,17 @@ fi
 if [ "$ACTION" = "full" ]; then
     echo "[uninstall] Running full uninstall (removing all addon data)"
     logger -t "$LOGTAG" "Performing full uninstall (removing addon directories)"
-    FULL_NODE_CLEANUP_OK="${FULL_REMOTE_CLEANUP_DONE:-0}"
-    [ "$FULL_NODE_CLEANUP_OK" = "1" ] || {
+    [ "${FULL_REMOTE_CLEANUP_DONE:-0}" = "1" ] || {
         echo "[uninstall] ERROR: verified remote cleanup was not completed; retaining local control plane" >&2
         exit 1
     }
-    rm -rf /jffs/addons/mervlan 2>/dev/null
-    rm -rf /www/user/mervlan 2>/dev/null || :
-    if [ "$FULL_NODE_CLEANUP_OK" = "1" ]; then
-        case "$MERV_STATE_ROOT" in
-            /jffs/addons/mervlan_state) rm -rf "$MERV_STATE_ROOT" 2>/dev/null || FULL_NODE_CLEANUP_OK=0 ;;
-            *) echo "[uninstall] Preserving non-default durable state root: $MERV_STATE_ROOT" ;;
-        esac
-    fi
+    FULL_CLEANUP_OK=1
+    rm -rf /jffs/addons/mervlan 2>/dev/null || FULL_CLEANUP_OK=0
+    rm -rf /www/user/mervlan 2>/dev/null || FULL_CLEANUP_OK=0
+    case "$MERV_STATE_ROOT" in
+        /jffs/addons/mervlan_state) rm -rf "$MERV_STATE_ROOT" 2>/dev/null || FULL_CLEANUP_OK=0 ;;
+        *) echo "[uninstall] Preserving non-default durable state root: $MERV_STATE_ROOT" ;;
+    esac
     if [ "$FULL_DELETE_BACKUPS" = "1" ]; then
         rm -rf /jffs/addons/mervlan_backups 2>/dev/null || {
             echo "[uninstall] ERROR: could not remove retained MerVLAN backups" >&2
@@ -1214,18 +1260,25 @@ if [ "$ACTION" = "full" ]; then
         echo "[uninstall] ERROR: could not remove the exact legacy MerVLAN page" >&2
         exit 1
     fi
-    echo "[uninstall] All addon files and data removed"
 fi
 if ! uninstall_maintenance_release; then
     echo "[uninstall] ERROR: maintenance owner cleanup failed; recovery is required" >&2
     exit 1
 fi
-trap - EXIT
 if [ "$ACTION" = "full" ]; then
     if ! uninstall_remove_empty_recovery_tmp; then
         echo "[uninstall] ERROR: recovery scratch cleanup could not be verified" >&2
         exit 1
     fi
-    rm -rf /tmp/mervlan_tmp 2>/dev/null
+    rm -rf /tmp/mervlan_tmp 2>/dev/null || FULL_CLEANUP_OK=0
+    if [ "$FULL_CLEANUP_OK" = "1" ]; then
+        logger -t "$LOGTAG" "$ADDON uninstalled"
+        echo "[uninstall] Full uninstall completed successfully."
+        echo "[uninstall] Existing VLAN configurations may remain active until reboot."
+        echo "[uninstall] Reboot MAIN and all previously configured NODEs to complete removal."
+    else
+        echo "[uninstall] WARNING: One or more cleanup operations could not be completed. Verify removal before reinstalling." >&2
+        exit 1
+    fi
 fi
 exit 0
