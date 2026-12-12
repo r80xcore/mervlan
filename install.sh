@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                    - File: install.sh || version="0.75"                      #
+#                    - File: install.sh || version="0.77"                      #
 # ============================================================================ #
 # - Purpose:    Enable the MerVLAN addon and set up necessary files            #
 #                                                                              #
@@ -165,7 +165,10 @@ install_staged_support_root_valid() {
         functions/update_mervlan.sh functions/mervlan_recover.sh \
         functions/mervlan_backup.sh functions/mervlan_wan.sh; do
         [ ! -L "$_isrsv_root/$_isrsv_file" ] &&
-            [ -f "$_isrsv_root/$_isrsv_file" ] || return 1
+            [ -f "$_isrsv_root/$_isrsv_file" ] || {
+                printf '[install] ERROR: missing or unsafe staged support file %s\n' "$_isrsv_file" >&2
+                return 1
+            }
     done
     [ -x "$_isrsv_root/functions/mervlan_wan.sh" ] || return 1
     if grep -Fqx '# MerVLAN sequential Update contract: 1' "$_isrsv_root/functions/update_mervlan.sh"; then
@@ -3027,9 +3030,16 @@ download_mervlan() {
       version="unknown"
     fi
     
-    # Rename tarball to include branch and version
-    local final_name="mervlan-${BRANCH}-${version}.tar.gz"
-    mv "$archive_dir/mervlan_temp.tar.gz" "$archive_dir/$final_name"
+    # Flatten the branch only for the local filename. The source ref stays exact.
+    local filename_branch final_name
+    filename_branch=$(printf '%s' "$BRANCH" | tr '/' '-')
+    final_name="mervlan-${filename_branch}-${version}.tar.gz"
+    if [ -d "$archive_dir/$final_name" ] ||
+       ! mv "$archive_dir/mervlan_temp.tar.gz" "$archive_dir/$final_name"; then
+      echo "[download_mervlan] ERROR: could not rename archive to $final_name" >&2
+      RESULT_DOWNLOAD="FAIL - archive rename"
+      return 1
+    fi
     echo "[download_mervlan] Renamed to $final_name"
     
     # Set SELECTED_TARBALL for later use
@@ -3361,6 +3371,7 @@ verify_reinstall_projection() {
 # ========================================================================== #
 
 install_stage_target_before_admission() {
+    local source_result source_tag
     case "$MODE" in full|tarball) ;; *) return 0 ;; esac
     if [ "$MERV_INSTALL_SUPPORT_HANDOFF" = "1" ]; then
         [ "$MERV_INSTALL_HANDOFF_ADOPTED" = "1" ] || return 1
@@ -3368,6 +3379,40 @@ install_stage_target_before_admission() {
             install_pre_admission_stage_failure
             return 1
         }
+        # A validated full handoff proves online acquisition completed. The
+        # optional parent result adds reporting detail without changing admission.
+        if [ "$MODE" = "full" ]; then
+            RESULT_DOWNLOAD="PASS"
+            RESULT_SOURCE="PASS - selected source $BRANCH"
+            source_result="${MERV_INSTALL_HANDOFF_SOURCE_RESULT:-}"
+            case "$source_result" in
+                'WARN - main fallback (release and tag lookup unavailable)'|\
+                'WARN - main fallback (stable archive unavailable)')
+                    RESULT_SOURCE="$source_result"
+                    INSTALL_HAS_WARNINGS=1
+                    ;;
+                'PASS - latest GitHub release '*|'PASS - latest stable tag '*)
+                    source_tag="${source_result#PASS - latest GitHub release }"
+                    source_tag="${source_tag#PASS - latest stable tag }"
+                    case "$source_tag" in *[!v0-9.]*) source_tag="" ;; esac
+                    if stable_tag_is_valid "$source_tag"; then RESULT_SOURCE="$source_result"; fi
+                    ;;
+                *)
+                    case "$BRANCH:${MERV_INSTALL_STAGED_ROOT##*/}" in
+                        main:mervlan-main)
+                            RESULT_SOURCE="WARN - main fallback"
+                            INSTALL_HAS_WARNINGS=1
+                            ;;
+                        dev:*) RESULT_SOURCE="PASS - dev branch" ;;
+                        main:*) : ;;
+                        *) RESULT_SOURCE="PASS - custom branch $BRANCH" ;;
+                    esac
+                    ;;
+            esac
+        else
+            RESULT_SOURCE="PASS - selected local archive"
+            RESULT_DOWNLOAD="SKIPPED - using local archive"
+        fi
         return 0
     fi
     install_path_chain_safe "$TMP_DIR" || return 1
@@ -3406,6 +3451,8 @@ install_stage_target_before_admission() {
         MERV_INSTALL_HANDOFF_POLICY MERV_INSTALL_HANDOFF_SSH_USER \
         MERV_INSTALL_HANDOFF_SSH_PORT MERV_INSTALL_HANDOFF_TOKEN \
         MERV_INSTALL_WIZARD_DONE
+    MERV_INSTALL_HANDOFF_SOURCE_RESULT="$RESULT_SOURCE"
+    export MERV_INSTALL_HANDOFF_SOURCE_RESULT
     if [ "$TEST_RUN" = "1" ]; then
         exec /bin/sh "$INSTALL_STAGED_ROOT/install.sh" "$MODE" --test-run
     else
