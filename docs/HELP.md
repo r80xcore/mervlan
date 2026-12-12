@@ -1036,7 +1036,7 @@ After Full Uninstall completes successfully, reboot MAIN and all previously conf
 
 ##### Emergency Full Cleanup
 
-If Full Uninstall fails, you can run the standalone cleaner once no MerVLAN operation is active. Follow any instructions for unresolved Recovery first. Run the cleaner locally on MAIN and separately on each affected NODE.
+Use the standalone cleaner as a last resort if Full Uninstall fails or a stuck MerVLAN operation prevents removal. Run the cleaner locally on MAIN and separately on each affected NODE.
 
 ```sh
 if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; else sh /jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh; fi
@@ -1044,7 +1044,7 @@ if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; el
 
 Full Uninstall attempts to stage the cleaner in `/tmp` on MAIN before removal. Install and Update include the copy under `EMERG/` on MAIN, and Full Sync distributes it to NODEs. If a device has neither copy, manually copy the supplied cleaner to `/tmp/mervlan_full_cleanup.sh`. If staging reported an unverified `/tmp` copy, confirm that file is the supplied cleaner before running the command. The command chooses a single copy by file availability. If that copy fails or refuses cleanup, review its output and address the reported condition.
 
-The cleaner asks for confirmation and keeps backups by default. If you request deletion, only eligible backups are deleted. The cleaner can refuse to proceed when it detects active MerVLAN work or cannot verify that cleanup is safe. Once cleanup succeeds, reboot each cleaned device before reinstalling. The cleaner asks before rebooting.
+The cleaner asks for confirmation and keeps backups by default. If you request deletion, only eligible backups are deleted. After confirmation, it attempts to stop identified MerVLAN processes. If any remain active, it preserves the installation and runtime files and reports incomplete cleanup. Once cleanup succeeds, reboot each cleaned device before reinstalling. The cleaner asks before rebooting.
 
 <a id="update-backup-and-restore-commands"></a>
 

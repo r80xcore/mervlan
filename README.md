@@ -183,7 +183,7 @@ After Full Uninstall completes successfully, reboot MAIN and all previously conf
 
 For standard uninstall and UI refresh commands, see [Install, Reinstall, and Uninstall Commands](docs/HELP.md#install-reinstall-and-uninstall-commands).
 
-If Full Uninstall fails, use [Emergency Full Cleanup](docs/HELP.md#emergency-full-cleanup). When no MerVLAN operation is active, run this separately on MAIN and each affected NODE.
+If Full Uninstall fails or a MerVLAN operation is stuck, use [Emergency Full Cleanup](docs/HELP.md#emergency-full-cleanup). Run it separately on MAIN and each affected NODE.
 
 ```sh
 if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; else sh /jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh; fi
