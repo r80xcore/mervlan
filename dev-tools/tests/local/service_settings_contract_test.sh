@@ -163,7 +163,7 @@ grep -Fq '[ "$SETTINGS_ONLY" -eq 1 ] && [ "$DRY_RUN_FORCED" -eq 0 ] && [ "$DRY_R
 grep -q 'SETTINGS_CONTROL_PLANE=1' "$SYNC_FILE" || fail 'settings-only control-plane activation missing'
 grep -q 'Settings-only control-plane mode: synchronizing settings despite configured Dry Run' "$SYNC_FILE" || fail 'control-plane synchronization log missing'
 
-KICK_BLOCK=$(sed -n '/# Replace the ordinary Save kick/,/return "\$_se_script_rc"/p' "$EVENT_HANDLER_FILE")
+KICK_BLOCK=$(sed -n '/# Correlated Saves wake only their backend-issued obligation/,/return "\$_se_script_rc"/p' "$EVENT_HANDLER_FILE")
 printf '%s\n' "$KICK_BLOCK" | grep -Fq '[ "$_se_script_rc" -eq 0 ]' || fail 'backend wake can follow a failed Save'
 printf '%s\n' "$KICK_BLOCK" | grep -Fq '[ "$_se_release_rc" -eq 0 ]' || fail 'backend wake can bypass failed lock cleanup'
 printf '%s\n' "$KICK_BLOCK" | grep -Fq 'unset MERV_ACTION_LOCK_PARENT_HELD' || fail 'backend wake inherits stale parent ownership'

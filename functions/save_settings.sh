@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: save_settings.sh || version="0.61"                     #
+#               - File: save_settings.sh || version="0.62"                     #
 # ============================================================================ #
 # - Purpose:    Save current vlanmgr_* settings from custom_settings.txt into  #
 #               settings.json (persistent storage) and public settings.json.   #
@@ -316,6 +316,8 @@ SAVE_SCOPE=$(awk -v out="${TMP_KV}" '
         if (key == "progress_token" || key == "action_request_token" || key ~ /^sshtrust_[A-Za-z0-9_]*$/) {
             next
         }
+        # Keep a tab-padded interval invalid after the shell splits the staged TSV.
+        if (key == "HEAL_CRON_MINUTES" && val ~ /\t/) val = ""
         printf "%s\t%s\n", key, val > out
         wrote = 1
     }
@@ -807,7 +809,7 @@ seed_general_section_if_missing() {
 
 is_general_setting_key() {
     case "${1:-}" in
-        BOOT_ENABLED|PAUSE|ENABLE_STP|DRY_RUN|EXPERIMENTAL|ENABLE_NATIVE_SSID|AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES|NODE_PARALLELISM|BOOT_RC_TIMEOUT)
+        BOOT_ENABLED|PAUSE|ENABLE_STP|DRY_RUN|EXPERIMENTAL|ENABLE_NATIVE_SSID|AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES|NODE_PARALLELISM|BOOT_RC_TIMEOUT|HEAL_CRON_MINUTES)
             return 0 ;;
         *) return 1 ;;
     esac
@@ -1168,6 +1170,7 @@ printf '' > "${_save_batch}" 2>/dev/null || _save_stage_abort "save_settings.sh:
 
 # Validate all bounded/structured settings in a single pass before any section
 # seeding or JSON mutation occurs.
+_save_heal_cron_in_payload=
 while IFS="$_save_tab" read -r _vne_key _vne_value; do
     case "$_vne_key" in
         NODE_PARALLELISM)
@@ -1176,6 +1179,11 @@ while IFS="$_save_tab" read -r _vne_key _vne_value; do
         BOOT_RC_TIMEOUT)
             validate_boot_rc_timeout_kv "$_vne_key" "$_vne_value" ||
                 _save_stage_abort "save_settings.sh: invalid BOOT_RC_TIMEOUT='$_vne_value' (expected 0 or integer 5-120)" ;;
+        HEAL_CRON_MINUTES)
+            case "$_vne_value" in
+                5|10|15|30|45|60) _save_heal_cron_in_payload=$_vne_value ;;
+                *) _save_stage_abort "save_settings.sh: invalid HEAL_CRON_MINUTES (expected 5, 10, 15, 30, 45 or 60)" ;;
+            esac ;;
         WAN_NATIVE_*|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|PERSISTENT_DEBUG_LOGGING)
             validate_wan_native_kv "$_vne_key" "$_vne_value" ||
                 _save_stage_abort "save_settings.sh: invalid WAN Native setting $_vne_key=$_vne_value (use none or VLAN 2-4094)" ;;
@@ -1358,6 +1366,30 @@ json_validate_file "${_save_candidate}" 2>/dev/null || {
     rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${TMP_OVERRIDE}" "${TMP_CLIENTMETA}" "${TMP_NORMAL}" "${_save_candidate}"
     exit 1
 }
+
+# The shared digest excludes MAIN-only settings by line. Give the validated
+# Heal member its own line when a compact settings file puts other keys there.
+if [ -n "$_save_heal_cron_in_payload" ]; then
+    LC_ALL=C awk '
+        match($0, /(^|[{,])[[:blank:]]*"HEAL_CRON_MINUTES"[[:blank:]]*:[[:blank:]]*"[0-9]+"[[:blank:]]*,?/) {
+            end = RSTART + RLENGTH
+            start = index(substr($0, RSTART, RLENGTH), "\"HEAL_CRON_MINUTES\"") + RSTART - 1
+            before = substr($0, 1, start - 1)
+            after = substr($0, end)
+            if (before ~ /[^[:blank:]]/ || after ~ /[^[:space:]]/) {
+                if (before ~ /[^[:blank:]]/) sub(/[[:blank:]]*$/, "\n    ", before)
+                $0 = before substr($0, start, end - start) (after ~ /[^[:space:]]/ ? "\n" : "") after
+            }
+        }
+        { print }
+    ' "${_save_candidate}" > "${TMP_JSON}" ||
+        _save_stage_abort "save_settings.sh: failed to format staged Heal interval"
+    if ! cmp -s "${TMP_JSON}" "${_save_candidate}" &&
+       [ "$(json_get_section_value_strict General HEAL_CRON_MINUTES "${SETTINGS_FILE}" 2>/dev/null)" != "$_save_heal_cron_in_payload" ]; then
+        cat "${TMP_JSON}" > "${_save_candidate}" && json_validate_file "${_save_candidate}" ||
+            _save_stage_abort "save_settings.sh: failed to stage formatted Heal interval"
+    fi
+fi
 
 _save_node_sync_required="yes"
 if [ -n "${_save_node_sync_before_digest}" ] && [ -f "${_save_candidate}" ]; then

@@ -131,6 +131,19 @@ cleanup and releases its event lock before requesting the snapshot and pruning
 orphaned inventory files. The snapshot uses bounded observation autostart, and
 pruning uses its own process ownership checks.
 
+MAIN and NODE keep the five-minute Heal cron trigger. The shared
+`General.HEAL_CRON_MINUTES` setting offers 5, 10, 15, 30, 45, or 60 minutes
+under Settings → Boot & Heal. Values above five minutes space out full
+periodic health, Shield, DHCP Hold, deferred boot/node recovery, and client
+snapshot work. An eligible settings-sync obligation can still wake every five
+minutes, and router events trigger Heal on their usual schedule.
+
+Each device tracks the start of its last completed periodic pass in
+`/tmp/mervlan_tmp/locks/vlan_heal_cron.last`. Heal records it after successful
+cleanup and release of its event lock. Unconfirmed Manager repair, failed
+health work, and admission or cleanup failures leave the next scheduled tick
+eligible to retry. The stamp is volatile and invalid time data allows a pass.
+
 With Pause Event Reactions on, the periodic tick still reconciles DHCP Hold
 ownership, restores the Shields, services pending settings and boot-hook
 retries, and prunes stale inventory after releasing the event lock. VLAN

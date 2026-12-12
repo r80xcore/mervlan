@@ -323,7 +323,7 @@ const settingsMarkup = source.slice(source.indexOf('<div id="serviceSettingsModa
   source.indexOf('<!-- ======== Development-only Developer Tools Modal'));
 const categories = [
   ['Network behavior', ['svcToggleSTP', 'svcToggleENS']],
-  ['Boot &amp; Heal', ['svcToggleBoot', 'svcBootRcTimeout', 'svcTogglePause']],
+  ['Boot &amp; Heal', ['svcToggleBoot', 'svcBootRcTimeout', 'svcTogglePause', 'svcHealCronSelect']],
   ['Node synchronization', ['svcToggleAutoSync', 'svcNodeParallelismSelect']],
   ['WebUI', ['svcClientRefreshSelect']],
   ['Advanced &amp; diagnostics', ['svcToggleDryRun', 'svcToggleExperimental', 'svcTogglePersistentDebug']]
@@ -357,6 +357,8 @@ for (const [index, [heading, ids]] of categories.entries()) {
 }
 expect(/id="svcNodeParallelismSelect"[\s\S]*?<option value="1">1<\/option>\s+<option value="2">2<\/option>\s+<option value="3">3<\/option>\s+<option value="4">4<\/option>\s+<option value="5">5<\/option>\s*<\/select>/.test(settingsMarkup), 'parallelism options are unchanged');
 expect(/id="svcClientRefreshSelect"[\s\S]*?<option value="0">OFF<\/option>\s+<option value="5">5m<\/option>\s+<option value="10">10m<\/option>\s+<option value="15">15m<\/option>\s+<option value="30">30m<\/option>\s+<option value="60">60m<\/option>\s*<\/select>/.test(settingsMarkup), 'client refresh options are unchanged');
+const healSelect = settingsMarkup.match(/id="svcHealCronSelect"[^>]*>([\s\S]*?)<\/select>/)[1];
+equal([...healSelect.matchAll(/<option value="(\d+)">/g)].map(option => option[1]).join(','), '5,10,15,30,45,60', 'Heal interval choices');
 expect(settingsMarkup.includes('type="number" min="0" max="120" step="1"'), 'boot timeout bounds and step are unchanged');
 expect(settingsMarkup.includes('(Recommended)'), 'auto-sync retains its Recommended indicator');
 expect(/id="svcSettingsHelpAll"\s+onclick="setServiceSettingsHelp\(\)">Show all help<\/button>\s+<button class="modal__close"/.test(settingsMarkup), 'global help is in the header beside Close');
@@ -384,10 +386,12 @@ Object.assign(context, {
 modal.querySelectorAll = selector => selector === '.svc-help-icon' ? helpButtons : [];
 modal.style.display = 'none';
 vm.runInContext(source.slice(source.indexOf('const SERVICE_SETTINGS_DEFINITIONS ='), source.indexOf('let _svcSnapshot =')), context);
+vm.runInContext(source.match(/const HEAL_CRON_MINUTES_OPTIONS = .*?;/)[0], context);
 vm.runInContext('let _svcLastStatusData = null, _developerToolsOperation = null, _developerToolsSettingsDraft = null;', context);
 [
   'getServiceSettingValue', 'writeServiceSettingControl', 'syncServiceSettingsControls',
   'readServiceSettingsControls', 'captureServiceSettingsSnapshot', 'calculateServiceSettingsChanges',
+  'normalizeHealCronMinutes', 'validateServiceSettings', 'buildServiceSettingsPayloadForMerlin',
   'markSvcSettingsDirty', 'setServiceSettingsBusy', 'setServiceSettingsLoadState', 'setServiceSettingsHelp',
   'isDeveloperToolsBuild', 'updateDeveloperToolsVisibility', 'captureDeveloperSettingsDraft',
   'restoreDeveloperSettingsDraft', 'showDeveloperToolsModal', 'closeDeveloperToolsModal', 'backToSettingsFromDeveloperTools'
@@ -425,6 +429,44 @@ context.setServiceSettingsHelp();
 expectHelp([], 'Show all help', 'global Hide all collapses every explanation');
 context.markSvcSettingsDirty();
 expect(elements.svcSettingsApplyBtn.disabled, 'help interactions leave Apply clean and controls equal to the saved snapshot');
+
+equal(elements.svcHealCronSelect.value, '5', 'missing Heal interval renders the default');
+elements.svcHealCronSelect.value = '45';
+const healBefore = context.captureServiceSettingsSnapshot(readySettings);
+const healAfter = context.readServiceSettingsControls();
+equal(context.validateServiceSettings(healAfter).length, 0, 'selected Heal interval is valid');
+const healChanges = context.calculateServiceSettingsChanges(healBefore, healAfter);
+const [healStage] = context.buildServiceSettingsTransaction(healChanges);
+equal(healStage.type, 'settings-save', 'Heal interval uses scoped Save');
+const healPayload = context.buildServiceSettingsPayloadForMerlin(healStage.changes);
+equal(JSON.stringify(healPayload), '{"vlanmgr_SAVE_SCOPE":"normal","vlanmgr_HEAL_CRON_MINUTES":"45"}', 'scoped Heal payload');
+expect(context.validateServiceSettings({ ...healAfter, HEAL_CRON_MINUTES: '045' }).length > 0, 'noncanonical interval rejected');
+context.syncServiceSettingsControls(readySettings);
+
+const conversion = vm.createContext({
+  MAX_NODES: 0, HW_SETTINGS: { MAX_ETH_PORTS: 0 }, CURRENT_LAN_TARGET: 'MAIN',
+  CURRENT_SETTINGS_SHAPE: 'sectioned', CURRENT_SETTINGS_STRUCTURED: {},
+  effectiveMaxSsids: () => 0, effectiveMaxSsidCap: () => 0, nodeTokens: () => [],
+  requireAuthoritativeSettings: () => true, syncLanFieldsToCache: noop,
+  document: { getElementById: () => ({ value: '' }) }
+});
+vm.runInContext(source.match(/const HEAL_CRON_MINUTES_OPTIONS = .*?;/)[0], conversion);
+[
+  'ensurePlainObject', 'stringOrDefault', 'normalizeHealCronMinutes', 'flattenStructuredSettingsPayload',
+  'cloneStructuredSettingsPayload', 'expandFlatSettingsToStructured', 'formToSettingsJSON',
+  'buildNormalSettingsPayloadForMerlin', 'extractManagedKeys', 'extractManagedKeysForScope'
+].forEach(name => vm.runInContext(extractFunction(name), conversion));
+const healFlat = conversion.flattenStructuredSettingsPayload({ General: { HEAL_CRON_MINUTES: '30' } });
+equal(healFlat.HEAL_CRON_MINUTES, '30', 'structured interval flattens');
+equal(conversion.flattenStructuredSettingsPayload({ General: { HEAL_CRON_MINUTES: 30 } }).HEAL_CRON_MINUTES, '5', 'numeric JSON is invalid');
+conversion.CURRENT_SETTINGS_CACHE = { HEAL_CRON_MINUTES: healFlat.HEAL_CRON_MINUTES };
+equal(JSON.parse(conversion.formToSettingsJSON()).General.HEAL_CRON_MINUTES, '30', 'form JSON preserves the shared interval');
+equal(conversion.buildNormalSettingsPayloadForMerlin().vlanmgr_HEAL_CRON_MINUTES, '30', 'normal Save sends the shared interval');
+equal(conversion.extractManagedKeys(conversion.CURRENT_SETTINGS_CACHE).HEAL_CRON_MINUTES, '30', 'interval is managed');
+for (const scope of ['normal', 'service']) {
+  equal(conversion.extractManagedKeysForScope(conversion.CURRENT_SETTINGS_CACHE, scope).HEAL_CRON_MINUTES, '30', `interval is managed in ${scope}`);
+}
+pass('Periodic Heal control, scoped Save, and structured payload preserve the interval');
 
 for (const [settings, trust, message] of [
   [{}, [], 'No nodes are configured'],

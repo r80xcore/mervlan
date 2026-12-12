@@ -2581,6 +2581,27 @@
           </label>
         </div>
 
+        <div class="svc-settings-row">
+          <div class="svc-settings-label">
+            <span>Periodic Heal interval
+              <button type="button" class="svc-help-icon" aria-label="Help for Periodic Heal interval"
+                aria-expanded="false" aria-controls="svcHealCronSelectHelp"
+                onclick="setServiceSettingsHelp(this)">i</button>
+            </span>
+            <span class="svc-settings-hint" id="svcHealCronSelectHelp" hidden>A longer interval means less frequent VLAN health checks, Shield restoration,
+              DHCP Hold reconciliation, deferred boot/node recovery, and client snapshots. Incomplete passes can retry on the next five-minute tick.
+              Event-driven Heal still runs as triggered, and automatic settings sync can still retry every five minutes.</span>
+          </div>
+          <select id="svcHealCronSelect" class="input_option" aria-label="Periodic Heal interval" onchange="markSvcSettingsDirty()">
+            <option value="5">5 min</option>
+            <option value="10">10 min</option>
+            <option value="15">15 min</option>
+            <option value="30">30 min</option>
+            <option value="45">45 min</option>
+            <option value="60">60 min</option>
+          </select>
+        </div>
+
         <h4 class="svc-settings-category">Node synchronization</h4>
         <div class="svc-settings-row">
           <div class="svc-settings-label">
@@ -4062,6 +4083,12 @@
         return value == null ? fallback : String(value);
       }
 
+      const HEAL_CRON_MINUTES_OPTIONS = ['5', '10', '15', '30', '45', '60'];
+
+      function normalizeHealCronMinutes(value) {
+        return HEAL_CRON_MINUTES_OPTIONS.includes(value) ? value : '5';
+      }
+
       function flattenStructuredSettingsPayload(data) {
         const flat = {};
         const general = ensurePlainObject(data.General);
@@ -4075,6 +4102,7 @@
         flat.HTML_CLIENT_REFRESH_MINUTES = stringOrDefault(general.HTML_CLIENT_REFRESH_MINUTES, "30");
         flat.NODE_PARALLELISM = stringOrDefault(general.NODE_PARALLELISM, "2");
         flat.BOOT_RC_TIMEOUT = stringOrDefault(general.BOOT_RC_TIMEOUT, "45");
+        flat.HEAL_CRON_MINUTES = normalizeHealCronMinutes(general.HEAL_CRON_MINUTES);
 
         const ssh = ensurePlainObject(data.SSH);
         flat.SSH_KEYS_INSTALLED = stringOrDefault(ssh.SSH_KEYS_INSTALLED, "0");
@@ -4277,7 +4305,8 @@
             AUTO_SYNC_SETTINGS: "1",
             HTML_CLIENT_REFRESH_MINUTES: "30",
             NODE_PARALLELISM: "2",
-            BOOT_RC_TIMEOUT: "45"
+            BOOT_RC_TIMEOUT: "45",
+            HEAL_CRON_MINUTES: "5"
           },
           SSH: {
             _description: "SSH settings for main router and nodes",
@@ -4342,6 +4371,7 @@
           flat.BOOT_RC_TIMEOUT,
           general.BOOT_RC_TIMEOUT ?? "45"
         );
+        general.HEAL_CRON_MINUTES = normalizeHealCronMinutes(flat.HEAL_CRON_MINUTES ?? general.HEAL_CRON_MINUTES);
 
         const nodes = target.Nodes = ensurePlainObject(target.Nodes);
         for (let i = 1; i <= MAX_NODES; i++) {
@@ -10384,6 +10414,15 @@
           })
         },
         {
+          key: 'HEAL_CRON_MINUTES', controlId: 'svcHealCronSelect', kind: 'setting', defaultValue: '5',
+          readControl: el => el.value,
+          writeControl: (el, value) => { el.value = normalizeHealCronMinutes(value); },
+          validate: value => ({
+            ok: HEAL_CRON_MINUTES_OPTIONS.includes(value),
+            message: 'Periodic Heal interval must be 5, 10, 15, 30, 45, or 60 minutes.'
+          })
+        },
+        {
           key: 'PAUSE', controlId: 'svcTogglePause', kind: 'setting', defaultValue: 'off',
           readControl: el => el.checked ? 'on' : 'off', writeControl: (el, value) => { el.checked = value === 'on'; }
         },
@@ -11762,6 +11801,7 @@
         out["vlanmgr_HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "30";
         out["vlanmgr_NODE_PARALLELISM"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["NODE_PARALLELISM"]) || "2";
         out["vlanmgr_BOOT_RC_TIMEOUT"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_RC_TIMEOUT"]) || "45";
+        out["vlanmgr_HEAL_CRON_MINUTES"] = normalizeHealCronMinutes(CURRENT_SETTINGS_CACHE?.HEAL_CRON_MINUTES);
         out["vlanmgr_PERSISTENT_DEBUG_LOGGING"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["PERSISTENT_DEBUG_LOGGING"]) || "0";
 
         // Hardware_Override and ClientMeta keys are sent via their own scoped
@@ -11983,6 +12023,7 @@
         flat["HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "30";
         flat["NODE_PARALLELISM"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["NODE_PARALLELISM"]) || "2";
         flat["BOOT_RC_TIMEOUT"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_RC_TIMEOUT"]) || "45";
+        flat["HEAL_CRON_MINUTES"] = normalizeHealCronMinutes(CURRENT_SETTINGS_CACHE?.HEAL_CRON_MINUTES);
 
         // Pull Hardware_Override flat keys from settings cache into flat object
         if (CURRENT_SETTINGS_CACHE) {
@@ -15491,7 +15532,7 @@
 
       function extractManagedKeys(flat) {
         const out = {};
-        const staticRe = /^(BOOT_ENABLED|PAUSE|ENABLE_STP|DRY_RUN|EXPERIMENTAL|ENABLE_NATIVE_SSID|AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES|NODE_PARALLELISM|BOOT_RC_TIMEOUT|PERSISTENT_DEBUG_LOGGING|SSID_\d\d|VLAN_\d\d|APISO_\d\d|SSIDassign_\d\d|ETH\d+_VLAN|WAN_NATIVE_(?:MAIN|NODE(?:10|[1-9]))|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|TRUNK\d+|TAGGED_TRUNK\d+|UNTAGGED_TRUNK\d+|MAC_SHIELD_OVERRIDES|CLIENT_NAME_OVERRIDES)$/;
+        const staticRe = /^(BOOT_ENABLED|PAUSE|ENABLE_STP|DRY_RUN|EXPERIMENTAL|ENABLE_NATIVE_SSID|AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES|NODE_PARALLELISM|BOOT_RC_TIMEOUT|HEAL_CRON_MINUTES|PERSISTENT_DEBUG_LOGGING|SSID_\d\d|VLAN_\d\d|APISO_\d\d|SSIDassign_\d\d|ETH\d+_VLAN|WAN_NATIVE_(?:MAIN|NODE(?:10|[1-9]))|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|TRUNK\d+|TAGGED_TRUNK\d+|UNTAGGED_TRUNK\d+|MAC_SHIELD_OVERRIDES|CLIENT_NAME_OVERRIDES)$/;
         Object.keys(flat || {}).forEach(k => {
           if (staticRe.test(k) || isManagedNodeKey(k)) out[k] = String(flat[k] ?? "");
         });
@@ -15505,7 +15546,7 @@
         if (scope === "service") {
           const serviceKeys = new Set([
             'BOOT_ENABLED', 'PAUSE', 'ENABLE_STP', 'DRY_RUN', 'EXPERIMENTAL',
-            'ENABLE_NATIVE_SSID', 'AUTO_SYNC_SETTINGS', 'HTML_CLIENT_REFRESH_MINUTES', 'NODE_PARALLELISM', 'BOOT_RC_TIMEOUT',
+            'ENABLE_NATIVE_SSID', 'AUTO_SYNC_SETTINGS', 'HTML_CLIENT_REFRESH_MINUTES', 'NODE_PARALLELISM', 'BOOT_RC_TIMEOUT', 'HEAL_CRON_MINUTES',
             'PERSISTENT_DEBUG_LOGGING'
           ]);
           Object.keys(all).forEach(k => {
@@ -15530,7 +15571,7 @@
         }
 
         // "normal": all managed keys except OVERRIDE_* and ClientMeta
-        const normalStaticRe = /^(BOOT_ENABLED|PAUSE|ENABLE_STP|DRY_RUN|EXPERIMENTAL|ENABLE_NATIVE_SSID|AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES|NODE_PARALLELISM|BOOT_RC_TIMEOUT|PERSISTENT_DEBUG_LOGGING|SSID_\d\d|VLAN_\d\d|APISO_\d\d|SSIDassign_\d\d|ETH\d+_VLAN|WAN_NATIVE_(?:MAIN|NODE(?:10|[1-9]))|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|TRUNK\d+|TAGGED_TRUNK\d+|UNTAGGED_TRUNK\d+)$/;
+        const normalStaticRe = /^(BOOT_ENABLED|PAUSE|ENABLE_STP|DRY_RUN|EXPERIMENTAL|ENABLE_NATIVE_SSID|AUTO_SYNC_SETTINGS|HTML_CLIENT_REFRESH_MINUTES|NODE_PARALLELISM|BOOT_RC_TIMEOUT|HEAL_CRON_MINUTES|PERSISTENT_DEBUG_LOGGING|SSID_\d\d|VLAN_\d\d|APISO_\d\d|SSIDassign_\d\d|ETH\d+_VLAN|WAN_NATIVE_(?:MAIN|NODE(?:10|[1-9]))|MAIN_WAN_NATIVE_IP|MAIN_ASUS_IP|TRUNK\d+|TAGGED_TRUNK\d+|UNTAGGED_TRUNK\d+)$/;
         Object.keys(all).forEach(k => {
           if (normalStaticRe.test(k)) { out[k] = String(all[k] ?? ""); return; }
           let m;

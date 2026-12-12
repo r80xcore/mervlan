@@ -11,6 +11,7 @@
     "HTML_CLIENT_REFRESH_MINUTES": "30",
     "NODE_PARALLELISM": "2",
     "BOOT_RC_TIMEOUT": "45",
+    "HEAL_CRON_MINUTES": "5",
     "IS_NODE": "0",
     "NODE_ID": "none",
     "BACKUP_1": ["none", "none", "none"],

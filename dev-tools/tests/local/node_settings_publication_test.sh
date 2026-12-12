@@ -57,7 +57,8 @@ write_main() {
 {
   "General": {
     "IS_NODE": "0",
-    "NODE_ID": "none"
+    "NODE_ID": "none",
+    "HEAL_CRON_MINUTES": "45"
   },
   "Nodes": {
     "NODE1": "192.0.2.1",
@@ -192,6 +193,7 @@ cmp -s "$ROOT/main.before" "$SETTINGS_FILE" || fail 'Execute changed MAIN settin
 [ "$(json_get_flag IS_NODE unknown "$SETTINGS_FILE")" = 0 ] || fail 'MAIN role'
 [ "$(json_get_flag NODE_ID unknown "$node2")" = 2 ] || fail 'NODE2 identity'
 [ "$(json_get_hw_value MODEL unknown "$node2")" = NODE2 ] || fail 'NODE2 hardware'
+[ "$(json_get_section_value General HEAL_CRON_MINUTES "$node2")" = 45 ] || fail 'Execute projection lost Heal interval'
 for pair in NODE2_ROLE:aimesh NODE2_WAN_NATIVE_IP:198.51.100.2 WAN_NATIVE_NODE2:20 NODE2_ETH1_VLAN:30 OVERRIDE_WAN:eth3 TAGGED_TRUNK1:10; do
     [ "$(json_get_flag "${pair%:*}" unknown "$node2")" = "${pair#*:}" ] || fail "projection lost $pair"
 done
@@ -389,6 +391,7 @@ for projection in truncated invalid-staged wrong-identity symlink regular; do
     activate_staged_node_settings_only 192.0.2.2 2 "$REMOTE_MERV_BASE" || fail 'settings-only activation'
     [ ! -e "$REMOTE_MERV_BASE" ] || fail 'settings-only stage left behind'
     [ "$(stat -c %a "$node2")" = 600 ] || fail 'settings-only canonical mode'
+    [ "$(json_get_section_value General HEAL_CRON_MINUTES "$node2")" = 45 ] || fail 'settings-only Sync lost Heal interval'
     cmp -s "$node2" "$pub" || fail 'public settings differ from canonical'
     case "$projection" in
         symlink) [ -L "$pub" ] && [ "$(stat -c %i "$pub")" = "$link_inode" ] || fail 'public symlink replaced' ;;

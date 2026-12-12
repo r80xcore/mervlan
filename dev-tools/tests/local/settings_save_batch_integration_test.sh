@@ -272,13 +272,14 @@ run_save "$E2" tok_local || fail "local-only Save failed"
 grep -q 'skipped-local-only' "$E2/tmp/action_ack/tok_local.json" || fail "local-only Save ack did not report skipped-local-only"
 pass "local-only Save skips node sync"
 
-# Node-relevant change #1 (AUTO_SYNC_SETTINGS=1): generation 1, pending.
+# Interval alone is node-relevant (AUTO_SYNC_SETTINGS=1): generation 1, pending.
 cat > "$E2/custom_settings.txt" <<'EOF'
 header v1
 vlanmgr_SAVE_SCOPE normal
-vlanmgr_VLAN_01 25
+vlanmgr_HEAL_CRON_MINUTES 30
 EOF
 run_save "$E2" tok_gen1 || fail "node-relevant Save #1 failed"
+[ "$(json_get_section_value General HEAL_CRON_MINUTES "$S2")" = "30" ] || fail "Heal interval is not in General"
 grep -q '^generation=1$' "$E2/state/settings_reconcile.state" || fail "expected reconcile generation=1"
 grep -q '^status=pending$' "$E2/state/settings_reconcile.state" || fail "expected reconcile status=pending"
 grep -q '"node_sync":"pending","node_sync_generation":"1"' "$E2/tmp/action_ack/tok_gen1.json" || fail "ack missing generation 1 pending"
@@ -296,6 +297,25 @@ grep -q '^status=paused$' "$E2/state/settings_reconcile.state" || fail "expected
 grep -q '"node_sync":"paused","node_sync_generation":"2"' "$E2/tmp/action_ack/tok_gen2.json" || fail "ack missing generation 2 paused"
 pass "reconciliation generation monotonicity and AUTO_SYNC_SETTINGS behavior"
 
+# Save must also produce a new digest when a compact General currently puts
+# the shared interval beside a MAIN-only key on the same line.
+awk '
+    /^  "General": \{/ { compact = 1 }
+    compact {
+        sub(/^[[:space:]]+/, "")
+        printf "%s", $0
+        if ($0 == "},") { compact = 0; print "" }
+        next
+    }
+    { print }
+' "$S2" > "$E2/compact.json"
+mv "$E2/compact.json" "$S2"
+printf 'header v1\nvlanmgr_SAVE_SCOPE normal\nvlanmgr_HEAL_CRON_MINUTES 45\n' > "$E2/custom_settings.txt"
+run_save "$E2" tok_gen3 || fail "compact Heal interval Save failed"
+[ "$(json_get_section_value_strict General HEAL_CRON_MINUTES "$S2")" = 45 ] || fail "compact interval value lost"
+grep -q '^generation=3$' "$E2/state/settings_reconcile.state" || fail "compact interval change missed by node digest"
+pass "compact Heal interval change publishes a node-relevant generation"
+
 # --------------------------------------------------------------------------- #
 # 3. Invalid inputs & failed batch preserve authoritative bytes               #
 # --------------------------------------------------------------------------- #
@@ -306,6 +326,11 @@ S3="$E3/base/settings/settings.json"
 cp "$S3" "$E3/orig.json"
 
 for bad_case in \
+    "normal|vlanmgr_HEAL_CRON_MINUTES" \
+    "normal|vlanmgr_HEAL_CRON_MINUTES 05" \
+    "normal|vlanmgr_HEAL_CRON_MINUTES 40" \
+    "normal|vlanmgr_HEAL_CRON_MINUTES $(printf '\t10')" \
+    "full|vlanmgr_HEAL_CRON_MINUTES 60 " \
     "normal|vlanmgr_NODE_PARALLELISM 9" \
     "normal|vlanmgr_BOOT_RC_TIMEOUT 3" \
     "normal|vlanmgr_WAN_NATIVE_MAIN 9999" \
@@ -321,6 +346,14 @@ for bad_case in \
     fi
     cmp -s "$E3/orig.json" "$S3" || fail "invalid input mutated authoritative settings: $bad_case"
 done
+
+for interval in 5 10 15 30 45 60; do
+    printf 'header v1\nvlanmgr_SAVE_SCOPE normal\nvlanmgr_HEAL_CRON_MINUTES %s\n' "$interval" > "$E3/custom_settings.txt"
+    run_save "$E3" "tok_heal_$interval" || fail "valid Heal interval failed: $interval"
+    [ "$(json_get_section_value General HEAL_CRON_MINUTES "$S3")" = "$interval" ] ||
+        fail "valid Heal interval was not saved: $interval"
+done
+pass "all six explicit Heal intervals persist in General"
 
 # Missing Hardware_Override target inside an existing Hardware_Override section
 # must fail batch atomically without touching authoritative settings.

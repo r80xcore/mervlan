@@ -12,13 +12,121 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.77"                     #
+#                  - File: heal_event.sh || version="0.78"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
 #               the service-event wrapper.                                     #
 # ============================================================================ #
 #                                                                              #
+# The fixed five-minute trigger can defer full Heal before loading any library.
+# Match only a unique string member of the root General object. Tokenize JSON
+# so compact files, nested objects and escaped text cannot shadow the setting.
+_heal_cron_start=
+if [ "$#" -eq 1 ] && [ "$1" = cron ]; then
+  _heal_cron_base="${MERV_BASE:-/jffs/addons/mervlan}"
+  _heal_cron_minutes=$(LC_ALL=C awk '
+    BEGIN { depth = 0; want[0] = "root" }
+    {
+      rest = $0
+      while (length(rest)) {
+        if (sub(/^[ \t\r]+/, "", rest)) continue
+        first = substr(rest, 1, 1)
+        if (first == "\"") {
+          if (!match(rest, /^"[^"\\[:cntrl:]]*"/) &&
+              !match(rest, /^"([^"\\[:cntrl:]]|\\(["\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*"/)) exit 1
+        } else if (index("[]{}:,", first)) RLENGTH = 1
+        else if (!match(rest, /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)) exit 1
+        token = substr(rest, 1, RLENGTH)
+        rest = substr(rest, RLENGTH + 1)
+        state = want[depth]
+        if (state == "root" && token != "{") exit 1
+        if ((state == "first" || state == "next") && token == close_token[depth]) {
+          if (depth == 2 && general) {
+            if (!interval) exit 1
+            general = 0
+          }
+          depth--
+        } else if (state == "next" && token == ",") {
+          want[depth] = close_token[depth] == "}" ? "key" : "value"
+        } else if (state == "colon" && token == ":") {
+          want[depth] = "value"
+        } else if (state == "key" || (state == "first" && close_token[depth] == "}")) {
+          if (token !~ /^"/) exit 1
+          if ((depth == 1 || (depth == 2 && general)) && index(token, "\\")) exit 1
+          key[depth] = token
+          want[depth] = "colon"
+        } else if (state == "root" || state == "first" || state == "value") {
+          if (token ~ /^[]}:,]$/) exit 1
+          if (depth == 1 && key[depth] == "\"General\"") {
+            if (general_seen++ || token != "{") exit 1
+            general = 1
+          }
+          if (depth == 2 && general && key[depth] == "\"HEAL_CRON_MINUTES\"") {
+            if (interval || token !~ /^"(10|15|30|45|60)"$/) exit 1
+            interval = substr(token, 2, 2)
+          }
+          want[depth] = depth ? "next" : "end"
+          if (token == "{" || token == "[") {
+            close_token[++depth] = token == "{" ? "}" : "]"
+            want[depth] = "first"
+          }
+        } else exit 1
+      }
+    }
+    END {
+      if (depth || want[0] != "end") exit 1
+      if (interval) print interval
+    }
+  ' "$_heal_cron_base/settings/settings.json" 2>/dev/null) || _heal_cron_minutes=
+  if [ -n "$_heal_cron_minutes" ]; then
+    _heal_cron_stamp=/tmp/mervlan_tmp/locks/vlan_heal_cron.last
+    _heal_cron_epoch_valid() {
+      case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+      # Check ten-digit epochs in pieces that fit even in a 32-bit shell.
+      [ "${#1}" -lt 10 ] && return 0
+      [ "${#1}" -eq 10 ] && { [ "${1%?}" -lt 214748364 ] ||
+        { [ "${1%?}" -eq 214748364 ] && [ "${1#?????????}" -le 7 ]; }; }
+    }
+
+    # Keep extra trailing newlines visible to the validator.
+    _heal_cron_now=$(date +%s 2>/dev/null && printf '.') || _heal_cron_now=
+    _heal_cron_now=${_heal_cron_now%'.'}
+    _heal_cron_now=${_heal_cron_now%'
+'}
+    if _heal_cron_epoch_valid "$_heal_cron_now"; then
+      _heal_cron_start=$_heal_cron_now
+      # Check the byte count as read can discard NULs and stops at one line.
+      _heal_cron_last=
+      _heal_cron_newline=1
+      if [ -f "$_heal_cron_stamp" ] && [ ! -L "$_heal_cron_stamp" ] &&
+         { IFS= read -r _heal_cron_last 2>/dev/null <"$_heal_cron_stamp" || _heal_cron_newline=0; } &&
+         _heal_cron_epoch_valid "$_heal_cron_last" &&
+         [ "$(wc -c 2>/dev/null <"$_heal_cron_stamp")" -eq "$((${#_heal_cron_last} + _heal_cron_newline))" ] 2>/dev/null &&
+         [ "$_heal_cron_last" -le "$_heal_cron_start" ] &&
+         [ "$((_heal_cron_start - _heal_cron_last))" -lt "$((_heal_cron_minutes * 60 - 60))" ]; then
+        # Preserve the five-minute settings retry even when full Heal is deferred.
+        if [ -e "${MERV_SETTINGS_RECONCILE_FILE:-${MERV_STATE_ROOT:-/jffs/addons/mervlan_state}/settings_reconcile.state}" ] &&
+           [ -x "$_heal_cron_base/functions/settings_reconcile.sh" ]; then
+          sh "$_heal_cron_base/functions/settings_reconcile.sh" due >/dev/null 2>&1 || :
+        fi
+        exit 0
+      fi
+    fi
+  fi
+fi
+
+_heal_cron_publish_stamp() (
+  [ -n "${HEAL_LOCK_NONCE:-}" ] && [ ! -d "$_heal_cron_stamp" ] || exit 0
+  _heal_cron_tmp="$_heal_cron_stamp.tmp.$HEAL_LOCK_NONCE"
+  umask 077
+  (set -C; : >"$_heal_cron_tmp") || exit 0
+  if ! printf '%s\n' "$_heal_cron_start" >"$_heal_cron_tmp" ||
+     ! mv -f "$_heal_cron_tmp" "$_heal_cron_stamp"; then
+    rm -f "$_heal_cron_tmp"
+  fi
+) 2>/dev/null
+
 # ================================================== MerVLAN environment setup #
 : "${MERV_BASE:=/jffs/addons/mervlan}"
 if { [ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -z "${LOG_SETTINGS_LOADED:-}" ]; } || \
@@ -197,7 +305,7 @@ heal_cleanup_on_exit() {
       error -c vlan "Heal cleanup could not disable its iface-to-VID cache; best-effort state cleanup failed"
     fi
   elif type merv_nvram_inventory_invalidate >/dev/null 2>&1; then
-    merv_nvram_inventory_invalidate >/dev/null 2>&1 || :
+    merv_nvram_inventory_invalidate >/dev/null 2>&1 || _heal_cron_start=
   fi
   if [ -n "${HEAL_DHCP_TOKEN:-}" ]; then
     if merv_dhcp_hold_abandon "$HEAL_DHCP_TOKEN" "${HEAL_EXIT_REASON}-${_heal_cleanup_rc}" >/dev/null 2>&1; then
@@ -255,8 +363,10 @@ fi
 # Reconcile before early exits, under the Heal lock and after maintenance
 # admission. The reconciler only takes the inner DHCP state lock.
 if type merv_dhcp_hold_reconcile >/dev/null 2>&1; then
-  merv_dhcp_hold_reconcile heal-start >/dev/null 2>&1 || \
+  if ! merv_dhcp_hold_reconcile heal-start >/dev/null 2>&1; then
+    _heal_cron_start=
     warn -c vlan "Heal: DHCP ownership reconciliation reported an unresolved fault"
+  fi
 fi
 
 # END MERVLAN_HEAL_LOCK_ADMISSION_CONTRACT
@@ -1584,13 +1694,17 @@ if [ "$EVENT" = "cron" ]; then
   fi
   if [ -x "$MERV_BASE/functions/mervlan_boot.sh" ] &&
      type merv_node_reconcile_active >/dev/null 2>&1 && merv_node_reconcile_active; then
-    sh "$MERV_BASE/functions/mervlan_boot.sh" reconcile-pending >/dev/null 2>&1 ||
+    if ! sh "$MERV_BASE/functions/mervlan_boot.sh" reconcile-pending >/dev/null 2>&1; then
+      _heal_cron_start=
       warn -c vlan "Cron: deferred node reconciliation did not complete"
+    fi
   fi
 
   # Central helper owns trimming policy; the five-minute health cron only runs
   # its cheap due gate.  Actual maintenance occurs at most once per 24 hours.
-  type log_maintenance_due >/dev/null 2>&1 && log_maintenance_due
+  if type log_maintenance_due >/dev/null 2>&1; then
+    log_maintenance_due || _heal_cron_start=
+  fi
 
   # Fix A: one-shot shield restore at cron entry.
   # Re-links MERV_QT/MERV_MAC FORWARD/INPUT jump rules if firmware's rc flushed
@@ -1598,8 +1712,10 @@ if [ "$EVENT" = "cron" ]; then
   # Single ebtables read shared by both restore calls — not a loop, not polling.
   if type ebtables >/dev/null 2>&1; then
     _cron_rules=$(ebtables -t filter -L 2>/dev/null)
-    restore_merv_qt_shield "$_cron_rules"
-    type restore_merv_mac_shield >/dev/null 2>&1 && restore_merv_mac_shield "$_cron_rules"
+    restore_merv_qt_shield "$_cron_rules" || _heal_cron_start=
+    if type restore_merv_mac_shield >/dev/null 2>&1; then
+      restore_merv_mac_shield "$_cron_rules" || _heal_cron_start=
+    fi
   fi
 
   # Phase 1: Fast sensor check, unless configuration healing is paused.
@@ -1613,6 +1729,8 @@ if [ "$EVENT" = "cron" ]; then
     # Phase 2: Escalated full validation (10 passes over 27s)
     # If it returns 1, damage is confirmed (3+ consecutive mismatches)
     if ! check_vlan_config; then
+      # A background Manager launch does not confirm repair.
+      _heal_cron_start=
       if heal_allowed; then
         info -c cli,vlan "Cron: VLAN damage confirmed after escalation — healing (cooldown ${COOLDOWN_SEC}s)"
         mark_heal
@@ -1632,6 +1750,7 @@ if [ "$EVENT" = "cron" ]; then
     # Single synchronous call — no loop, no polling overhead.
     if type merv_mac_build_expected_iface_vid >/dev/null 2>&1; then
       if ! check_wl_iface_placements; then
+        _heal_cron_start=
         warn -c vlan "Cron: wl placement mismatch despite healthy bridges — restart_wireless race"
         record_mismatch
         if heal_allowed; then
@@ -1652,12 +1771,16 @@ if [ "$EVENT" = "cron" ]; then
     # Bounded observation autostart can lead to another Heal request.
     if [ "$heal_paused" != on ] && [ -x "$MERV_BASE/functions/post_apply_worker.sh" ]; then
       MERV_OBS_NO_AUTOSTART=0 sh "$MERV_BASE/functions/post_apply_worker.sh" \
-        request snapshot </dev/null >/dev/null 2>&1 || :
+        request snapshot </dev/null >/dev/null 2>&1 || _heal_cron_start=
     fi
 
     # The pruner verifies each inventory owner independently of this lock.
-    type merv_nvram_inventory_prune_stale >/dev/null 2>&1 &&
-      merv_nvram_inventory_prune_stale >/dev/null 2>&1 || :
+    if type merv_nvram_inventory_prune_stale >/dev/null 2>&1; then
+      merv_nvram_inventory_prune_stale >/dev/null 2>&1 || _heal_cron_start=
+    fi
+    if [ -n "${_heal_cron_start:-}" ] && type _heal_cron_publish_stamp >/dev/null 2>&1; then
+      _heal_cron_publish_stamp || :
+    fi
   }
 
   exit 0
