@@ -430,6 +430,11 @@ expectHelp([], 'Show all help', 'global Hide all collapses every explanation');
 context.markSvcSettingsDirty();
 expect(elements.svcSettingsApplyBtn.disabled, 'help interactions leave Apply clean and controls equal to the saved snapshot');
 
+equal(elements.svcClientRefreshSelect.value, '0', 'missing client refresh interval renders OFF');
+context.syncServiceSettingsControls({ ...readySettings, HTML_CLIENT_REFRESH_MINUTES: '30' });
+equal(context.readServiceSettingsControls().HTML_CLIENT_REFRESH_MINUTES, '30', 'saved client refresh interval survives Settings rendering');
+context.syncServiceSettingsControls(readySettings);
+
 equal(elements.svcHealCronSelect.value, '5', 'missing Heal interval renders the default');
 elements.svcHealCronSelect.value = '45';
 const healBefore = context.captureServiceSettingsSnapshot(readySettings);
@@ -456,6 +461,24 @@ vm.runInContext(source.match(/const HEAL_CRON_MINUTES_OPTIONS = .*?;/)[0], conve
   'cloneStructuredSettingsPayload', 'expandFlatSettingsToStructured', 'formToSettingsJSON',
   'buildNormalSettingsPayloadForMerlin', 'extractManagedKeys', 'extractManagedKeysForScope'
 ].forEach(name => vm.runInContext(extractFunction(name), conversion));
+vm.runInContext(source.match(/const CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES =[\s\S]*?const CLIENTS_AUTO_REFRESH_MINUTES_MAX = .*?;/)[0], conversion);
+['clientAutoRefreshCooldownMs', 'canAutoRefreshClients'].forEach(name => vm.runInContext(extractFunction(name), conversion));
+for (const [settings, interval] of [
+  [{ General: {} }, '0'],
+  [{ General: {}, HTML_CLIENT_REFRESH_MINUTES: '30' }, '30'],
+  [{ General: { HTML_CLIENT_REFRESH_MINUTES: '0' }, HTML_CLIENT_REFRESH_MINUTES: '30' }, '0']
+]) {
+  conversion.CURRENT_SETTINGS_CACHE = conversion.flattenStructuredSettingsPayload(settings);
+  equal(conversion.CURRENT_SETTINGS_CACHE.HTML_CLIENT_REFRESH_MINUTES, interval, 'client refresh flattens with the saved interval or OFF');
+  equal(conversion.buildNormalSettingsPayloadForMerlin().vlanmgr_HTML_CLIENT_REFRESH_MINUTES, interval, 'normal Save keeps the client refresh interval');
+  equal(JSON.parse(conversion.formToSettingsJSON()).General.HTML_CLIENT_REFRESH_MINUTES, interval, 'form JSON keeps the client refresh interval');
+}
+conversion.CURRENT_SETTINGS_CACHE = {};
+equal(conversion.canAutoRefreshClients(null), false, 'missing refresh setting suppresses page-load collection');
+conversion.CURRENT_SETTINGS_CACHE.HTML_CLIENT_REFRESH_MINUTES = '30';
+equal(conversion.clientAutoRefreshCooldownMs(), 30 * 60 * 1000, 'saved interval enables the existing cooldown');
+pass('Client refresh defaults to OFF and preserves saved intervals');
+
 const healFlat = conversion.flattenStructuredSettingsPayload({ General: { HEAL_CRON_MINUTES: '30' } });
 equal(healFlat.HEAL_CRON_MINUTES, '30', 'structured interval flattens');
 equal(conversion.flattenStructuredSettingsPayload({ General: { HEAL_CRON_MINUTES: 30 } }).HEAL_CRON_MINUTES, '5', 'numeric JSON is invalid');

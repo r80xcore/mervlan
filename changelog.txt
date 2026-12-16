@@ -1,3 +1,50 @@
+mervlan v0.53.30-dev
+
+===[ RELEASE INFORMATION ]==============================
+
+
+
+===[ MERGED PULL REQUESTS ]=============================
+
+
+
+===[ PERFORMANCE IMPROVEMENTS ]=========================
+
+
+
+===[ ADDED ]============================================
+
+
+
+===[ IMPROVED ]=========================================
+
+
+
+===[ FIXED ]============================================
+
+> Boot Watchdog and Emergency Repair
+  - Fixed interrupted boot handoffs leaving a stale watchdog record that could block later Boot Apply runs. Cleanup preserves durable DHCP Hold recovery state.
+  - Boot and Emergency Repair recognize valid abandoned handoff records with variable-length process IDs.
+
+> UI Settings to backend settings synchronization
+  - Page-load client auto-refresh now defaults to OFF when no interval has been saved. Existing saved intervals are preserved.
+
+> Uninstall
+  - Fixed local boot hooks remaining after uninstall on single-router installs or after Standard Uninstall when node SSH keys are missing.
+
+> NODE VLAN configuration
+  - Sync and Apply keep LAN trunks on MAIN. Nodes ignore stale LAN trunk settings, preserving their LAN access VLANs and WAN Native policy.
+
+===[ DOCUMENTATION ]====================================
+
+
+
+===[ NOTES ]============================================
+
+
+
+################ END OF CURRENT CHANGELOG
+
 mervlan v0.53.29-dev
 
 ===[ RELEASE INFORMATION ]==============================

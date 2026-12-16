@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.13"                #
+#             - File: mervlan_manager.sh || version="0.72.14"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -113,8 +113,8 @@ fi
 # NODE DETECTION — Check if running on a node (satellite) vs main router      #
 # ============================================================================ #
 # Read IS_NODE and NODE_ID from settings.json (set by execute_nodes.sh)
-MERV_IS_NODE="$(json_get_flag IS_NODE 0 "$SETTINGS_FILE")"
-MERV_NODE_ID="$(json_get_flag NODE_ID "" "$SETTINGS_FILE")"
+MERV_IS_NODE="$(json_get_scalar IS_NODE "$SETTINGS_FILE")"
+MERV_NODE_ID="$(json_get_scalar NODE_ID "$SETTINGS_FILE")"
 
 # Initialize SSID filter based on node identity (affects which SSIDs we manage)
 ssid_filter_init "$MERV_NODE_ID"
@@ -189,6 +189,7 @@ read_json_array() {
 
 detect_trunks_configured() {
   local idx val
+  [ "${MERV_IS_NODE:-0}" != "1" ] && [ "${NODE_ID:-none}" = "none" ] || return 1
   idx=1
   while [ $idx -le 8 ]; do
     val=$(read_json_number "TRUNK${idx}" "$SETTINGS_FILE")
@@ -224,7 +225,7 @@ run_trunk_if_configured() {
   info -c cli,vlan "Trunk config detected. Running trunk script..."
 
   if [ ! -x "$FUNCDIR/mervlan_trunk.sh" ]; then
-    info -c cli,vlan "Node/remote AP: trunk script not present; skipping trunk config"
+    info -c cli,vlan "Trunk script not present; skipping trunk config"
     return 0
   fi
 

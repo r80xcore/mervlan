@@ -1616,6 +1616,61 @@ EOF
     [ "$INV_FAILURES" -eq 0 ] || exit 1
 ) || FAILURES=$((FAILURES + 1))
 
+# A stale MAIN trunk in a NODE settings file must never add a Heal bridge
+# expectation or launch the trunk script during Manager Apply.
+(
+    MAX_SSIDS=0
+    merv_effective_eth_vlan() { [ "$1" = "1" ] && printf '%s\n' 30 || printf '%s\n' none; }
+    json_get_section2_value() {
+        case "$3" in
+            TRUNK1) printf '%s\n' 1 ;;
+            TAGGED_TRUNK1) printf '%s\n' 400 ;;
+            UNTAGGED_TRUNK1) printf '%s\n' 401 ;;
+        esac
+    }
+    json_get_flag() { :; }
+
+    extract_function detect_trunks_configured "$BASE_DIR/functions/mervlan_manager.sh" "$TEST_ROOT/detect-trunks.sh" || exit 1
+    extract_function run_trunk_if_configured "$BASE_DIR/functions/mervlan_manager.sh" "$TEST_ROOT/run-trunk.sh" || exit 1
+    . "$TEST_ROOT/detect-trunks.sh"
+    . "$TEST_ROOT/run-trunk.sh"
+    read_json_number() { [ "$1" != "TRUNK1" ] || printf '%s\n' 1; }
+    info() { :; }
+    FUNCDIR="$TEST_ROOT"
+    DRY_RUN=no UPLINK_PORT=eth0 DEFAULT_BRIDGE=br0
+    printf '%s\n' '#!/bin/sh' 'touch "$0.called"' > "$FUNCDIR/mervlan_trunk.sh"
+    chmod 700 "$FUNCDIR/mervlan_trunk.sh" || exit 1
+
+    NODE_ID=none MERV_IS_NODE=0 _SSID_FILTER_TOKEN=MAIN
+    [ "$(expected_vlans_from_settings | paste -sd ' ' -)" = "30 400 401" ] || exit 1
+    run_trunk_if_configured && [ "$TRUNK_APPLIED" = "1" ] && [ -f "$FUNCDIR/mervlan_trunk.sh.called" ] || exit 1
+    rm "$FUNCDIR/mervlan_trunk.sh.called"
+
+    NODE_ID=1 MERV_IS_NODE=0 _SSID_FILTER_TOKEN=NODE1
+    [ "$(expected_vlans_from_settings)" = "30" ] || exit 1
+    run_trunk_if_configured && [ "$TRUNK_APPLIED" = "0" ] && [ ! -e "$FUNCDIR/mervlan_trunk.sh.called" ] || exit 1
+    NODE_ID=none MERV_IS_NODE=1 _SSID_FILTER_TOKEN=MAIN
+    [ "$(expected_vlans_from_settings)" = "30" ] || exit 1
+    run_trunk_if_configured && [ "$TRUNK_APPLIED" = "0" ] && [ ! -e "$FUNCDIR/mervlan_trunk.sh.called" ] || exit 1
+
+    # Exercise the direct CLI entry point with compact persisted identity.
+    # A dummy debug initializer stops MAIN before any interface commands.
+    unset LIB_JSON_LOADED MERV_NODE_CONTEXT
+    . "$BASE_DIR/settings/lib_json.sh"
+    VAR_SETTINGS_LOADED=1 LOG_SETTINGS_LOADED=1 LIB_DEBUG_LOADED=1 LIB_STP_LOADED=1
+    merv_is_valid_node_id() { case "$1" in [1-9]|10) return 0 ;; *) return 1 ;; esac; }
+    debug_init_from_json() { exit 81; }
+    printf '%s\n' '{"General":{"IS_NODE":"1","NODE_ID":"none"},"TRUNK1":"1"}' > "$SETTINGS_FILE"
+    ( set --; . "$BASE_DIR/functions/mervlan_trunk.sh" ) || exit 1
+    printf '%s\n' '{"General":{"IS_NODE":"0","NODE_ID":"1"},"TRUNK1":"1"}' > "$SETTINGS_FILE"
+    ( set --; . "$BASE_DIR/functions/mervlan_trunk.sh" ) || exit 1
+    printf '%s\n' '{"General":{"IS_NODE":"0","NODE_ID":"none"},"TRUNK1":"1"}' > "$SETTINGS_FILE"
+    _trunk_rc=0
+    ( set --; . "$BASE_DIR/functions/mervlan_trunk.sh" ) || _trunk_rc=$?
+    [ "$_trunk_rc" -eq 81 ] || exit 1
+) || fail 'MAIN-only LAN trunk contract in Apply, Heal, or standalone trunk entry'
+printf 'PASS: Apply, Heal, and standalone trunk entry ignore stale NODE trunks\n'
+
 if [ "$FAILURES" -ne 0 ]; then
     fail "$FAILURES resolver status contract case(s) failed"
 fi

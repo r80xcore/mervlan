@@ -2,7 +2,7 @@
 <html>
 
 <head>
-  <!-- index.html version="0.53.29-dev" -->
+  <!-- index.html version="0.53.30-dev" -->
   <meta charset="utf-8" />
   <title>MerVLAN Manager</title>
   <link rel="stylesheet" href="vlan_form_style.css" />
@@ -4099,7 +4099,9 @@
         flat.EXPERIMENTAL = stringOrDefault(general.EXPERIMENTAL, "0");
         flat.ENABLE_NATIVE_SSID = stringOrDefault(general.ENABLE_NATIVE_SSID, "0");
         flat.AUTO_SYNC_SETTINGS = stringOrDefault(general.AUTO_SYNC_SETTINGS, "1");
-        flat.HTML_CLIENT_REFRESH_MINUTES = stringOrDefault(general.HTML_CLIENT_REFRESH_MINUTES, "30");
+        flat.HTML_CLIENT_REFRESH_MINUTES = stringOrDefault(
+          general.HTML_CLIENT_REFRESH_MINUTES ?? data.HTML_CLIENT_REFRESH_MINUTES, "0"
+        );
         flat.NODE_PARALLELISM = stringOrDefault(general.NODE_PARALLELISM, "2");
         flat.BOOT_RC_TIMEOUT = stringOrDefault(general.BOOT_RC_TIMEOUT, "45");
         flat.HEAL_CRON_MINUTES = normalizeHealCronMinutes(general.HEAL_CRON_MINUTES);
@@ -4303,7 +4305,7 @@
             EXPERIMENTAL: "0",
             ENABLE_NATIVE_SSID: "0",
             AUTO_SYNC_SETTINGS: "1",
-            HTML_CLIENT_REFRESH_MINUTES: "30",
+            HTML_CLIENT_REFRESH_MINUTES: "0",
             NODE_PARALLELISM: "2",
             BOOT_RC_TIMEOUT: "45",
             HEAL_CRON_MINUTES: "5"
@@ -4361,7 +4363,7 @@
         );
         general.HTML_CLIENT_REFRESH_MINUTES = stringOrDefault(
           flat.HTML_CLIENT_REFRESH_MINUTES,
-          general.HTML_CLIENT_REFRESH_MINUTES ?? "30"
+          general.HTML_CLIENT_REFRESH_MINUTES ?? target.HTML_CLIENT_REFRESH_MINUTES ?? "0"
         );
         general.NODE_PARALLELISM = stringOrDefault(
           flat.NODE_PARALLELISM,
@@ -9075,7 +9077,7 @@
       // The value is configured in General.HTML_CLIENT_REFRESH_MINUTES. The client
       // snapshot is shared by all tabs and browsers, so the interval applies to the
       // router's last successful collection rather than to one browser session.
-      const CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES = 30;
+      const CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES = 0;
       const CLIENTS_AUTO_REFRESH_MINUTES_MIN = 0;
       const CLIENTS_AUTO_REFRESH_MINUTES_MAX = 1440;
 
@@ -10393,10 +10395,10 @@
           })
         },
         {
-          key: 'HTML_CLIENT_REFRESH_MINUTES', controlId: 'svcClientRefreshSelect', kind: 'setting', defaultValue: '30',
-          readControl: el => ['0', '5', '10', '15', '30', '60'].includes(String(el.value)) ? String(el.value) : '30',
+          key: 'HTML_CLIENT_REFRESH_MINUTES', controlId: 'svcClientRefreshSelect', kind: 'setting', defaultValue: '0',
+          readControl: el => ['0', '5', '10', '15', '30', '60'].includes(String(el.value)) ? String(el.value) : '0',
           writeControl: (el, value) => {
-            const normalized = ['0', '5', '10', '15', '30', '60'].includes(String(value)) ? String(value) : '30';
+            const normalized = ['0', '5', '10', '15', '30', '60'].includes(String(value)) ? String(value) : '0';
             el.value = normalized;
           },
           validate: value => ({
@@ -11798,7 +11800,7 @@
         out["vlanmgr_BOOT_ENABLED"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_ENABLED"]) || "0";
         out["vlanmgr_ENABLE_NATIVE_SSID"] = document.getElementById("ensToggle")?.value || "0";
         out["vlanmgr_AUTO_SYNC_SETTINGS"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["AUTO_SYNC_SETTINGS"]) || "1";
-        out["vlanmgr_HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "30";
+        out["vlanmgr_HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "0";
         out["vlanmgr_NODE_PARALLELISM"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["NODE_PARALLELISM"]) || "2";
         out["vlanmgr_BOOT_RC_TIMEOUT"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_RC_TIMEOUT"]) || "45";
         out["vlanmgr_HEAL_CRON_MINUTES"] = normalizeHealCronMinutes(CURRENT_SETTINGS_CACHE?.HEAL_CRON_MINUTES);
@@ -12020,7 +12022,7 @@
         flat["BOOT_ENABLED"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_ENABLED"]) || "0";
         flat["ENABLE_NATIVE_SSID"] = document.getElementById("ensToggle")?.value || "0";
         flat["AUTO_SYNC_SETTINGS"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["AUTO_SYNC_SETTINGS"]) || "1";
-        flat["HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "30";
+        flat["HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "0";
         flat["NODE_PARALLELISM"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["NODE_PARALLELISM"]) || "2";
         flat["BOOT_RC_TIMEOUT"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_RC_TIMEOUT"]) || "45";
         flat["HEAL_CRON_MINUTES"] = normalizeHealCronMinutes(CURRENT_SETTINGS_CACHE?.HEAL_CRON_MINUTES);

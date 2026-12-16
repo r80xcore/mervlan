@@ -42,10 +42,23 @@ done
 # shellcheck disable=SC1007
 TEST_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 FAILURES=0
+FAILED_TESTS=""
+NL='
+'
 SKIPS=0
 SHELL_COUNT=0
 NODE_COUNT=0
 trap 'exit 1' HUP INT TERM
+
+record_failure() {
+	FAILURES=$((FAILURES + 1))
+	FAILED_TESTS="${FAILED_TESTS}  - $1${NL}"
+}
+
+print_failed_tests() {
+	[ -n "$FAILED_TESTS" ] || return 0
+	printf 'FAILED_TESTS:\n%s' "$FAILED_TESTS"
+}
 run_shell_cases() {
 	case "${1##*/}" in
 		update_sequential_contract_test.sh)
@@ -63,7 +76,7 @@ run_test() {
 	_test_rc=$?
 	[ "$_test_rc" -eq 0 ] && return 0
 	printf 'FAIL: %s (exit %s)\n' "$_test_path" "$_test_rc" >&2
-	FAILURES=$((FAILURES + 1))
+	record_failure "${_test_path##*/} (exit $_test_rc)"
 	return 0
 }
 
@@ -128,7 +141,7 @@ run_node_test() {
 	_test_rc=$?
 	if [ "$_test_rc" -ne 0 ]; then
 		printf 'FAIL: %s (exit %s)\n' "$1" "$_test_rc" >&2
-		FAILURES=$((FAILURES + 1))
+		record_failure "${1##*/} (exit $_test_rc)"
 	fi
 }
 
@@ -191,6 +204,7 @@ if [ -n "$REQUESTED_GROUPS" ]; then
 	done
 	printf 'LOCAL_TEST_GROUP_SUMMARY groups="%s" shell=%s node=%s failures=%s skips=%s\n' \
 		"$REQUESTED_GROUPS" "$SHELL_COUNT" "$NODE_COUNT" "$FAILURES" "$SKIPS"
+	print_failed_tests
 	[ "$FAILURES" -eq 0 ]
 	exit "$?"
 fi
@@ -207,9 +221,10 @@ if type node >/dev/null 2>&1; then
 	done
 else
 	printf '%s\n' 'FAIL: Node.js is required for the complete local gate' >&2
-	FAILURES=$((FAILURES + 1))
+	record_failure 'Node.js missing (required for complete local gate)'
 fi
 
 printf 'LOCAL_TEST_SUMMARY shell=%s node=%s failures=%s skips=%s\n' \
 	"$SHELL_COUNT" "$NODE_COUNT" "$FAILURES" "$SKIPS"
+print_failed_tests
 [ "$FAILURES" -eq 0 ]

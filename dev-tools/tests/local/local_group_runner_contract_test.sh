@@ -72,12 +72,14 @@ run_gate 2 --group UPDATE --check-metadata; no_execution
 run_gate 2 --check-metadata --check-metadata; no_execution
 run_gate 0
 require 'LOCAL_TEST_SUMMARY shell=4 node=1 failures=0 skips=0'
+reject 'FAILED_TESTS:'
 require 'RUN:sequential:dash'; require 'RUN:sequential:busybox'
 [ "$(grep -Fxc 'RUN:recovery:all' "$OUT")" -eq 2 ]
 require 'RUN:recovery:independent'; reject 'RUN:excluded'
 reject 'LOCAL_TEST_GROUP_SUMMARY'
 run_gate 0 --group REPAIR
 require 'LOCAL_TEST_GROUP_SUMMARY groups="REPAIR" shell=1 node=0 failures=0 skips=4'
+reject 'FAILED_TESTS:'
 require 'RUN:a'; reject 'RUN:b'; reject 'RUN:c'; reject 'RUN:sequential'; reject 'RUN:recovery'
 run_gate 0 --group UPDATE --group REPAIR --group UPDATE
 require 'LOCAL_TEST_GROUP_SUMMARY groups="UPDATE REPAIR" shell=2 node=1 failures=0 skips=2'
@@ -136,11 +138,21 @@ FIX=$SAVED_FIX
 printf '#!/bin/sh\n# GROUP=REPAIR\necho RUN:fail\nexit 7\n' >"$FIX/z_test.sh"
 run_gate 1 --group REPAIR
 require 'LOCAL_TEST_GROUP_SUMMARY groups="REPAIR" shell=2 node=0 failures=1 skips=4'
+require 'FAILED_TESTS:'
+require '  - z_test.sh (exit 7)'
 require 'RUN:fail'; require 'RUN:a'
+printf '// GROUP=REPAIR\nconsole.log("RUN:node-fail"); process.exit(9);\n' >"$FIX/z_test.mjs"
+run_gate 1
+require 'LOCAL_TEST_SUMMARY shell=5 node=2 failures=2 skips=0'
+require 'FAILED_TESTS:'
+require '  - z_test.sh (exit 7)'
+require '  - z_test.mjs (exit 9)'
 rm "$FIX/z_test.sh"
-printf '// GROUP=REPAIR\nconsole.log("RUN:node-fail"); process.exit(7);\n' >"$FIX/z_test.mjs"
 run_gate 1 --group REPAIR
 require 'LOCAL_TEST_GROUP_SUMMARY groups="REPAIR" shell=1 node=1 failures=1 skips=4'
+require 'FAILED_TESTS:'
+require '  - z_test.mjs (exit 9)'
+reject '  - z_test.sh'
 require 'RUN:node-fail'
 rm "$FIX/z_test.mjs"
 
@@ -152,12 +164,15 @@ done
 GATE_PATH="$ROOT/no-node"
 run_gate 0 --group REPAIR
 require 'LOCAL_TEST_GROUP_SUMMARY groups="REPAIR" shell=1 node=0 failures=0 skips=4'
+reject 'FAILED_TESTS:'
 run_gate 2 --group UPDATE
 no_execution
 require 'ERROR: Node.js is required for selected tests'
 run_gate 1
 require 'LOCAL_TEST_SUMMARY shell=4 node=0 failures=1 skips=0'
 require 'FAIL: Node.js is required for the complete local gate'
+require 'FAILED_TESTS:'
+require '  - Node.js missing (required for complete local gate)'
 require 'RUN:a'; reject 'RUN:c'
 
 printf 'LOCAL_GROUP_RUNNER_CONTRACT_PASS cases=%s shell=%s\n' "$COUNT" "$MODE"

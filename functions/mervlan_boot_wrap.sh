@@ -775,8 +775,8 @@ _merv_boot_watchdog_transient_lock_leave() {
 }
 
 # BEGIN MERVLAN_BOOT_ORPHAN_HANDOFF_RETIRE_CONTRACT
-# Retire only one caller-pinned abandoned pre-handoff record. The 79-byte
-# record is renamed to a unique sibling, preserving its exact evidence.
+# Retire only one caller-pinned abandoned pre-handoff record. The exact
+# abandoned record is renamed to a unique sibling, preserving its evidence.
 _merv_boot_watchdog_retire_abandoned_context() {
   local _parent="$1" _context="${LOCKDIR:-}/merv_boot_shield.handoff"
   local _action="${LOCKDIR:-}/mervlan_action.lock"
@@ -802,13 +802,14 @@ _merv_boot_watchdog_retire_abandoned_context() {
 
   _merv_boot_watchdog_retire_safe_state() {
     local _action_owner="${1:-}" _file="${2:-$_context}" _marker _lock _body
-    local _bytes _dhcp _processes
+    local _bytes _expected_bytes _dhcp _processes
     _merv_boot_watchdog_context_read "$_file" "$_parent" || return 1
     [ "${MERV_BOOT_WATCHDOG_CONTEXT_HANDOFF:-}" = pending ] &&
       [ "${MERV_BOOT_WATCHDOG_CONTEXT_STATE:-}" = abandoned ] &&
       [ "$_MERV_BOOT_WATCHDOG_BODY" = "$_expected" ] || return 1
     _bytes=$(wc -c < "$_file" 2>/dev/null | tr -d ' \t\r\n\v\f') || return 1
-    [ "$_bytes" = 79 ] || return 1
+    _expected_bytes=$(( ${#_expected} + 1 ))
+    [ "$_bytes" = "$_expected_bytes" ] || return 1
     for _marker in "$LOCKDIR/merv_boot_shield.active" \
       "$LOCKDIR/merv_boot_shield.pid" "$LOCKDIR/merv_boot_shield.pid.start" \
       "$LOCKDIR/merv_boot_shield.ready"; do
@@ -1111,7 +1112,14 @@ _merv_boot_watchdog_cleanup() {
   if [ "$_mbwc_rc" -eq 0 ]; then
     if _merv_boot_watchdog_transient_lock_enter; then
       _watchdog_transient_lock_held=1
-      _merv_boot_watchdog_publish_state_if_owned "${_watchdog_state:-terminal-complete}" >/dev/null 2>&1 || _watchdog_cleanup_rc=1
+      if _merv_boot_watchdog_publish_state_if_owned "${_watchdog_state:-terminal-complete}" >/dev/null 2>&1; then
+        case "${_watchdog_state:-terminal-complete}" in
+          handoff-published|successor-verified|terminal-complete) ;;
+          *) _handoff_id=pending ;;
+        esac
+      else
+        _watchdog_cleanup_rc=1
+      fi
       _merv_boot_watchdog_cleanup_transients || _watchdog_cleanup_rc=1
       _watchdog_transient_lock_held=0
       _merv_boot_watchdog_transient_lock_leave || _watchdog_cleanup_rc=1
@@ -1124,7 +1132,9 @@ _merv_boot_watchdog_cleanup() {
     # blocked until recovery is proven.
     if _merv_boot_watchdog_transient_lock_enter; then
       _watchdog_transient_lock_held=1
-      _merv_boot_watchdog_publish_state_if_owned uncertain >/dev/null 2>&1 || :
+      if _merv_boot_watchdog_publish_state_if_owned uncertain >/dev/null 2>&1; then
+        _handoff_id=pending
+      fi
       # Even when DHCP ownership is uncertain, remove only transient files that
       # still prove this exact run and identity under the publication lock.
       _merv_boot_watchdog_cleanup_transients || :

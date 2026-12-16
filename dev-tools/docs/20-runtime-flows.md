@@ -34,6 +34,13 @@ the SSID VLAN bridge to be absent unless Ethernet or trunk policy requires it.
 Apply reuses its NVRAM inventory during the RC quiet wait and refreshes it
 once after quiet, before re-arming quarantine, evicting, and binding again.
 
+### LAN trunks and NODE uplinks
+
+Sync and Apply project LAN trunk settings as disabled on NODEs. Manager and
+Heal also ignore trunk values from older NODE settings. A direct MAIN trunk
+connects to the NODE WAN port, where the normal uplink VLAN interfaces carry
+tagged traffic. NODE LAN access assignments and WAN Native policy still apply.
+
 ### WAN Native transport
 
 `functions/mervlan_wan.sh` is the sole runtime owner of the optional native

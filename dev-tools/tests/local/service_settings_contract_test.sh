@@ -23,14 +23,14 @@ SAVE_FILE="$MERV_BASE/functions/save_settings.sh"
 JSON_FILE="$MERV_BASE/settings/lib_json.sh"
 
 grep -q '"AUTO_SYNC_SETTINGS": "1"' "$SETTINGS_FILE" || fail 'settings.json AUTO_SYNC_SETTINGS default missing'
-grep -q '"HTML_CLIENT_REFRESH_MINUTES": "30"' "$SETTINGS_FILE" || fail 'settings.json refresh default missing'
+grep -q '"HTML_CLIENT_REFRESH_MINUTES": "0"' "$SETTINGS_FILE" || fail 'settings.json refresh default missing'
 
 grep -q "key: 'AUTO_SYNC_SETTINGS'" "$UI_FILE" || fail 'AUTO_SYNC_SETTINGS modal definition missing'
 grep -q "key: 'HTML_CLIENT_REFRESH_MINUTES'" "$UI_FILE" || fail 'HTML_CLIENT_REFRESH_MINUTES modal definition missing'
 grep -q 'id="svcClientRefreshSelect"' "$UI_FILE" || fail 'client refresh modal control missing'
 grep -q '<option value="0">OFF</option>' "$UI_FILE" || fail 'OFF refresh option missing'
 grep -q '<option value="30">30m</option>' "$UI_FILE" || fail '30m refresh option missing'
-grep -q 'CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES = 30' "$UI_FILE" || fail 'page-load refresh default is not 30'
+grep -q 'CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES = 0;' "$UI_FILE" || fail 'page-load refresh default is not OFF'
 grep -q 'CLIENTS_AUTO_REFRESH_MINUTES_MIN = 0' "$UI_FILE" || fail 'page-load refresh does not permit zero'
 grep -q 'if (cooldownMs <= 0) return false;' "$UI_FILE" || fail 'OFF refresh gate missing'
 grep -q 'clientGeneratedMs(snapshot)' "$UI_FILE" || fail 'router cache freshness gate missing'

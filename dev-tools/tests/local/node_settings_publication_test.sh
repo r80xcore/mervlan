@@ -194,9 +194,11 @@ cmp -s "$ROOT/main.before" "$SETTINGS_FILE" || fail 'Execute changed MAIN settin
 [ "$(json_get_flag NODE_ID unknown "$node2")" = 2 ] || fail 'NODE2 identity'
 [ "$(json_get_hw_value MODEL unknown "$node2")" = NODE2 ] || fail 'NODE2 hardware'
 [ "$(json_get_section_value General HEAL_CRON_MINUTES "$node2")" = 45 ] || fail 'Execute projection lost Heal interval'
-for pair in NODE2_ROLE:aimesh NODE2_WAN_NATIVE_IP:198.51.100.2 WAN_NATIVE_NODE2:20 NODE2_ETH1_VLAN:30 OVERRIDE_WAN:eth3 TAGGED_TRUNK1:10; do
+for pair in NODE2_ROLE:aimesh NODE2_WAN_NATIVE_IP:198.51.100.2 WAN_NATIVE_NODE2:20 NODE2_ETH1_VLAN:30 OVERRIDE_WAN:eth3; do
     [ "$(json_get_flag "${pair%:*}" unknown "$node2")" = "${pair#*:}" ] || fail "projection lost $pair"
 done
+[ "$(json_get_section2_value VLAN Trunks TRUNK1 "$node2")" = 0 ] || fail 'Execute projection enabled a NODE LAN trunk'
+[ "$(json_get_section2_value VLAN Trunks TAGGED_TRUNK1 "$node2")" = none ] || fail 'Execute projection retained MAIN trunk VLANs'
 if find "$ROOT/node1" "$ROOT/node2" "$pool" "$MERV_NODE_JOB_DIR" \
     \( -name 'settings.json.tmp.*' -o -name 'settings.prepared*' -o -name 'settings.hardware' -o -name 'settings.jffs' \) | grep -q .; then
     fail 'Execute left a settings temporary file'
@@ -392,6 +394,8 @@ for projection in truncated invalid-staged wrong-identity symlink regular; do
     [ ! -e "$REMOTE_MERV_BASE" ] || fail 'settings-only stage left behind'
     [ "$(stat -c %a "$node2")" = 600 ] || fail 'settings-only canonical mode'
     [ "$(json_get_section_value General HEAL_CRON_MINUTES "$node2")" = 45 ] || fail 'settings-only Sync lost Heal interval'
+    [ "$(json_get_section2_value VLAN Trunks TRUNK1 "$node2")" = 0 ] || fail 'settings-only Sync enabled a NODE LAN trunk'
+    [ "$(json_get_section2_value VLAN Trunks TAGGED_TRUNK1 "$node2")" = none ] || fail 'settings-only Sync retained MAIN trunk VLANs'
     cmp -s "$node2" "$pub" || fail 'public settings differ from canonical'
     case "$projection" in
         symlink) [ -L "$pub" ] && [ "$(stat -c %i "$pub")" = "$link_inode" ] || fail 'public symlink replaced' ;;

@@ -124,7 +124,7 @@ sed -n '/^MERV_BASE=/,/^\. \/usr\/sbin\/helper\.sh$/p' "$UNINSTALL" |
     s|/usr/sbin/helper.sh|"$FIXTURE/helper.sh"|
   }' > "$STARTUP"
 grep -Fq '. "$FIXTURE/helper.sh"' "$STARTUP" || fail 'startup extraction'
-grep -Fxq "$MANUAL_COMMAND" "$BASE_DIR/README.md" || fail 'README manual command differs'
+grep -Fq '[Emergency Full Cleanup](docs/HELP.md#emergency-full-cleanup)' "$BASE_DIR/README.md" || fail 'README Emergency Full Cleanup link missing'
 grep -Fxq "$MANUAL_COMMAND" "$BASE_DIR/docs/HELP.md" || fail 'Help manual command differs'
 
 FIXTURE="$TEST_ROOT/early"

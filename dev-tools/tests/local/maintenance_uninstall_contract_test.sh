@@ -146,9 +146,84 @@ remote_line=$(grep -n 'remove_nodes_full_install; then' "$UNINSTALL" | cut -d: -
 local_line=$(grep -n 'rm -rf /jffs/addons/mervlan' "$UNINSTALL" | tail -n 1 | cut -d: -f1)
 [ -n "$remote_line" ] && [ -n "$local_line" ] && [ "$remote_line" -lt "$local_line" ] || fail remote-before-local
 grep -Fq 'local control plane, settings, and trust were retained' "$UNINSTALL" || fail partial-failure-message
-grep -Fq 'MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" disable' "$UNINSTALL" || fail full-disable-local-only
-grep -Fq 'elif ! sh "$BOOT_SCRIPT" disable' "$UNINSTALL" || fail standard-disable-propagation-preserved
 pass full-uninstall-preflight-and-recovery-order
+
+# Exercise both local teardown blocks with private hook files and a boot helper
+# stand-in. The UI cleanup and file-removal phases are outside this fixture.
+HOOK_FLOW="$TEST_ROOT/uninstall-hooks.sh"
+sed -n '/^# Reinstall is an internal public\/runtime/,/^# ====/{ /^# ====/!p; }
+        /^# Remove service-event and addon hooks/,/^####/{ /^####/!p; }' "$UNINSTALL" |
+    sed -e 's|/jffs/scripts/|$HOOK_CASE/scripts/|g' \
+        -e 's/BOOT_SCRIPT/HOOK_BOOT_SCRIPT/g' -e 's/SETTINGS_FILE/HOOK_SETTINGS_FILE/g' \
+        -e 's/TMPDIR/HOOK_CASE/g' > "$HOOK_FLOW"
+grep -Fq 'UNINSTALL_HOOKS_OK=1' "$HOOK_FLOW" || fail uninstall-hook-flow-extraction
+
+check_local_uninstall() (
+  local action="$1" nodes="$2" keys="$3" fault="$4" expected_calls="$5"
+  HOOK_CASE="$TEST_ROOT/hooks-$action-$nodes-$keys-$fault"
+  mkdir -p "$HOOK_CASE/scripts" || exit 1
+  MERV_BASE="$HOOK_CASE/addon"
+  HOOK_SETTINGS_FILE="$HOOK_CASE/settings.json"
+  HOOK_BOOT_SCRIPT="$HOOK_CASE/boot.sh"
+  LOGTAG=test
+  export HOOK_CASE MERV_BASE HOOK_SETTINGS_FILE fault
+  unset MERV_SKIP_NODE_SYNC
+  printf '{ "BOOT_ENABLED": "1" }\n' > "$HOOK_SETTINGS_FILE"
+  printf '%s\n' 'unrelated service hook' "$MERV_BASE/functions/service-event-handler.sh" > "$HOOK_CASE/scripts/service-event"
+  printf '%s\n' 'unrelated boot hook' "$MERV_BASE/functions/mervlan_boot_wrap.sh manager" \
+    "$MERV_BASE/functions/mervlan_boot_wrap.sh install" > "$HOOK_CASE/scripts/services-start"
+  : > "$HOOK_CASE/calls"
+  cat > "$HOOK_BOOT_SCRIPT" <<'BOOT'
+#!/bin/sh
+printf '%s:%s\n' "$1" "${MERV_SKIP_NODE_SYNC:-0}" >> "$HOOK_CASE/calls"
+case "$1" in
+  disable)
+    if [ "$fault" = preflight ] && [ "${MERV_SKIP_NODE_SYNC:-0}" = "0" ]; then exit 1; fi
+    [ "$fault" != boot-state ] || exit 0
+    printf '{ "BOOT_ENABLED": "0" }\n' > "$HOOK_SETTINGS_FILE"
+    [ "$fault" = manager ] || sed -i '/mervlan_boot_wrap.sh manager/d' "$HOOK_CASE/scripts/services-start"
+    ;;
+  setupdisable)
+    sed -i '/service-event-handler.sh/d' "$HOOK_CASE/scripts/service-event"
+    [ "$fault" = addon ] || sed -i '/mervlan_boot_wrap.sh install/d' "$HOOK_CASE/scripts/services-start"
+    ;;
+esac
+BOOT
+  ACTION="$action"
+  has_configured_nodes() { [ "$nodes" = "1" ]; }
+  ssh_keys_effectively_installed() { [ "$keys" = "1" ]; }
+  list_configured_nodes() { printf '%s\n' '192.0.2.10'; }
+  logger() { :; }
+  if ( . "$HOOK_FLOW" ) > "$HOOK_CASE/output" 2>&1; then
+    case "$fault" in manager|addon|boot-state) fail "uninstall accepted $fault residue" ;; esac
+  else
+    case "$fault" in manager|addon|boot-state) ;; *) cat "$HOOK_CASE/output"; fail "uninstall failed: $action/$fault" ;; esac
+  fi
+  [ "$(paste -sd ' ' "$HOOK_CASE/calls")" = "$expected_calls" ] ||
+    fail "unexpected boot helper calls: $action/$nodes/$keys/$fault"
+  if [ "$action" = reinstall ]; then
+    grep -Fq '"BOOT_ENABLED": "1"' "$HOOK_SETTINGS_FILE" &&
+      grep -Fq 'mervlan_boot_wrap.sh manager' "$HOOK_CASE/scripts/services-start" ||
+      fail 'reinstall changed boot state or hooks'
+  elif [ "$fault" = none ] || [ "$fault" = preflight ]; then
+    grep -Fq '"BOOT_ENABLED": "0"' "$HOOK_SETTINGS_FILE" &&
+      [ "$(cat "$HOOK_CASE/scripts/services-start")" = 'unrelated boot hook' ] &&
+      [ "$(cat "$HOOK_CASE/scripts/service-event")" = 'unrelated service hook' ] ||
+      fail "uninstall did not remove only MerVLAN hooks: $action/$fault"
+  fi
+)
+
+check_local_uninstall standard 0 0 none 'crondisable:0 disable:1 setupdisable:1'
+check_local_uninstall full 0 0 none 'crondisable:0 disable:1 setupdisable:1'
+check_local_uninstall standard 1 0 none 'crondisable:0 disable:1 setupdisable:1'
+check_local_uninstall full 1 1 none 'crondisable:0 disable:1 setupdisable:1'
+check_local_uninstall standard 1 1 none 'crondisable:0 disable:0 setupdisable:1 nodedisable:0'
+check_local_uninstall standard 1 1 preflight 'crondisable:0 disable:0 disable:1 setupdisable:1 nodedisable:0'
+check_local_uninstall standard 0 0 manager 'crondisable:0 disable:1 setupdisable:1'
+check_local_uninstall full 0 0 addon 'crondisable:0 disable:1 setupdisable:1'
+check_local_uninstall standard 0 0 boot-state 'crondisable:0 disable:1'
+check_local_uninstall reinstall 1 1 none ''
+pass local-uninstall-hooks-independent-of-node-access
 
 # Existing installations can have a configured node that predates persisted
 # AUTO_NODE<n>_MAC.  Full uninstall must pass that explicit legacy `none`
