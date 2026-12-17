@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mervlan_trunk.sh || version="0.58"                     #
+#               - File: mervlan_trunk.sh || version="0.59"                     #
 # ============================================================================ #
 # =========================================== MerVLAN environment bootstrap == #
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -175,6 +175,12 @@ ebt_ok() {
     info -c vlan,cli "ebtables: binary not found; strict VLAN filtering disabled"
     MERV_EBT_OK=0
     return 1
+  fi
+
+  if [ "$DRY_RUN" = "yes" ]; then
+    info -c vlan,cli "[DRY-RUN] Previewing trunk filter rules without probing kernel support"
+    MERV_EBT_OK=1
+    return 0
   fi
 
   # 2) active test: -p 802_1Q --vlan-id (create disposable chain)

@@ -48,7 +48,7 @@ printf '%s\n' "$quiet_save_compact" | grep -Fq 'loading:false' || fail 'quiet me
 printf '%s\n' "$quiet_save_compact" | grep -Fq 'waitSec:0' || fail 'quiet metadata save retains a parent wait'
 printf '%s\n' "$quiet_save_compact" | grep -Fq 'skipRefresh:true' || fail 'quiet metadata save does not suppress parent refresh'
 printf '%s\n' "$quiet_save_compact" | grep -Fq 'minLoadingMs:0' || fail 'quiet metadata save can retain the save loader hold'
-metadata_save_block=$(sed -n '/const saveResult = (typeof window.parent.MVM_save_quiet/,/if (saveResult === false)/p' "$UI_FILE")
+metadata_save_block=$(sed -n '/const saveSubmission = submitCorrelatedSettingsSave(window.parent, merlinPayload, saveRequestToken,/,/if (!saveSubmission.accepted)/p' "$UI_FILE")
 metadata_save_compact=$(printf '%s\n' "$metadata_save_block" | tr -d '[:space:]')
 printf '%s\n' "$metadata_save_compact" | grep -Fq 'loading:false' || fail 'metadata save fallback can retain parent loading'
 printf '%s\n' "$metadata_save_compact" | grep -Fq 'waitSec:0' || fail 'metadata save fallback retains a parent wait'

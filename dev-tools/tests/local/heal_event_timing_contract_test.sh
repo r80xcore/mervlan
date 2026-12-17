@@ -416,8 +416,28 @@ else
   fail "strict guard coordination was not retained in heal"
 fi
 
+# 12. The quiet non-wireless path skips duplicate QT work after a successful
+# strict restore and still retries a failed QT restore before handling MAC.
+QUIET_RESTORE="$TEST_ROOT/quiet-restore.sh"
+sed -n '/^[[:space:]]*_evt_rules=$(ebtables /,/restore_merv_mac_shield "\$_evt_rules"/p' \
+  "$BASE_DIR/functions/heal_event.sh" > "$QUIET_RESTORE"
+if (
+  ebtables() { printf '%s\n' fixture; }
+  restore_merv_qt_shield() { printf '%s\n' "qt:$1"; return "$RESTORE_RC"; }
+  merv_qt_ensure_expected_rules() { printf '%s\n' retry; }
+  restore_merv_mac_shield() { printf '%s\n' "mac:$1"; }
+  RESTORE_RC=0
+  [ "$( . "$QUIET_RESTORE" )" = "$(printf '%s\n' qt:fixture mac:fixture)" ] || exit 1
+  RESTORE_RC=1
+  [ "$( . "$QUIET_RESTORE" )" = "$(printf '%s\n' qt:fixture retry mac:fixture)" ]
+); then
+  pass "quiet non-wireless events retry QT only after restore failure"
+else
+  fail "quiet non-wireless QT retry behavior changed"
+fi
+
 if [ "$failures" -eq 0 ]; then
-  printf 'ALL 11 HEAL_EVENT_TIMING CONTRACT TESTS PASSED\n'
+  printf 'ALL 12 HEAL_EVENT_TIMING CONTRACT TESTS PASSED\n'
   exit 0
 fi
 printf '%s HEAL_EVENT_TIMING CONTRACT TEST(S) FAILED\n' "$failures" >&2

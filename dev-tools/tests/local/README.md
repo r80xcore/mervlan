@@ -41,7 +41,16 @@ executing tests with:
 sh dev-tools/tests/local/run_all.sh --check-metadata
 ```
 
-Filtered runs are focused evidence, not a complete gate pass.
+By default, test runs log full output to `/tmp/mervlan_run_all.log` (override
+with `MERVLAN_TEST_LOG`) and render an in-place progress dashboard when stdout
+is an interactive TTY. Useful flags:
+
+- `--rerun`: re-run only tests recorded under `FAILED_TESTS:` in the last log
+  (repeatable as failures are fixed).
+- `--nolog`: skip writing `/tmp/mervlan_run_all.log`.
+- `--plain`: use plain linear output even in an interactive terminal.
+
+Filtered and `--rerun` runs are focused evidence, not a complete gate pass.
 
 Each script derives `MERV_BASE` from its own location unless it is explicitly
 set. It cleans its temporary state on exit; a failed or interrupted run still

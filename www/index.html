@@ -8287,6 +8287,7 @@
 
       /* ===== Client metadata (MAC shield override + display names) ===== */
       let CLIENT_META_EDIT = false;            // editor open/closed
+      let clientMetaSaveSequence = 0;
       let LAST_CLIENTS_DATA = null;            // last good annotated client JSON
       let CLIENTS_HIDE_INACTIVE = true;        // hide inactive/relayed/diagnostic rows by default
       const CLIENT_META_SAVE_DELAY_MS = 9000;  // button-disable window while save + apply run
@@ -8726,140 +8727,206 @@
       }
 
       async function saveClientMeta(btn) {
-        if (!requireAuthoritativeSettings('Save Client Metadata')) return false;
-        // Collect editor inputs into an override set + name map.
-        const overrides = new Set();
-        const names = new Map();
-        document.querySelectorAll('.cm-ovr-input').forEach(chk => {
-          const m = cmMacKey(chk.getAttribute('data-cm-ovr'));
-          if (chk.checked && cmIsValidMac(m)) overrides.add(m);
-        });
-        document.querySelectorAll('.cm-name-input').forEach(inp => {
-          const m = cmMacKey(inp.getAttribute('data-cm-name'));
-          const nm = cmSanitizeName(inp.value);
-          if (cmIsValidMac(m) && nm) names.set(m, nm);
-        });
+        return withActionLock('macclientmeta_vlanmgr', async () => {
+          let metadataLoadingTask = null;
+          const releaseLocalLock = () => {
+            if (!metadataLoadingTask && typeof releaseActionLock === 'function') {
+              releaseActionLock('macclientmeta_vlanmgr');
+            }
+          };
+          try {
+            if (!requireAuthoritativeSettings('Save Client Metadata')) {
+              releaseLocalLock();
+              return false;
+            }
+            // Collect editor inputs into an override set + name map.
+            const overrides = new Set();
+            const names = new Map();
+            document.querySelectorAll('.cm-ovr-input').forEach(chk => {
+              const m = cmMacKey(chk.getAttribute('data-cm-ovr'));
+              if (chk.checked && cmIsValidMac(m)) overrides.add(m);
+            });
+            document.querySelectorAll('.cm-name-input').forEach(inp => {
+              const m = cmMacKey(inp.getAttribute('data-cm-name'));
+              const nm = cmSanitizeName(inp.value);
+              if (cmIsValidMac(m) && nm) names.set(m, nm);
+            });
 
-        const overridesStr = cmSerializeOverrides(overrides);
-        const namesStr = cmSerializeNames(names);
+            const overridesStr = cmSerializeOverrides(overrides);
+            const namesStr = cmSerializeNames(names);
 
-        if (!(window.parent && typeof window.parent.MVM_save === 'function')) {
-          appendCliText('Save error: parent page handler not available.\n', { scroll: 'force' });
-          return;
-        }
+            if (!(window.parent && (typeof window.parent.MVM_saveAsync === 'function' || typeof window.parent.MVM_save === 'function'))) {
+              appendCliText('Save error: parent page handler not available.\n', { scroll: 'force' });
+              releaseLocalLock();
+              return false;
+            }
 
-        disableBtnTemporarily(btn, CLIENT_META_SAVE_DELAY_MS + 4000);
-        appendCliText('Saving client metadata...\n', { scroll: 'force' });
+            const merlinPayload = buildClientMetaPayloadForMerlin(overridesStr, namesStr);
+            const _cmPayloadStr = JSON.stringify(merlinPayload);
+            if (_cmPayloadStr.length > MERLIN_SAVE_PAYLOAD_LIMIT) {
+              appendCliText(`Error: Client metadata payload too large (${_cmPayloadStr.length}/${MERLIN_SAVE_PAYLOAD_LIMIT} bytes).\n`, { scroll: 'force' });
+              releaseLocalLock();
+              return false;
+            }
 
-        const merlinPayload = buildClientMetaPayloadForMerlin(overridesStr, namesStr);
-        const _cmPayloadStr = JSON.stringify(merlinPayload);
-        if (_cmPayloadStr.length > MERLIN_SAVE_PAYLOAD_LIMIT) {
-          appendCliText(`Error: Client metadata payload too large (${_cmPayloadStr.length}/${MERLIN_SAVE_PAYLOAD_LIMIT} bytes).\n`, { scroll: 'force' });
-          return;
-        }
+            if (typeof MerVLANLoading !== 'undefined') {
+              metadataLoadingTask = MerVLANLoading.start('macclientmeta_vlanmgr', 'Saving Client Metadata', {
+                progressBacked: true
+              });
+              if (!metadataLoadingTask) {
+                appendCliText('Another action is already in progress; client metadata save skipped.\n', { scroll: 'force' });
+                releaseLocalLock();
+                return false;
+              }
+              metadataLoadingTask.phase('Preparing client metadata...', 10);
+            }
 
-        let metadataLoadingTask = null;
-        if (typeof MerVLANLoading !== 'undefined') {
-          metadataLoadingTask = MerVLANLoading.start('macclientmeta_vlanmgr', 'Saving Client Metadata', {
-            progressBacked: true
-          });
-          if (metadataLoadingTask) metadataLoadingTask.phase('Preparing client metadata...', 10);
-        }
+            const saveSequence = ++clientMetaSaveSequence;
+            if (btn) holdActionButton('macclientmeta_vlanmgr', btn);
+            appendCliText(`Saving client metadata (${_cmPayloadStr.length} bytes)...\n`, { scroll: 'force' });
+            const saveRequestToken = createActionRequestToken();
+            const saveSubmission = submitCorrelatedSettingsSave(window.parent, merlinPayload, saveRequestToken, {
+              loading: false,
+              waitSec: 0,
+              skipRefresh: true,
+              minLoadingMs: 0
+            });
+            if (!saveSubmission.accepted) {
+              if (metadataLoadingTask) metadataLoadingTask.fail(saveSubmission.error || 'Client metadata could not be saved.');
+              else releaseLocalLock();
+              appendCliText('Client metadata save was rejected by the parent page.\n', { scroll: 'force' });
+              return false;
+            }
+            if (metadataLoadingTask) metadataLoadingTask.phase('Confirming metadata settings save...', 30);
 
-        appendCliText(`Saving client metadata (${_cmPayloadStr.length} bytes)...\n`, { scroll: 'force' });
-        const saveResult = (typeof window.parent.MVM_save_quiet === 'function')
-          ? window.parent.MVM_save_quiet(merlinPayload)
-          : window.parent.MVM_save(merlinPayload, { loading: false, waitSec: 0, skipRefresh: true, minLoadingMs: 0 });
-        if (saveResult === false) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata could not be saved.');
-          appendCliText('Client metadata save was rejected by the parent page.\n', { scroll: 'force' });
-          return;
-        }
-        if (metadataLoadingTask) metadataLoadingTask.phase('Saving metadata settings...', 30);
+            const saveAck = await waitForVerifiedActionResult(saveRequestToken, 'save_vlanmgr', { local_saved: '1' }, 120000);
+            const acknowledged = normalizeSettingsSaveAcknowledgement(saveAck);
+            if (!acknowledged.ok) {
+              const saveError = acknowledged.error || saveAck.message || 'Metadata settings save was not confirmed by the router.';
+              if (metadataLoadingTask) metadataLoadingTask.fail(saveError);
+              else releaseLocalLock();
+              appendCliText('Client metadata save acknowledgement failed: ' + saveError + ' — skipping apply to avoid acting on stale state.\n', { scroll: 'force' });
+              return false;
+            }
+            await settleCorrelatedTransport(saveSubmission, 'Client metadata save');
 
-        // Verify settings.json actually persisted before applying. mac_client_meta.sh
-        // reads settings.json, so triggering it before the save lands would make it
-        // act on stale metadata and falsely report success. We only care that the two
-        // ClientMeta keys landed — comparing the entire managed form state would fail
-        // whenever any unrelated VLAN/SSID field differs from disk, so verify the two
-        // keys as a SUBSET of the persisted settings instead.
-        const expectedManaged = {
-          MAC_SHIELD_OVERRIDES: overridesStr,
-          CLIENT_NAME_OVERRIDES: namesStr
-        };
+            // Confirm public settings freshness before reloading cache; MAIN
+            // persistence is already authoritative via saveAck.
+            const expectedManaged = {
+              MAC_SHIELD_OVERRIDES: overridesStr,
+              CLIENT_NAME_OVERRIDES: namesStr
+            };
 
-        appendCliText('Waiting for settings to persist...\n', { scroll: 'force' });
-        if (metadataLoadingTask) metadataLoadingTask.phase('Waiting for metadata settings to persist...', 50);
-        const persisted = await waitForSettingsToMatch(expectedManaged, {
-          timeoutMs: 25000,
-          intervalMs: 700,
-          scope: "clientmeta",
-          subset: true
-        });
-        if (!persisted) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Metadata settings did not persist in time.');
-          appendCliText('Client metadata: settings did not persist in time — skipping apply to avoid acting on stale state. Try Save again.\n', { scroll: 'force' });
-          return;
-        }
+            appendCliText('Confirming published metadata settings...\n', { scroll: 'force' });
+            if (metadataLoadingTask) metadataLoadingTask.phase('Waiting for metadata settings to publish...', 50);
+            const persisted = await waitForSettingsToMatch(expectedManaged, {
+              timeoutMs: 8000,
+              intervalMs: 700,
+              scope: "clientmeta",
+              subset: true
+            });
+            if (!persisted) {
+              appendCliText('Client metadata save confirmed by router; public settings refresh is delayed. Continuing safely.\n', { scroll: 'force' });
+            }
 
-        // Re-read the public settings artifact before applying metadata.  A
-        // transport acceptance or a matching transient response is not enough to
-        // clear the editor draft when the durable reload itself fails.
-        const metadataReloaded = await loadSettings({ deferFill: true });
-        if (!metadataReloaded) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata saved, but settings reload failed.');
-          appendCliText('Client metadata: settings reload failed; keeping the editor draft.\n', { scroll: 'force' });
-          return;
-        }
+            // Re-read the public settings artifact before applying metadata.  A
+            // transport acceptance or a matching transient response is not enough to
+            // clear the editor draft when the durable reload itself fails.
+            const metadataReloaded = await loadSettings({ deferFill: true });
+            if (!metadataReloaded) {
+              if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata saved, but settings reload failed.');
+              else releaseLocalLock();
+              appendCliText('Client metadata: settings reload failed; keeping the editor draft.\n', { scroll: 'force' });
+              return false;
+            }
 
-        // Settings are on disk; now materialize the DBs, reload the shield, recollect.
-        appendCliText('Applying client metadata...\n', { scroll: 'force' });
-        if (metadataLoadingTask) {
-          metadataLoadingTask.setLabel('Applying Client Metadata');
-          metadataLoadingTask.phase('Starting client metadata apply...', 58);
-        }
-        const metaStartTime = Date.now();
-        const prevRunIdForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.run_id;
-        const prevGenForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.generated;
-        let metaSubmitted = false;
-        if (window.parent && typeof window.parent.MVM_macClientMeta === 'function') {
-          // The frontend still waits for fresh inventory, while the backend progress
-          // token can fail the task early if DB materialization or collection fails.
-          metaSubmitted = window.parent.MVM_macClientMeta({
-            progressToken: metadataLoadingTask ? metadataLoadingTask.token : '',
-            loading: false,
-            skipRefresh: true,
-            waitSec: 0,
-            minLoadingMs: 0
-          });
-        } else if (window.parent && typeof window.parent.MVM_trigger === 'function') {
-          metaSubmitted = window.parent.MVM_trigger('macclientmeta_vlanmgr', {
-            loading: false,
-            skipRefresh: true,
-            waitSec: 0,
-            minLoadingMs: 0
-          });
-        }
-        if (metaSubmitted === false || !metaSubmitted) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply could not be started.');
-          appendCliText('Client metadata apply could not be started.\n', { scroll: 'force' });
-          return;
-        }
-        pollForFreshClientData(metaStartTime, {
-          previousRunId: prevRunIdForMeta,
-          previousGenerated: prevGenForMeta,
-          isCancelled: () => metadataLoadingTask && !metadataLoadingTask.isRunning(),
-          doneMsg: 'Client metadata applied.',
-          timeoutMsg: 'Client metadata apply is taking longer than expected; showing latest available.',
-          onFresh: () => {
-            toggleClientMetaEdit(false);
-            if (metadataLoadingTask) metadataLoadingTask.complete('Client metadata saved.');
-          },
-          onTimeout: () => {
-            if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply did not reach a fresh inventory result.');
-            appendCliText('Client metadata apply did not reach a terminal refresh; keeping the editor draft.\n', { scroll: 'force' });
+            // Settings are on disk; now materialize the DBs, reload the shield, recollect.
+            appendCliText('Applying client metadata...\n', { scroll: 'force' });
+            if (metadataLoadingTask) {
+              metadataLoadingTask.setLabel('Applying Client Metadata');
+              metadataLoadingTask.phase('Starting client metadata apply...', 58);
+            }
+            const metaStartTime = Date.now();
+            const prevRunIdForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.run_id;
+            const prevGenForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.generated;
+            let metaSubmitted = false;
+            let usedCorrelatedMeta = false;
+            if (window.parent && typeof window.parent.MVM_macClientMeta === 'function') {
+              // The backend owns metadata apply and waits for its own client
+              // collection generation before publishing terminal completion.
+              metaSubmitted = window.parent.MVM_macClientMeta({
+                progressToken: metadataLoadingTask ? metadataLoadingTask.token : '',
+                loading: false,
+                skipRefresh: true,
+                waitSec: 0,
+                minLoadingMs: 0
+              });
+              usedCorrelatedMeta = !!(metaSubmitted && metadataLoadingTask && metadataLoadingTask.completion);
+            } else if (window.parent && typeof window.parent.MVM_trigger === 'function') {
+              metaSubmitted = window.parent.MVM_trigger('macclientmeta_vlanmgr', {
+                loading: false,
+                skipRefresh: true,
+                waitSec: 0,
+                minLoadingMs: 0
+              });
+            }
+            if (metaSubmitted === false || !metaSubmitted) {
+              if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply could not be started.');
+              else releaseLocalLock();
+              appendCliText('Client metadata apply could not be started.\n', { scroll: 'force' });
+              return false;
+            }
+            if (usedCorrelatedMeta) {
+              // Do not treat any intervening client-inventory run_id change from
+              // an earlier observation worker as success. Wait for the matching
+              // mac_client_meta.sh task token to report its terminal result, then
+              // fetch the freshly-published inventory.
+              const terminal = await metadataLoadingTask.completion;
+              if (!terminal || (terminal.state !== 'complete' && terminal.state !== 'partial')) {
+                const detail = terminal && terminal.message ? ': ' + terminal.message : '.';
+                appendCliText('Client metadata apply did not complete' + detail + ' Keeping the editor draft.\n', { scroll: 'force' });
+                return false;
+              }
+              // Finish the editor before yielding to the inventory fetch. The
+              // loader has released the action lock at backend completion.
+              toggleClientMetaEdit(false);
+              let freshData = null;
+              try {
+                freshData = await fetchClientsJSON();
+              } catch (err) {
+                console.error('Client metadata post-apply inventory reload failed:', err);
+              }
+              if (freshData && saveSequence === clientMetaSaveSequence && !CLIENT_META_EDIT) {
+                renderClientsOverview(freshData);
+              }
+              appendCliText('Client metadata applied.\n', { scroll: 'force' });
+              return true;
+            }
+            pollForFreshClientData(metaStartTime, {
+              previousRunId: prevRunIdForMeta,
+              previousGenerated: prevGenForMeta,
+              isCancelled: () => metadataLoadingTask && !metadataLoadingTask.isRunning(),
+              doneMsg: 'Client metadata applied.',
+              timeoutMsg: 'Client metadata apply is taking longer than expected; showing latest available.',
+              onFresh: () => {
+                toggleClientMetaEdit(false);
+                if (metadataLoadingTask) metadataLoadingTask.complete('Client metadata saved.');
+                else releaseLocalLock();
+              },
+              onTimeout: () => {
+                if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply did not reach a fresh inventory result.');
+                else releaseLocalLock();
+                appendCliText('Client metadata apply did not reach a terminal refresh; keeping the editor draft.\n', { scroll: 'force' });
+              }
+            });
+            return true;
+          } catch (err) {
+            if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata save failed.');
+            else releaseLocalLock();
+            appendCliText('Client metadata save error: ' + err + '\n', { scroll: 'force' });
+            return false;
           }
-        });
+        }, CLIENT_META_SAVE_DELAY_MS + 4000, true);
       }
 
       function renderClientsOverview(data) {
@@ -9764,7 +9831,7 @@
           active.ackSeen = true;
           if (active.action === 'save_vlanmgr') {
             if (active.resumed) {
-              const receipt = normalizeSettingsSaveAcknowledgement({ status: ack.status, result: ack });
+              const receipt = normalizeSettingsSaveAcknowledgement({ status: ack.status, message: ack.message, result: ack });
               if (!receipt.ok) finalize('failed', receipt.error);
               else if (!observeSavedSync(receipt, active.token)) {
                 finalize(receipt.warning ? 'partial' : 'complete', receipt.warning || 'Settings saved on MAIN.');
@@ -10796,7 +10863,7 @@
         const wrapperStatus = String(verifiedAck?.status || '');
         const acknowledgementStatus = String(acknowledgement?.status || '');
         if (!acknowledgement || !['ok', 'partial'].includes(acknowledgementStatus) || wrapperStatus !== acknowledgementStatus) {
-          return { ok: false, error: verifiedAck?.message || 'Settings save acknowledgement was not successful.' };
+          return { ok: false, error: verifiedAck?.message || acknowledgement?.message || 'Settings save acknowledgement was not successful.' };
         }
         if (String(result.local_saved || '') !== '1') {
           return { ok: false, error: acknowledgement.message || verifiedAck?.message || 'Settings save acknowledgement did not confirm MAIN persistence.' };
@@ -10909,6 +10976,7 @@
             if (result.status === 'ssh_trust_required' || result.status === 'ssh_trust_pending' || result.status === 'expired') {
               return { ok: false, status: result.status, message: result.message || 'SSH trust requires a fresh decision.', result };
             }
+            if (result.status === 'busy') return { ok: false, status: 'busy', message: result.message || 'Another action is already running; try again after it finishes.', result };
             if (result.status === 'error') return { ok: false, status: 'error', message: result.message || 'Backend action failed.', result };
             const actual = result.result || {};
             const mismatch = Object.keys(expectedResult || {}).find(key => String(actual[key] ?? '') !== String(expectedResult[key] ?? ''));
@@ -13817,6 +13885,23 @@
         setMaintenanceBusy(true);
         setMaintenanceStatus(options.startMessage || "Request queued…");
         startPolling();
+        const ackActionMap = {
+          inventory: "backupinventory_vlanmgr",
+          create: "manualbackup_vlanmgr",
+          delete: "deletebackup_vlanmgr",
+          "delete-all": "deleteallbackups_vlanmgr",
+          restore: "restorebackup_vlanmgr",
+          "undo-restore": "undorestore_vlanmgr",
+          "undo-update": "undoupdate_vlanmgr",
+          MVM_listBackups: "backupinventory_vlanmgr",
+          MVM_createBackup: "manualbackup_vlanmgr",
+          MVM_deleteBackup: "deletebackup_vlanmgr",
+          MVM_deleteAllBackups: "deleteallbackups_vlanmgr",
+          MVM_restoreBackup: "restorebackup_vlanmgr",
+          MVM_undoRestore: "undorestore_vlanmgr",
+          MVM_undoUpdate: "undoupdate_vlanmgr"
+        };
+        const expectedAckAction = ackActionMap[options.operation] || ackActionMap[options.parentMethod] || "";
         const poll = async () => {
           if (maintenancePollInFlight) return;
           maintenancePollInFlight = true;
@@ -13825,15 +13910,19 @@
             const result = response.ok ? await response.json() : null;
             if (maintenanceRequestToken !== token || !maintenanceBusy) return;
             if (result?.request_token !== token) {
-              if (options.operation === "inventory" && !maintenanceRequestSeen) {
+              if (expectedAckAction && !maintenanceRequestSeen) {
                 const ack = await readUpdateFile("tmp/results/actions/" + encodeURIComponent(token) + ".json", true);
                 if (maintenanceRequestToken !== token || !maintenanceBusy) return;
-                if (ack?.request_token === token && ack.action === "backupinventory_vlanmgr" &&
+                if (ack?.request_token === token && ack.action === expectedAckAction &&
                     ["busy", "error"].includes(ack.status)) {
                   stopMaintenancePolling();
                   setMaintenanceBusy(false);
-                  setMaintenanceStatus(ack.message || "The router refused the backup check. Check Backups to retry.",
-                    ack.status === "busy" ? "warning" : "error");
+                  setMaintenanceStatus(
+                    ack.message || (options.operation === "inventory"
+                      ? "The router refused the backup check. Check Backups to retry."
+                      : "The router refused the maintenance request. Try again after the active operation finishes."),
+                    ack.status === "busy" ? "warning" : "error"
+                  );
                   return;
                 }
               }
@@ -14993,7 +15082,7 @@
               // Keep APMO available and align the addon-local loading panel over it.
               prepareAdvancedOverrideLoadingLayer();
               loadingTask = MerVLANLoading.start('hwprobe_vlanmgr', 'Refresh HW Profile', {
-                progressBacked: true
+                progressBacked: false
               });
               if (loadingTask) loadingTask.phase('Preparing hardware detection...', 10);
             }

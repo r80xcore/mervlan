@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.14"                #
+#             - File: mervlan_manager.sh || version="0.72.15"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -2943,6 +2943,31 @@ main() {
     return 1
   fi
 
+  # Validate VLAN assignments before acquiring a DHCP Hold lease.
+  info -c cli,vlan "Validating VLAN settings..."
+
+  # Validate Ethernet port VLAN assignments (ETH1_VLAN, ETH2_VLAN, etc.)
+  idx=1
+  for eth in $ETH_PORTS; do
+    vlan=$(read_json "ETH${idx}_VLAN" "$SETTINGS_FILE")
+    [ -z "$vlan" ] && vlan="none"
+    # Validate VLAN ID syntax (will error and stop if invalid)
+    validate_vlan_id "$vlan" || return 1
+    idx=$((idx+1))
+  done
+
+  # Validate SSID VLAN assignments (VLAN_01-VLAN_MAX_SSIDS, filtered by node assignment)
+  i=1
+  while [ $i -le "$MAX_SSIDS" ]; do
+    ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
+    vlan=$(get_vlan_slot_value "$i" "$SETTINGS_FILE")
+    # Only validate if SSID is configured (not empty or placeholder)
+    if [ -n "$ssid" ] && [ "$ssid" != "unused-placeholder" ]; then
+      validate_vlan_id "$vlan" || return 1
+    fi
+    i=$((i+1))
+  done
+
   # Lock order is manager/configuration lock -> DHCP state.lock.
   # The token is acquired and exact rules are verified before any mutation.
   if [ "$DRY_RUN" != "yes" ]; then
@@ -3040,29 +3065,6 @@ main() {
   else
     info -c cli,vlan "Node Mode: Using main Ethernet port configuration"
   fi
-
-  # Validation phase 1: check all VLAN IDs for syntax errors before any changes
-  info -c cli,vlan "Validating VLAN settings..."
-  
-  # Validate Ethernet port VLAN assignments (ETH1_VLAN, ETH2_VLAN, etc.)
-  idx=1
-  for eth in $ETH_PORTS; do
-    vlan=$(read_json "ETH${idx}_VLAN" "$SETTINGS_FILE")
-    [ -z "$vlan" ] && vlan="none"
-    # Validate VLAN ID syntax (will error and stop if invalid)
-    validate_vlan_id "$vlan"
-    idx=$((idx+1))
-  done
-
-  # Validate SSID VLAN assignments (VLAN_01-VLAN_MAX_SSIDS, filtered by node assignment)
-  i=1
-  while [ $i -le "$MAX_SSIDS" ]; do
-    ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
-    vlan=$(get_vlan_slot_value "$i" "$SETTINGS_FILE")
-    # Only validate if SSID is configured (not empty or placeholder)
-    [ -n "$ssid" ] && [ "$ssid" != "unused-placeholder" ] && validate_vlan_id "$vlan"
-    i=$((i+1))
-  done
 
   # WAN Native preflight is read-only and must pass before any bridge mutation.
   # This catches invalid/range/conflict settings while the original ASUS/native

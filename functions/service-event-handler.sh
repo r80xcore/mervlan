@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: service-event-handler.sh || version="0.72"                  #
+#          - File: service-event-handler.sh || version="0.73"                  #
 # ============================================================================ #
 # - Purpose:    Event handler for http and service events                      #
 # ============================================================================ #
@@ -865,7 +865,7 @@ case "$RAW" in
     _nl_action="$DEVTOOLS_RAW_ACTION"
     _nl_token=${_nl_action##*_vrt_}
     _nl_target=${_nl_action#pulllogs_vlanmgr_}; _nl_target=${_nl_target%_vrt_*}
-    if [ ! -x "$MERV_BASE/functions/pull_node_logs.sh" ]; then
+    if [ ! -f "$MERV_BASE/functions/pull_node_logs.sh" ]; then
       node_log_ack "$_nl_action" error 'Node log viewer worker unavailable; reinstall or Update.' >/dev/null 2>&1 || :
       exit 0
     fi
@@ -918,6 +918,12 @@ dispatch_if_executable() {
     save_vlanmgr_pgt_*|sync_vlanmgr_pgt_*|syncsettings_vlanmgr_pgt_*|apply_vlanmgr_pgt_*|executenodes_vlanmgr_pgt_*|executenodesonly_vlanmgr_pgt_*|genkey_vlanmgr_pgt_*|macrefresh_vlanmgr_pgt_*|macclientmeta_vlanmgr_pgt_*|collectclients_vlanmgr_pgt_*|repairmain_vlanmgr_pgt_*|repairdev_vlanmgr_pgt_*|sshtrustprobe_vlanmgr_pgt_*|sshtruststatus_vlanmgr_pgt_*|sshtrustrevoke_vlanmgr_pgt_*)
       MERV_PROGRESS_TOKEN="$(get_progress_action_token "${RAW:-}")"
       ;;
+    hwprobe_vlanmgr) MERV_PROGRESS_TOKEN="${1:-}" ;;
+    hwprobe_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" hwprobe_vlanmgr)" ;;
+    enableservice_vlanmgr) MERV_PROGRESS_TOKEN="${2:-}" ;;
+    enableservice_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" enableservice_vlanmgr)" ;;
+    disableservice_vlanmgr) MERV_PROGRESS_TOKEN="${2:-}" ;;
+    disableservice_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" disableservice_vlanmgr)" ;;
     sshtrustprobe_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustprobe_vlanmgr)" ;;
     sshtrustenroll_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustenroll_vlanmgr)" ;;
     sshtrustresume_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustresume_vlanmgr)" ;;
@@ -925,11 +931,6 @@ dispatch_if_executable() {
     sshtrustrevoke_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustrevoke_vlanmgr)" ;;
     sshtrustabort_vlanmgr_vrt_*) MERV_PROGRESS_TOKEN="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustabort_vlanmgr)" ;;
   esac
-  case "$MERV_PROGRESS_TOKEN" in
-    ''|*[!A-Za-z0-9._-]*) MERV_PROGRESS_TOKEN="" ;;
-  esac
-  [ "${#MERV_PROGRESS_TOKEN}" -le 96 ] || MERV_PROGRESS_TOKEN=""
-  export MERV_PROGRESS_TOKEN
 
   # Do not inherit a capability marker from the service environment. Only an
   # authenticated repair launch below may export this one-purpose handoff.
@@ -945,18 +946,43 @@ dispatch_if_executable() {
   # (For example, save_vlanmgr_pgt_<token> acknowledges as save_vlanmgr.)
   case "$_se_key" in
     *_pgt_*) _se_ack_action="${_se_key%%_pgt_*}" ;;
+    *_vrt_*) _se_ack_action="${_se_key%%_vrt_*}" ;;
     *) _se_ack_action="$_se_key" ;;
   esac
   case "$_se_key:${_encoded_update_token:-}" in
     updateref_vlanmgr_*:?*) _se_ack_action=updateref_vlanmgr ;;
   esac
-  # Inventory has a worker result only after admission. Correlate refusals
-  # using the standard dispatcher acknowledgement for its decoded token.
-  case "$_se_key:${1:-}" in
-    backupinventory_vlanmgr_*:inventory)
+  # Maintenance actions publish a shared worker result only after admission.
+  # Correlate refusals using the standard dispatcher acknowledgement for each
+  # action's decoded token.
+  case "$_se_key:${1:-}:${2:-}" in
+    backupinventory_vlanmgr_*:inventory:*)
       MERV_PROGRESS_TOKEN="${2:-}"
       _se_ack_action=backupinventory_vlanmgr ;;
+    manualbackup_vlanmgr_*:backup:create)
+      MERV_PROGRESS_TOKEN="${5:-}"
+      _se_ack_action=manualbackup_vlanmgr ;;
+    deletebackup_vlanmgr_*:backup:delete)
+      MERV_PROGRESS_TOKEN="${5:-}"
+      _se_ack_action=deletebackup_vlanmgr ;;
+    deleteallbackups_vlanmgr_*:backup:delete-all)
+      MERV_PROGRESS_TOKEN="${4:-}"
+      _se_ack_action=deleteallbackups_vlanmgr ;;
+    restorebackup_vlanmgr_*:restore:*)
+      MERV_PROGRESS_TOKEN="${4:-}"
+      _se_ack_action=restorebackup_vlanmgr ;;
+    undorestore_vlanmgr_*:undo:restore)
+      MERV_PROGRESS_TOKEN="${4:-}"
+      _se_ack_action=undorestore_vlanmgr ;;
+    undoupdate_vlanmgr_*:undo:update)
+      MERV_PROGRESS_TOKEN="${4:-}"
+      _se_ack_action=undoupdate_vlanmgr ;;
   esac
+  case "$MERV_PROGRESS_TOKEN" in
+    ''|*[!A-Za-z0-9._-]*) MERV_PROGRESS_TOKEN="" ;;
+  esac
+  [ "${#MERV_PROGRESS_TOKEN}" -le 96 ] || MERV_PROGRESS_TOKEN=""
+  export MERV_PROGRESS_TOKEN
   _se_progress_action=$_se_key
   if [ "$_se_ack_action" = updateref_vlanmgr ]; then
     _se_progress_action=$_se_ack_action
@@ -1044,7 +1070,7 @@ dispatch_if_executable() {
     *:*/save_settings.sh:*)
       [ -n "${MERV_PROGRESS_TOKEN:-}" ] && _se_ack_stage=1
       ;;
-    syncsettings_vlanmgr:*/sync_nodes.sh:--settings-only|sshtrustresume_vlanmgr_vrt_*:*/ssh_trust_action.sh:resume)
+    syncsettings_vlanmgr:*/sync_nodes.sh:--settings-only|sshtrustresume_vlanmgr:*/ssh_trust_action.sh:resume)
       if [ -n "$MERV_PROGRESS_TOKEN" ]; then
         _se_sync_ack=1
         case "$SCRIPT_PATH" in */ssh_trust_action.sh) _se_sync_ack=2 ;; esac
@@ -1741,7 +1767,11 @@ UPDATE_REQUEST
     ;;
   sshtrustprobe_vlanmgr_vrt_*)
     _trust_action_token="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustprobe_vlanmgr)"
-    [ -n "$_trust_action_token" ] && dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" probe "$_trust_action_token" || logger -t "VLANMgr" "handler: rejected SSH trust probe with invalid verification token"
+    if [ -n "$_trust_action_token" ]; then
+      dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" probe "$_trust_action_token"
+    else
+      logger -t "VLANMgr" "handler: rejected SSH trust probe with invalid verification token"
+    fi
     ;;
   sshtruststatus_vlanmgr)
     _trust_action_token="$(get_action_request_token)"
@@ -1752,23 +1782,43 @@ UPDATE_REQUEST
     ;;
   sshtruststatus_vlanmgr_vrt_*)
     _trust_action_token="$(get_verified_action_token "${TYPE}_${EVENT}" sshtruststatus_vlanmgr)"
-    [ -n "$_trust_action_token" ] && dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" status "$_trust_action_token" || logger -t "VLANMgr" "handler: rejected SSH trust status request with invalid verification token"
+    if [ -n "$_trust_action_token" ]; then
+      dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" status "$_trust_action_token"
+    else
+      logger -t "VLANMgr" "handler: rejected SSH trust status request with invalid verification token"
+    fi
     ;;
   sshtrustenroll_vlanmgr_vrt_*)
     _trust_action_token="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustenroll_vlanmgr)"
-    [ -n "$_trust_action_token" ] && dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" enroll "$_trust_action_token" || logger -t "VLANMgr" "handler: rejected SSH trust enrollment with invalid verification token"
+    if [ -n "$_trust_action_token" ]; then
+      dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" enroll "$_trust_action_token"
+    else
+      logger -t "VLANMgr" "handler: rejected SSH trust enrollment with invalid verification token"
+    fi
     ;;
   sshtrustresume_vlanmgr_vrt_*)
     _trust_action_token="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustresume_vlanmgr)"
-    [ -n "$_trust_action_token" ] && dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" resume "$_trust_action_token" || logger -t "VLANMgr" "handler: rejected SSH trust resume with invalid verification token"
+    if [ -n "$_trust_action_token" ]; then
+      dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" resume "$_trust_action_token"
+    else
+      logger -t "VLANMgr" "handler: rejected SSH trust resume with invalid verification token"
+    fi
     ;;
   sshtrustrevoke_vlanmgr_vrt_*)
     _trust_action_token="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustrevoke_vlanmgr)"
-    [ -n "$_trust_action_token" ] && dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" revoke "$_trust_action_token" || logger -t "VLANMgr" "handler: rejected SSH trust revocation with invalid verification token"
+    if [ -n "$_trust_action_token" ]; then
+      dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" revoke "$_trust_action_token"
+    else
+      logger -t "VLANMgr" "handler: rejected SSH trust revocation with invalid verification token"
+    fi
     ;;
   sshtrustabort_vlanmgr_vrt_*)
     _trust_action_token="$(get_verified_action_token "${TYPE}_${EVENT}" sshtrustabort_vlanmgr)"
-    [ -n "$_trust_action_token" ] && dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" abort "$_trust_action_token" || logger -t "VLANMgr" "handler: rejected SSH trust abort with invalid verification token"
+    if [ -n "$_trust_action_token" ]; then
+      dispatch_if_executable "/jffs/addons/mervlan/functions/ssh_trust_action.sh" abort "$_trust_action_token"
+    else
+      logger -t "VLANMgr" "handler: rejected SSH trust abort with invalid verification token"
+    fi
     ;;
   # System event handlers (triggered by Asuswrt-Merlin events)
   # Wildcard patterns catch restart_* and service events (wireless, WAN, LAN, NET, FW, NAT, DNS)

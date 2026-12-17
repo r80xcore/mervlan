@@ -1671,6 +1671,44 @@ EOF
 ) || fail 'MAIN-only LAN trunk contract in Apply, Heal, or standalone trunk entry'
 printf 'PASS: Apply, Heal, and standalone trunk entry ignore stale NODE trunks\n'
 
+(
+    manager="$BASE_DIR/functions/mervlan_manager.sh"
+    extract_function validate_vlan_id "$manager" "$TEST_ROOT/validate-vid.sh" || exit 1
+    . "$TEST_ROOT/validate-vid.sh"
+    {
+        sed -n '/^main() {/,/^  # Lock order/p' "$manager"
+        printf '%s\n' 'return 0' '}'
+    } > "$TEST_ROOT/validate-candidate.sh"
+    . "$TEST_ROOT/validate-candidate.sh"
+    info() { :; }
+    merv_main_apply_memory_snapshot() { :; }
+    acquire_script_lock() { :; }
+    apply_log_milestone() { :; }
+    DRY_RUN=yes
+    read_json() { printf '%s\n' "$eth_vlan"; }
+    get_ssid_slot_value() { printf '%s\n' "$ssid_name"; }
+    get_vlan_slot_value() { printf '%s\n' "$ssid_vlan"; }
+    ETH_PORTS=eth1 MAX_SSIDS=1
+    if eth_vlan=1 ssid_name=Guest ssid_vlan=20 main; then exit 1; fi
+    if eth_vlan=20 ssid_name=Guest ssid_vlan=4095 main; then exit 1; fi
+    eth_vlan=trunk ssid_name=Guest ssid_vlan=20 main || exit 1
+    eth_vlan=none ssid_name=unused-placeholder ssid_vlan=4095 main || exit 1
+) || fail 'Apply VLAN validation must reject invalid configured VLANs before DHCP Hold'
+printf 'PASS: Apply rejects invalid Ethernet and configured SSID VLANs during preflight\n'
+
+(
+    extract_function ebt_ok "$BASE_DIR/functions/mervlan_trunk.sh" "$TEST_ROOT/trunk-ebt-ok.sh" || exit 1
+    . "$TEST_ROOT/trunk-ebt-ok.sh"
+    info() { :; }
+    ebtables() { printf '%s\n' "$*" >> "$TEST_ROOT/trunk-ebtables.calls"; }
+    DRY_RUN=yes MERV_EBT_OK='' MERV_EBT_PROTO=802_1Q
+    ebt_ok && ebt_ok && [ ! -e "$TEST_ROOT/trunk-ebtables.calls" ] || exit 1
+    DRY_RUN=no MERV_EBT_OK=''
+    ebt_ok || exit 1
+    grep -q -- '-A .*--vlan-id' "$TEST_ROOT/trunk-ebtables.calls" || exit 1
+) || fail 'Trunk Dry Run must skip the active ebtables probe'
+printf 'PASS: Trunk Dry Run skips the active ebtables probe\n'
+
 if [ "$FAILURES" -ne 0 ]; then
     fail "$FAILURES resolver status contract case(s) failed"
 fi

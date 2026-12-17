@@ -2,7 +2,7 @@ mervlan v0.53.30-dev
 
 ===[ RELEASE INFORMATION ]==============================
 
-
+This is a small maintenance release that fixes a few bugs and issues. This version will be merged into the main branch and made into the seco§nd official main branch release.
 
 ===[ MERGED PULL REQUESTS ]=============================
 
@@ -10,7 +10,8 @@ mervlan v0.53.30-dev
 
 ===[ PERFORMANCE IMPROVEMENTS ]=========================
 
-
+> Automatic Healing
+  - Quiet non-wireless events skip the second VLAN quarantine check after a successful restore, reducing ebtables reads.
 
 ===[ ADDED ]============================================
 
@@ -18,7 +19,10 @@ mervlan v0.53.30-dev
 
 ===[ IMPROVED ]=========================================
 
-
+> Local Test Suite Runner (dev-tools)
+  - The local test runner summary now lists each failed test filename and exit code directly after the summary line in both full and group-filtered runs.
+  - Interactive terminal runs display an in-place progress dashboard with the active test, single-line live output, progress bar, preliminary pass/fail/skip counters, and total elapsed time, falling back to plain output when non-interactive or when --plain is passed.
+  - Test runs now write full timestamped output to /tmp/mervlan_run_all.log by default (disable with --nolog) and support repeatable --rerun execution to run only previously failed tests.
 
 ===[ FIXED ]============================================
 
@@ -35,13 +39,27 @@ mervlan v0.53.30-dev
 > NODE VLAN configuration
   - Sync and Apply keep LAN trunks on MAIN. Nodes ignore stale LAN trunk settings, preserving their LAN access VLANs and WAN Native policy.
 
+> VLAN Validation and Dry Run
+  - Apply rejects invalid Ethernet and configured SSID VLAN IDs before arming DHCP Hold or tearing down existing bridges.
+  - Trunk Dry Run previews filter rules without creating temporary ebtables chains.
+
+> WebUI Action Handling and Client Metadata
+  - Hardware probe, boot service toggles, settings save, and backup/restore maintenance actions now return correlated busy results promptly instead of timing out or reporting misleading field mismatches when another action holds the global lock.
+  - Client metadata saves are now serialized with the WebUI action lock and correlated Save acknowledgement, and backend metadata refresh waits for its own client collection generation instead of returning early when another observation worker is active.
+  - Hardware profile refresh no longer polls for an unused backend progress file while waiting for its correlated hardware probe acknowledgement.
+
+> Hardware Support Mapper and NODE Log Viewer
+  - Preserved hw_probe.sh permissions when the Support Mapper updates a hardware mapping.
+  - Fixed NODE Log Viewer dispatch on JFFS mounts with execution disabled.
+
 ===[ DOCUMENTATION ]====================================
 
 
 
 ===[ NOTES ]============================================
 
-
+> Development
+- A few new tests have been added to the dev-tools/tests directory. A few existing tests have been fixed or updated to work with the new changes.   
 
 ################ END OF CURRENT CHANGELOG
 
@@ -3528,3 +3546,41 @@ Updated index.html buttons to send actions through the unified queue, added moda
 
 # mervlan.asp
 # Restored action_mode="apply" and built policy-controlled wrappers in mervlan.asp, including sandboxed skip-refresh handling and the shared MVM_trigger pathway.
+
+# MerVLAN Changelog Template
+
+mervlan v0.xx.xx-dev
+
+===[ RELEASE INFORMATION ]==============================
+
+
+
+===[ MERGED PULL REQUESTS ]=============================
+
+
+
+===[ PERFORMANCE IMPROVEMENTS ]=========================
+
+
+
+===[ ADDED ]============================================
+
+
+
+===[ IMPROVED ]=========================================
+
+
+
+===[ FIXED ]============================================
+
+
+
+===[ DOCUMENTATION ]====================================
+
+
+
+===[ NOTES ]============================================
+
+
+
+################ END OF CURRENT CHANGELOG

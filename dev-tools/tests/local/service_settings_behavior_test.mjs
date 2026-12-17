@@ -124,6 +124,54 @@ equal(normalizedFromHelper.nodeSyncStatus, 'pending', 'verified-helper compositi
 equal(normalizedFromHelper.nodeSyncGeneration, 7, 'verified-helper composition preserves the durable generation');
 pass('real verified-helper acknowledgement shape reaches Settings convergence');
 
+const busyCases = [
+  {
+    action: 'save_vlanmgr',
+    expected: { local_saved: '1' },
+    message: 'Another action is already running; try again after it finishes.'
+  },
+  {
+    action: 'enableservice_vlanmgr',
+    expected: { boot_enabled: '1' },
+    message: 'Another action is already running; try again after it finishes.'
+  },
+  {
+    action: 'hwprobe_vlanmgr',
+    expected: {},
+    message: ''
+  }
+];
+for (const busyCase of busyCases) {
+  const busyRawAck = {
+    request_token: 't.busy.' + busyCase.action,
+    action: busyCase.action,
+    status: 'busy',
+    message: busyCase.message,
+    warnings: [],
+    error_code: 'action-lock-busy',
+    result: { lock: 'global', class: 'action-lock-busy' }
+  };
+  helperContext.fetch = async () => ({ ok: true, json: async () => busyRawAck });
+  const busyVerified = await helperContext.waitForVerifiedActionResult(
+    busyRawAck.request_token, busyRawAck.action, busyCase.expected, 1000
+  );
+  equal(busyVerified.ok, false, `${busyCase.action} busy result is not ok`);
+  equal(busyVerified.status, 'busy', `${busyCase.action} preserves busy status`);
+  expect(
+    busyVerified.message.includes('Another action is already running'),
+    `${busyCase.action} surfaces busy message instead of field-mismatch or completion fallback`
+  );
+  if (busyCase.action === 'save_vlanmgr') {
+    const normalizedBusy = helperContext.normalizeSettingsSaveAcknowledgement(busyVerified);
+    equal(normalizedBusy.ok, false, 'busy Save acknowledgement is rejected by Settings normalizer');
+    equal(normalizedBusy.error, busyCase.message, 'busy Save normalizer preserves backend busy message');
+    const resumedBusy = helperContext.normalizeSettingsSaveAcknowledgement({ status: 'busy', result: busyRawAck });
+    equal(resumedBusy.ok, false, 'resumed busy Save acknowledgement is rejected');
+    equal(resumedBusy.error, busyCase.message, 'resumed busy Save preserves raw acknowledgement message');
+  }
+}
+pass('waitForVerifiedActionResult and Settings Save normalizer preserve correlated busy refusals');
+
 const publicPartial = context.normalizeSettingsSaveAcknowledgement(verifiedWrapper({
   request_token: 't.public-partial', action: 'save_vlanmgr', status: 'partial', message: 'public copy unavailable', warnings: [],
   result: { local_saved: '1', public_settings: 'failed', node_sync: 'pending', node_sync_generation: '7' }
@@ -1033,5 +1081,343 @@ expect(standalone.panelOpen() && standalone.loading.active.action === syncAction
   'independent and APMO settings-only Sync retain the existing panel');
 expect(!standalone.loading.start('hwprobe_vlanmgr', 'Hardware probe'), 'a running independent Sync still excludes unrelated loading actions');
 pass('main-page Save hands the existing panel to independently owned settings-only Sync');
+
+// Verify saveClientMeta() serialization, loading-start refusal, correlated Save
+// busy refusal, and backend-terminal gating against an earlier worker snapshot.
+{
+  const makeClientMetaHarness = async ({ trustPending = null, preActiveAction = '', saveAckBody = null } = {}) => {
+    let now = 10000;
+    let nextTimer = 1;
+    const timers = new Map();
+    const records = new Map();
+    const storage = new Map();
+    const elements = new Map();
+    const cli = [];
+    const savedCalls = [];
+    const applyCalls = [];
+    const renderedRuns = [];
+    let pollForFreshCalls = 0;
+    let clientSnapshot = { run_id: 'run-initial', generated: 100, nodes: [{ router: 'Main Router', clients: [] }] };
+    const btn = { disabled: false, style: {}, dataset: {} };
+    const schedule = (fn, delay, repeat = false) => {
+      const id = nextTimer++;
+      timers.set(id, { fn, at: now + Math.max(Number(delay) || 0, 0), delay: Math.max(Number(delay) || 0, 1), repeat });
+      return id;
+    };
+    const element = id => {
+      if (!elements.has(id)) {
+        const classes = new Set();
+        const attributes = new Map();
+        elements.set(id, {
+          id, textContent: '', value: '', disabled: false,
+          style: {}, dataset: {},
+          classList: {
+            add: (...names) => names.forEach(n => classes.add(n)),
+            remove: (...names) => names.forEach(n => classes.delete(n)),
+            toggle: (n, force) => {
+              if (force === undefined) classes.has(n) ? classes.delete(n) : classes.add(n);
+              else if (force) classes.add(n);
+              else classes.delete(n);
+            },
+            contains: n => classes.has(n)
+          },
+          setAttribute: (k, v) => attributes.set(k, v),
+          getAttribute: k => attributes.get(k) ?? null,
+          removeAttribute: k => attributes.delete(k),
+          addEventListener: () => {},
+          closest: () => null
+        });
+      }
+      return elements.get(id);
+    };
+    const ctx = vm.createContext({
+      Date: class extends Date { static now() { return now; } },
+      Promise, Set, Map, String, Number, Object, JSON, Array, Math, encodeURIComponent,
+      HTMLElement: class {},
+      setTimeout: schedule,
+      clearTimeout: id => timers.delete(id),
+      setInterval: (fn, delay) => schedule(fn, delay, true),
+      clearInterval: id => timers.delete(id),
+      CLIENT_META_SAVE_DELAY_MS: 1000,
+      MERLIN_SAVE_PAYLOAD_LIMIT: 4096,
+      CLIENT_META_EDIT: true,
+      clientMetaSaveSequence: 0,
+      LAST_CLIENTS_DATA: clientSnapshot,
+      PATHS: {
+        ACTION_RESULTS_DIR: 'tmp/results/actions/',
+        ACTION_RESULT: 'tmp/results/action_result.json'
+      },
+      document: {
+        getElementById: element,
+        querySelector: () => null,
+        addEventListener: () => {},
+        querySelectorAll(sel) {
+          if (sel === '.cm-ovr-input') return [{ checked: true, getAttribute: () => 'aa:bb:cc:dd:ee:ff' }];
+          if (sel === '.cm-name-input') return [{ value: 'Admin Laptop', getAttribute: () => 'aa:bb:cc:dd:ee:ff' }];
+          return [];
+        }
+      },
+      window: {
+        parent: {
+          MVM_saveAsync(payload, opts) {
+            savedCalls.push({ payload, opts });
+            return Promise.resolve({ accepted: true, transportState: 'load' });
+          },
+          MVM_macClientMeta(opts) {
+            applyCalls.push(opts);
+            return true;
+          }
+        },
+        setTimeout: schedule,
+        clearTimeout: id => timers.delete(id),
+        setInterval: (fn, delay) => schedule(fn, delay, true),
+        clearInterval: id => timers.delete(id),
+        addEventListener: () => {},
+        sessionStorage: {
+          getItem: key => storage.get(key) ?? null,
+          setItem: (key, value) => storage.set(key, String(value)),
+          removeItem: key => storage.delete(key)
+        }
+      },
+      requireAuthoritativeSettings: () => true,
+      cmMacKey: v => String(v || '').toLowerCase(),
+      cmIsValidMac: () => true,
+      cmSanitizeName: v => String(v || '').trim(),
+      cmSerializeOverrides: s => Array.from(s).join(','),
+      cmSerializeNames: m => Array.from(m.entries()).map(([k, v]) => `${k}=${v}`).join(','),
+      buildClientMetaPayloadForMerlin: (o, n) => ({ vlanmgr_MAC_SHIELD_OVERRIDES: o, vlanmgr_CLIENT_NAME_OVERRIDES: n }),
+      createActionRequestToken: () => 'cm-save-tok-1',
+      appendCliText: msg => cli.push(msg),
+      syncInfoLatchVisibility: () => {},
+      waitForSettingsToMatch: async () => true,
+      loadSettings: async () => true,
+      toggleClientMetaEdit: v => { ctx.CLIENT_META_EDIT = !!v; },
+      fetchClientsJSON: async () => clientSnapshot,
+      renderClientsOverview: data => {
+        if (data) ctx.LAST_CLIENTS_DATA = data;
+        if (ctx.CLIENT_META_EDIT) return;
+        renderedRuns.push(data && data.run_id);
+      },
+      pollForFreshClientData() { pollForFreshCalls++; },
+      fetch: async url => {
+        const requestPath = url.split('?')[0];
+        if (requestPath === loadingPolicyPath) return { ok: true, json: async () => loadingPolicy };
+        if (requestPath === 'tmp/results/actions/cm-save-tok-1.json' && saveAckBody) {
+          return { ok: true, json: async () => saveAckBody };
+        }
+        const record = records.get(requestPath);
+        return { ok: !!record, json: async () => record };
+      }
+    });
+    vm.runInContext(source.slice(source.indexOf('const actionLocks = new Map()'), source.indexOf('function triggerAction(')), ctx);
+    await vm.runInContext('loadMerVLANLoadingConfig()', ctx);
+    for (const name of [
+      'unwrapVerifiedActionAcknowledgement', 'validSettingsObligationId',
+      'normalizeSettingsSaveAcknowledgement', 'submitCorrelatedSettingsSave'
+    ]) {
+      vm.runInContext(extractFunction(name), ctx);
+    }
+    for (const name of ['settleCorrelatedTransport', 'waitForVerifiedActionResult', 'saveClientMeta']) {
+      vm.runInContext('async ' + extractFunction(name), ctx);
+    }
+    if (trustPending) vm.runInContext(`trustDecisionPending = ${JSON.stringify(trustPending)};`, ctx);
+    if (preActiveAction) vm.runInContext('MerVLANLoading', ctx).start(preActiveAction, 'Busy Action', { progressBacked: true });
+
+    const fireTimers = async ms => {
+      now += ms;
+      for (let pass = 0; pass < 4; pass++) {
+        const due = Array.from(timers.entries()).filter(([, t]) => t.at <= now);
+        if (!due.length) break;
+        for (const [id, t] of due) {
+          if (t.repeat) t.at = now + t.delay;
+          else timers.delete(id);
+          await t.fn();
+        }
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    };
+    const hasLock = () => vm.runInContext('actionLocks.has("macclientmeta_vlanmgr")', ctx);
+    return {
+      ctx, btn, cli, savedCalls, applyCalls, renderedRuns, records, fireTimers, hasLock,
+      setSnapshot: snap => { clientSnapshot = snap; },
+      getPollForFreshCalls: () => pollForFreshCalls,
+      setProgress: (token, body) => records.set('tmp/progress/' + token + '.json', body),
+      errorText: () => element('mervlanLoadingError').textContent
+    };
+  };
+
+  const blockedTrust = await makeClientMetaHarness({ trustPending: { originalAction: 'sync_vlanmgr' } });
+  equal(await blockedTrust.ctx.saveClientMeta(blockedTrust.btn), false, 'saveClientMeta is blocked while SSH trust decision is pending');
+  equal(blockedTrust.savedCalls.length, 0, 'trust-blocked saveClientMeta submits no save');
+  equal(blockedTrust.hasLock(), false, 'trust-blocked saveClientMeta holds no action lock');
+
+  const blockedLoader = await makeClientMetaHarness({ preActiveAction: 'sync_vlanmgr' });
+  equal(await blockedLoader.ctx.saveClientMeta(blockedLoader.btn), false, 'saveClientMeta aborts when MerVLANLoading.start returns null');
+  equal(blockedLoader.savedCalls.length, 0, 'loader-refused saveClientMeta submits no save');
+  equal(blockedLoader.hasLock(), false, 'loader-refused saveClientMeta releases action lock');
+
+  const busyMsg = 'Another action is already running; try again after it finishes.';
+  const busySave = await makeClientMetaHarness({
+    saveAckBody: {
+      request_token: 'cm-save-tok-1', action: 'save_vlanmgr', status: 'busy',
+      message: busyMsg, warnings: [], error_code: 'action-lock-busy',
+      result: { lock: 'global', class: 'action-lock-busy' }
+    }
+  });
+  const busyPromise = busySave.ctx.saveClientMeta(busySave.btn);
+  await busySave.fireTimers(1000);
+  equal(await busyPromise, false, 'saveClientMeta fails cleanly on correlated Save busy ack');
+  equal(busySave.savedCalls.length, 1, 'busy saveClientMeta submitted one correlated Save');
+  equal(busySave.savedCalls[0].opts.progressToken, 'cm-save-tok-1', 'saveClientMeta passes correlated save token');
+  equal(busySave.applyCalls.length, 0, 'busy Save skips mac_client_meta apply');
+  equal(busySave.errorText(), busyMsg, 'busy Save surfaces correlated busy message');
+  equal(busySave.ctx.CLIENT_META_EDIT, true, 'busy Save keeps editor open');
+  equal(busySave.hasLock(), false, 'busy Save releases action lock');
+  equal(busySave.btn.disabled, false, 'busy Save re-enables button');
+
+  // Race regression: an earlier observation worker publishes a new client
+  // snapshot (changed run_id) while mac_client_meta.sh is still running.
+  // The editor must stay open and the action lock must stay held until the
+  // matching backend task token publishes its terminal result.
+  const raceSave = await makeClientMetaHarness({
+    saveAckBody: {
+      request_token: 'cm-save-tok-1', action: 'save_vlanmgr', status: 'ok',
+      message: 'Settings saved.', warnings: [],
+      result: { local_saved: '1', node_sync: 'skipped-local-only' }
+    }
+  });
+  let raceSettled = false;
+  const racePromise = raceSave.ctx.saveClientMeta(raceSave.btn).then(res => { raceSettled = true; return res; });
+  await raceSave.fireTimers(1000);
+  equal(raceSave.applyCalls.length, 1, 'saveClientMeta dispatches MVM_macClientMeta after verified Save');
+  const metaToken = raceSave.applyCalls[0].progressToken;
+  expect(!!metaToken, 'MVM_macClientMeta receives real MerVLANLoading progress token');
+  equal(raceSave.getPollForFreshCalls(), 0, 'correlated saveClientMeta does not race via pollForFreshClientData');
+
+  // Earlier worker finishes and publishes a new run_id while metadata task is still running.
+  raceSave.setProgress(metaToken, {
+    token: metaToken, action: 'macclientmeta_vlanmgr', label: 'Applying Client Metadata',
+    state: 'running', phase: 'collect', percent: 94, message: 'Refreshing client inventory...'
+  });
+  raceSave.setSnapshot({ run_id: 'run-earlier-worker', generated: 200, nodes: [{ router: 'Main Router', clients: [] }] });
+  await raceSave.fireTimers(2000);
+  equal(raceSettled, false, 'earlier worker snapshot does not settle saveClientMeta while backend task is running');
+  equal(raceSave.ctx.CLIENT_META_EDIT, true, 'earlier worker snapshot leaves metadata editor open');
+  equal(raceSave.hasLock(), true, 'earlier worker snapshot keeps macclientmeta_vlanmgr action lock held');
+  equal(raceSave.btn.disabled, true, 'earlier worker snapshot keeps Save button disabled');
+  equal(raceSave.renderedRuns.length, 0, 'earlier worker snapshot does not close/render over open editor');
+
+  // Now the metadata task finishes its own collection generation and publishes terminal complete.
+  raceSave.setSnapshot({ run_id: 'run-meta-own', generated: 300, nodes: [{ router: 'Main Router', clients: [{ name: 'Admin Laptop' }] }] });
+  raceSave.setProgress(metaToken, {
+    token: metaToken, action: 'macclientmeta_vlanmgr', label: 'Applying Client Metadata',
+    state: 'complete', phase: 'complete', percent: 100, message: 'Client metadata saved'
+  });
+  await raceSave.fireTimers(1000);
+  equal(await racePromise, true, 'saveClientMeta resolves true after matching backend task completes');
+  equal(raceSave.ctx.CLIENT_META_EDIT, false, 'editor closes only after matching backend task completes');
+  equal(raceSave.hasLock(), false, 'action lock releases after matching backend task completes');
+  equal(raceSave.btn.disabled, false, 'button re-enables after matching backend task completes');
+  equal(raceSave.ctx.LAST_CLIENTS_DATA.run_id, 'run-meta-own', 'post-completion refresh loads the metadata task inventory');
+  equal(raceSave.renderedRuns.at(-1), 'run-meta-own', 'overview renders the metadata task inventory');
+
+  // The backend completion releases the lock. Delay the inventory response
+  // while a new editor session starts another metadata save.
+  const delayedSave = await makeClientMetaHarness({
+    saveAckBody: {
+      request_token: 'cm-save-tok-1', action: 'save_vlanmgr', status: 'ok',
+      message: 'Settings saved.', warnings: [],
+      result: { local_saved: '1', node_sync: 'skipped-local-only' }
+    }
+  });
+  let resolveInventory;
+  delayedSave.ctx.fetchClientsJSON = () => new Promise(resolve => { resolveInventory = resolve; });
+  const firstSave = delayedSave.ctx.saveClientMeta(delayedSave.btn);
+  await delayedSave.fireTimers(1000);
+  let token = delayedSave.applyCalls[0].progressToken;
+  delayedSave.setProgress(token, {
+    token, action: 'macclientmeta_vlanmgr', state: 'complete', message: 'Client metadata saved'
+  });
+  await delayedSave.fireTimers(1000);
+  expect(typeof resolveInventory === 'function', 'first inventory request is outstanding');
+  equal(delayedSave.ctx.CLIENT_META_EDIT, false, 'successful save closes the editor before awaiting inventory');
+  await delayedSave.fireTimers(600);
+  delayedSave.ctx.toggleClientMetaEdit(true);
+  const secondSave = delayedSave.ctx.saveClientMeta(delayedSave.btn);
+  await delayedSave.fireTimers(1000);
+  equal(delayedSave.applyCalls.length, 2, 'second save starts while first inventory request is outstanding');
+  resolveInventory({ run_id: 'run-first-save', nodes: [] });
+  equal(await firstSave, true, 'first save reports its confirmed success');
+  equal(delayedSave.ctx.CLIENT_META_EDIT, true, 'late inventory response leaves the second editor open');
+  equal(delayedSave.hasLock(), true, 'late inventory response leaves the second action lock held');
+  equal(delayedSave.btn.disabled, true, 'late inventory response leaves the second Save button disabled');
+  equal(delayedSave.ctx.LAST_CLIENTS_DATA.run_id, 'run-initial', 'late inventory response leaves the newer editor cache intact');
+  token = delayedSave.applyCalls[1].progressToken;
+  delayedSave.setProgress(token, {
+    token, action: 'macclientmeta_vlanmgr', state: 'failed', error: 'Second save failed'
+  });
+  await delayedSave.fireTimers(1000);
+  equal(await secondSave, false, 'second save settles through its own terminal result');
+
+  // Failure after earlier worker snapshot: editor stays open and lock releases.
+  const failRace = await makeClientMetaHarness({
+    saveAckBody: {
+      request_token: 'cm-save-tok-1', action: 'save_vlanmgr', status: 'ok',
+      message: 'Settings saved.', warnings: [],
+      result: { local_saved: '1', node_sync: 'skipped-local-only' }
+    }
+  });
+  const failPromise = failRace.ctx.saveClientMeta(failRace.btn);
+  await failRace.fireTimers(1000);
+  const failToken = failRace.applyCalls[0].progressToken;
+  failRace.setProgress(failToken, {
+    token: failToken, action: 'macclientmeta_vlanmgr', label: 'Applying Client Metadata',
+    state: 'running', phase: 'collect', percent: 94, message: 'Refreshing client inventory...'
+  });
+  failRace.setSnapshot({ run_id: 'run-earlier-worker-2', generated: 250, nodes: [] });
+  await failRace.fireTimers(1000);
+  equal(failRace.ctx.CLIENT_META_EDIT, true, 'earlier worker snapshot keeps editor open before backend failure');
+  equal(failRace.hasLock(), true, 'earlier worker snapshot keeps lock held before backend failure');
+  failRace.setProgress(failToken, {
+    token: failToken, action: 'macclientmeta_vlanmgr', label: 'Applying Client Metadata',
+    state: 'failed', phase: 'failed', percent: 94, error: 'Client metadata saved, but client inventory refresh was deferred while router work is active'
+  });
+  await failRace.fireTimers(1000);
+  equal(await failPromise, false, 'saveClientMeta resolves false when matching backend task fails');
+  equal(failRace.ctx.CLIENT_META_EDIT, true, 'failed backend task preserves open editor draft');
+  equal(failRace.hasLock(), false, 'failed backend task releases action lock');
+  equal(failRace.btn.disabled, false, 'failed backend task re-enables button');
+  equal(failRace.renderedRuns.length, 0, 'failed backend task does not overwrite open editor');
+}
+pass('saveClientMeta waits for matching backend task completion before closing editor or refreshing inventory');
+
+// Verify refreshHwProfile() runs frontend-owned loading with progressBacked: false
+// and does not poll nonexistent tmp/progress/*.json endpoints.
+{
+  const hw = await saveBrowser();
+  const fetchedUrls = [];
+  const origFetch = hw.ctx.fetch;
+  hw.ctx.fetch = async url => {
+    fetchedUrls.push(String(url));
+    return origFetch(url);
+  };
+  let activeProgressBacked = null;
+  hw.ctx.runVerifiedHardwareProbe = async () => {
+    activeProgressBacked = hw.loading.active?.progressBacked;
+    return { ok: true, status: 'ok', message: 'Hardware profile updated.' };
+  };
+  hw.ctx.loadSettings = async () => true;
+  hw.ctx.refreshOpenAdvancedOverrideModalFromCache = () => {};
+  vm.runInContext('async ' + extractFunction('refreshHwProfile'), hw.ctx);
+  const hwResult = await hw.ctx.refreshHwProfile();
+  equal(hwResult.ok, true, 'refreshHwProfile completes successfully');
+  equal(activeProgressBacked, false, 'refreshHwProfile starts hwprobe_vlanmgr with progressBacked: false');
+  equal(
+    fetchedUrls.some(url => url.includes('tmp/progress/')),
+    false,
+    'refreshHwProfile does not poll nonexistent tmp/progress endpoints'
+  );
+}
+pass('refreshHwProfile disables backend progress polling');
 
 console.log(`SERVICE_SETTINGS_BEHAVIOR_OK (${assertions} assertions)`);

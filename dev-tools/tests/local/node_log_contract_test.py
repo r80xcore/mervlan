@@ -107,15 +107,20 @@ def dispatch_ack(f):
     handler=f.p/'handler.sh'
     handler.write_text((ROOT/'functions/service-event-handler.sh').read_text().replace('SETTINGS_FILE="/jffs/addons/mervlan/settings/settings.json"',f'SETTINGS_FILE="{f.settings}"').replace('CUSTOM_SETTINGS_FILE="/jffs/addons/custom_settings.txt"',f'CUSTOM_SETTINGS_FILE="{f.p}/custom_settings.txt"'))
     def dispatch(action): return subprocess.run([*f.shell,str(handler),action],env=f.env,capture_output=True,timeout=4)
-    f.worker.chmod(0o644);r=dispatch('pulllogs_vlanmgr_n1_vrt_d1');check(r.returncode==0 and f.ack('d1')['status']=='error','missing optional worker returns correlated volatile ack');f.worker.chmod(0o755)
+    worker_backup=f.worker.with_suffix('.real')
+    f.worker.rename(worker_backup)
+    try:
+        r=dispatch('pulllogs_vlanmgr_n1_vrt_d1');check(r.returncode==0 and f.ack('d1')['status']=='error','missing optional worker returns correlated volatile ack')
+    finally:
+        worker_backup.rename(f.worker)
     check(dispatch('pulllogs_vlanmgr_n11_vrt_d2').returncode!=0 and not (f.acks/'d2.json').exists(),'invalid slot rejected at dispatcher')
-    f.worker.rename(f.worker.with_suffix('.real'));f.worker.write_text('#!/bin/sh\nprintf "%s %s %s\\n" "$1" "$2" "$3" > "$FIXTURE/dispatched"\nwhile [ ! -e "$FIXTURE/dispatch-release" ]; do sleep 0.05; done\n');f.worker.chmod(0o755)
+    f.worker.rename(worker_backup);f.worker.write_text('#!/bin/sh\nprintf "%s %s %s\\n" "$1" "$2" "$3" > "$FIXTURE/dispatched"\nwhile [ ! -e "$FIXTURE/dispatch-release" ]; do sleep 0.05; done\n');f.worker.chmod(0o644)
     started=time.monotonic();r=dispatch('pulllogs_vlanmgr_n10_vrt_d3');elapsed=time.monotonic()-started
     try:
         for _ in range(100):
             if (f.p/'dispatched').exists():break
             time.sleep(.025)
-        check(r.returncode==0 and elapsed<2 and (f.p/'dispatched').read_text()=='manual 10 d3\n','actual dispatcher exits while detached worker is still running')
+        check(r.returncode==0 and elapsed<2 and (f.p/'dispatched').read_text()=='manual 10 d3\n','dispatcher runs a non-executable worker through sh and exits while it is still running')
     finally:(f.p/'dispatch-release').touch()
     check(not list((f.p/'locks').iterdir()),'dispatcher does not create shared action locks')
     ordinary=f.pub/'tmp/results/actions/ordinary.json';ordinary.write_text('ordinary');latest=f.pub/'tmp/results/action_result.json';latest.write_text('latest');durable=f.state/'action_ack.latest.json';durable.write_text('durable')
