@@ -2,7 +2,7 @@
 <html>
 
 <head>
-  <!-- index.html version="0.53.30-dev" -->
+  <!-- index.html version="0.53.30" -->
   <meta charset="utf-8" />
   <title>MerVLAN Manager</title>
   <link rel="stylesheet" href="vlan_form_style.css" />
@@ -2142,13 +2142,13 @@
         flex-direction: column;
       }
 
-      #serviceSettingsModal > .modal__header,
-      #serviceSettingsModal > .svc-settings-feedback,
-      #serviceSettingsModal > .modal__actions {
+      #serviceSettingsModal>.modal__header,
+      #serviceSettingsModal>.svc-settings-feedback,
+      #serviceSettingsModal>.modal__actions {
         flex: none;
       }
 
-      #serviceSettingsModal > .svc-settings-scroll {
+      #serviceSettingsModal>.svc-settings-scroll {
         flex: 1 1 0;
         min-height: 0;
         margin-bottom: 0;
@@ -2496,8 +2496,8 @@
     <div id="serviceSettingsModal" class="modal" style="display:none;">
       <div class="modal__header">
         <h3 class="modal__title">Settings</h3>
-        <button type="button" class="svc-help-all" id="svcSettingsHelpAll"
-          onclick="setServiceSettingsHelp()">Show all help</button>
+        <button type="button" class="svc-help-all" id="svcSettingsHelpAll" onclick="setServiceSettingsHelp()">Show all
+          help</button>
         <button class="modal__close" onclick="closeServiceSettingsModal()">&#x2715;</button>
       </div>
       <div class="modal__body svc-settings-scroll">
@@ -2506,11 +2506,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Enable STP
-              <button type="button" class="svc-help-icon" aria-label="Help for Enable STP"
-                aria-expanded="false" aria-controls="svcToggleSTPHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Enable STP" aria-expanded="false"
+                aria-controls="svcToggleSTPHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleSTPHelp" hidden>Spanning Tree Protocol with deterministic bridge MACs</span>
+            <span class="svc-settings-hint" id="svcToggleSTPHelp" hidden>Spanning Tree Protocol with deterministic
+              bridge MACs</span>
           </div>
           <label class="merv-toggle" title="Enable or disable STP">
             <input type="checkbox" id="svcToggleSTP" onchange="markSvcSettingsDirty()">
@@ -2522,10 +2522,10 @@
           <div class="svc-settings-label">
             <span>Enable Native SSID (ENS)
               <button type="button" class="svc-help-icon" aria-label="Help for Enable Native SSID (ENS)"
-                aria-expanded="false" aria-controls="svcToggleENSHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+                aria-expanded="false" aria-controls="svcToggleENSHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleENSHelp" hidden>Tag native SSIDs. Off by default — may break tagging on some devices. Use
+            <span class="svc-settings-hint" id="svcToggleENSHelp" hidden>Tag native SSIDs. Off by default — may break
+              tagging on some devices. Use
               Guest SSIDs instead.</span>
           </div>
           <label class="merv-toggle" title="Enable or disable native SSID tagging">
@@ -2538,11 +2538,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Apply on Boot
-              <button type="button" class="svc-help-icon" aria-label="Help for Apply on Boot"
-                aria-expanded="false" aria-controls="svcToggleBootHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Apply on Boot" aria-expanded="false"
+                aria-controls="svcToggleBootHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleBootHelp" hidden>Run MerVLAN automatically at router startup and enable the cron health
+            <span class="svc-settings-hint" id="svcToggleBootHelp" hidden>Run MerVLAN automatically at router startup
+              and enable the cron health
               check</span>
           </div>
           <label class="merv-toggle" title="Enable or disable MerVLAN auto-start on boot">
@@ -2554,11 +2554,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Boot RC timeout
-              <button type="button" class="svc-help-icon" aria-label="Help for Boot RC timeout"
-                aria-expanded="false" aria-controls="svcBootRcTimeoutHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Boot RC timeout" aria-expanded="false"
+                aria-controls="svcBootRcTimeoutHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcBootRcTimeoutHelp" hidden>Maximum time for each ASUS network-settle check during boot. Set to 0 to disable.</span>
+            <span class="svc-settings-hint" id="svcBootRcTimeoutHelp" hidden>Maximum time for each ASUS network-settle
+              check during boot. Set to 0 to disable.</span>
           </div>
           <input id="svcBootRcTimeout" class="input_option" type="number" min="0" max="120" step="1"
             onchange="markSvcSettingsDirty()" title="0 disables boot RC admission; otherwise use 5 to 120 seconds">
@@ -2571,7 +2571,8 @@
                 aria-expanded="false" aria-controls="svcTogglePauseHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcTogglePauseHelp" hidden>Suspend router-triggered rebuilds during bulk ASUS WiFi changes to avoid
+            <span class="svc-settings-hint" id="svcTogglePauseHelp" hidden>Suspend router-triggered rebuilds during bulk
+              ASUS WiFi changes to avoid
               repeated rebuilds. Not needed for single changes. Disable to resume normal operation. If nodes are used,
               run a node sync whenever this setting is changed. Cleared automatically on reboot.</span>
           </div>
@@ -2588,11 +2589,15 @@
                 aria-expanded="false" aria-controls="svcHealCronSelectHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcHealCronSelectHelp" hidden>A longer interval means less frequent VLAN health checks, Shield restoration,
-              DHCP Hold reconciliation, deferred boot/node recovery, and client snapshots. Incomplete passes can retry on the next five-minute tick.
-              Event-driven Heal still runs as triggered, and automatic settings sync can still retry every five minutes.</span>
+            <span class="svc-settings-hint" id="svcHealCronSelectHelp" hidden>A longer interval means less frequent VLAN
+              health checks, Shield restoration,
+              DHCP Hold reconciliation, deferred boot/node recovery, and client snapshots. Incomplete passes can retry
+              on the next five-minute tick.
+              Event-driven Heal still runs as triggered, and automatic settings sync can still retry every five
+              minutes.</span>
           </div>
-          <select id="svcHealCronSelect" class="input_option" aria-label="Periodic Heal interval" onchange="markSvcSettingsDirty()">
+          <select id="svcHealCronSelect" class="input_option" aria-label="Periodic Heal interval"
+            onchange="markSvcSettingsDirty()">
             <option value="5">5 min</option>
             <option value="10">10 min</option>
             <option value="15">15 min</option>
@@ -2611,7 +2616,8 @@
                 aria-expanded="false" aria-controls="svcToggleAutoSyncHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleAutoSyncHelp" hidden>Keep node settings.json updated automatically on
+            <span class="svc-settings-hint" id="svcToggleAutoSyncHelp" hidden>Keep node settings.json updated
+              automatically on
               save. Requires configured nodes and SSH keys.</span>
             <span class="svc-settings-hint svc-settings-warning" id="svcToggleAutoSyncHint" role="status" hidden></span>
           </div>
@@ -2628,7 +2634,8 @@
                 aria-expanded="false" aria-controls="svcNodeParallelismSelectHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcNodeParallelismSelectHelp" hidden>Maximum number of node operations allowed at once (1–5). Serial trust
+            <span class="svc-settings-hint" id="svcNodeParallelismSelectHelp" hidden>Maximum number of node operations
+              allowed at once (1–5). Serial trust
               preflight remains enforced.</span>
           </div>
           <select id="svcNodeParallelismSelect" class="input_option" onchange="markSvcSettingsDirty()"
@@ -2649,7 +2656,8 @@
                 aria-expanded="false" aria-controls="svcClientRefreshSelectHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcClientRefreshSelectHelp" hidden>Refresh the VLAN client list in the background after loading the page. OFF
+            <span class="svc-settings-hint" id="svcClientRefreshSelectHelp" hidden>Refresh the VLAN client list in the
+              background after loading the page. OFF
               disables this completely.</span>
           </div>
           <select id="svcClientRefreshSelect" class="input_option" onchange="markSvcSettingsDirty()"
@@ -2667,11 +2675,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Dry Run
-              <button type="button" class="svc-help-icon" aria-label="Help for Dry Run"
-                aria-expanded="false" aria-controls="svcToggleDryRunHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Dry Run" aria-expanded="false"
+                aria-controls="svcToggleDryRunHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleDryRunHelp" hidden>Simulate only — no changes applied to the router</span>
+            <span class="svc-settings-hint" id="svcToggleDryRunHelp" hidden>Simulate only — no changes applied to the
+              router</span>
           </div>
           <label class="merv-toggle" title="Enable or disable dry run mode">
             <input type="checkbox" id="svcToggleDryRun" onchange="markSvcSettingsDirty()">
@@ -2686,7 +2694,8 @@
                 aria-expanded="false" aria-controls="svcToggleExperimentalHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleExperimentalHelp" hidden>Enable new features that may not be stable. A Save is performed
+            <span class="svc-settings-hint" id="svcToggleExperimentalHelp" hidden>Enable new features that may not be
+              stable. A Save is performed
               automatically when applying.</span>
           </div>
           <label class="merv-toggle" title="Enable or disable experimental features">
@@ -2702,7 +2711,8 @@
                 aria-expanded="false" aria-controls="svcTogglePersistentDebugHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcTogglePersistentDebugHelp" hidden>Troubleshooting only: writes selected, bounded lifecycle breadcrumbs to
+            <span class="svc-settings-hint" id="svcTogglePersistentDebugHelp" hidden>Troubleshooting only: writes
+              selected, bounded lifecycle breadcrumbs to
               JFFS. Leave OFF during normal use.</span>
           </div>
           <label class="merv-toggle" title="Enable bounded persistent WAN Native diagnostic logging">
@@ -3052,7 +3062,8 @@
           <p class="dev-tools-help">Temporarily disables the MAIN MAC Shield for troubleshooting. This removes an
             important VLAN safety layer and can allow clients to escape into br0 during faults or rebuilds. OFF lasts
             until reboot or until ON is pressed.</p>
-          <div id="devToolsMacShieldStatus" class="dev-tools-status" role="status" aria-live="polite">Status: Unknown</div>
+          <div id="devToolsMacShieldStatus" class="dev-tools-status" role="status" aria-live="polite">Status: Unknown
+          </div>
           <div class="dev-tools-toolbar">
             <button type="button" class="button_gen dev-tools-action" id="devToolsMacShieldOffBtn"
               onclick="runDeveloperMacShieldAction('macshieldoff')"
@@ -7687,15 +7698,15 @@
           const request = JSON.parse(window.sessionStorage.getItem(UPDATE_REQUEST_KEY));
           const baseline = request?.baselines?.vlan;
           if (request && typeof request.token === "string" && /^[0-9a-f]{12}$/.test(request.token) &&
-              validUpdateRef(request.ref) &&
-              ["main", "main_direct", "dev", "custom"].includes(request.channel) &&
-              ["off", "adaptive", "full"].includes(request.mode) &&
-              ["keep", "clear"].includes(request.logPolicy) &&
-              Number.isSafeInteger(request.startedAt) && request.startedAt > 0 &&
-              typeof request.canonical === "boolean" && (request.canonical || request.mode === "off") &&
-              (baseline === null || (baseline && typeof baseline.empty === "boolean" &&
-                  typeof baseline.first === "string" && baseline.first.length <= 512 &&
-                  typeof baseline.tail === "string" && baseline.tail.length <= 2048))) return request;
+            validUpdateRef(request.ref) &&
+            ["main", "main_direct", "dev", "custom"].includes(request.channel) &&
+            ["off", "adaptive", "full"].includes(request.mode) &&
+            ["keep", "clear"].includes(request.logPolicy) &&
+            Number.isSafeInteger(request.startedAt) && request.startedAt > 0 &&
+            typeof request.canonical === "boolean" && (request.canonical || request.mode === "off") &&
+            (baseline === null || (baseline && typeof baseline.empty === "boolean" &&
+              typeof baseline.first === "string" && baseline.first.length <= 512 &&
+              typeof baseline.tail === "string" && baseline.tail.length <= 2048))) return request;
         } catch (_) { }
         return null;
       }
@@ -7786,7 +7797,7 @@
           const undo = document.getElementById("updateUndoStatus");
           undo.textContent = outcome.undo === "available"
             ? "Undo Update is available on the Restore tab until the router reboots." +
-              (outcome.repaired ? " It restores the automatic backup taken after Repair, immediately before Update." : "")
+            (outcome.repaired ? " It restores the automatic backup taken after Repair, immediately before Update." : "")
             : outcome.undo === "unavailable"
               ? "The temporary Undo Update shortcut is unavailable."
               : "Undo Update status is unknown. Use Check Backups on the Restore tab to check.";
@@ -7860,9 +7871,9 @@
             const repair = await readUpdateFile("tmp/progress/" + repairToken + ".json", true);
             if (!current()) return;
             if (repair && repair.token === repairToken && repair.action === "updateref_repair" &&
-                repair.state === "running" && Number.isSafeInteger(progress.started_at) &&
-                Number.isSafeInteger(repair.started_at) && repair.started_at >= progress.started_at &&
-                typeof repair.message === "string" && repair.message) {
+              repair.state === "running" && Number.isSafeInteger(progress.started_at) &&
+              Number.isSafeInteger(repair.started_at) && repair.started_at >= progress.started_at &&
+              typeof repair.message === "string" && repair.message) {
               line.textContent = repair.message;
               if (repair.phase !== "SUCCESS") return;
               observer.repairCompletion = repair.message;
@@ -9900,10 +9911,10 @@
               finalize('deferred', message || 'Settings synchronization was deferred.');
             } else if (status === 'error') {
               if ((outcome === 'unconfirmed' && generation === 0) ||
-                  ['cleanup-failed', 'action-lock-cleanup-failed'].includes(ack.error_code)) {
+                ['cleanup-failed', 'action-lock-cleanup-failed'].includes(ack.error_code)) {
                 finalize('transport-unknown', message || 'Settings synchronization settlement could not be confirmed.');
               } else if ((outcome === 'failed' && generation === 0) ||
-                  ['action-lock-owner-unknown', 'action-lock-parent-invalid', 'child-context-export-failed'].includes(ack.error_code)) {
+                ['action-lock-owner-unknown', 'action-lock-parent-invalid', 'child-context-export-failed'].includes(ack.error_code)) {
                 finalize('failed', message || 'Settings synchronization failed.');
               }
             }
@@ -9966,8 +9977,8 @@
                   ? ' Worker reported: ' + workerReport
                   : ' The router may still be processing the request.')
                 : noPublishedResult
-                ? 'Backend completion is not confirmed. The router may still be applying, or it may have restarted and lost its temporary action state. Verify the current VLAN state before retrying.'
-                : 'Backend completion is not confirmed yet. The action remains protected; wait for the router result.');
+                  ? 'Backend completion is not confirmed. The router may still be applying, or it may have restarted and lost its temporary action state. Verify the current VLAN state before retrying.'
+                  : 'Backend completion is not confirmed yet. The action remains protected; wait for the router result.');
             }
           } finally {
             if (active === current && current.sequence === currentSequence) current.fetchInFlight = false;
@@ -10099,7 +10110,7 @@
           let minimized = false;
           if (options.saveToken) {
             if (!followUp || active?.action !== 'save_vlanmgr' ||
-                active.token !== options.saveToken || active.terminal) return null;
+              active.token !== options.saveToken || active.terminal) return null;
             minimized = active.minimized;
             finalize('complete', options.notice, true);
           } else if (active?.fromSave && active.embedded && !followUp) {
@@ -13914,7 +13925,7 @@
                 const ack = await readUpdateFile("tmp/results/actions/" + encodeURIComponent(token) + ".json", true);
                 if (maintenanceRequestToken !== token || !maintenanceBusy) return;
                 if (ack?.request_token === token && ack.action === expectedAckAction &&
-                    ["busy", "error"].includes(ack.status)) {
+                  ["busy", "error"].includes(ack.status)) {
                   stopMaintenancePolling();
                   setMaintenanceBusy(false);
                   setMaintenanceStatus(
@@ -15430,8 +15441,10 @@
 
       function submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, token) {
         if (!parentSupportsSequentialUpdate(parentWin)) return false;
-        return parentWin.MVM_updateRef(ref, logPolicy, { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0,
-          repairMode, updateToken: token });
+        return parentWin.MVM_updateRef(ref, logPolicy, {
+          loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0,
+          repairMode, updateToken: token
+        });
       }
 
       function showUpdateRequestSummary(request) {
@@ -15993,8 +16006,10 @@
             }
             appendCliText('Save verification complete.\n', { scroll: 'force' });
 
-            return { ok: true, changed: true, nodeSyncStatus, nodeSyncGeneration, obligationId, syncToken,
-              publicSettings, saveWarning, nodeSyncMessage: saveCompletionMessage };
+            return {
+              ok: true, changed: true, nodeSyncStatus, nodeSyncGeneration, obligationId, syncToken,
+              publicSettings, saveWarning, nodeSyncMessage: saveCompletionMessage
+            };
           } catch (error) {
             const message = error && error.message ? error.message : String(error);
             if (loadingTask) loadingTask.fail(message);
