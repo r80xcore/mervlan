@@ -155,7 +155,9 @@ cleanup_collect() {
     fi
   fi
   [ -z "${OUT_WORK:-}" ] || rm -f "$OUT_WORK" 2>/dev/null || _collect_cleanup_failed=1
-  [ "$_collect_cleanup_failed" -eq 0 ] || _collect_cleanup_rc=1
+  if [ "$_collect_cleanup_failed" -ne 0 ] && [ "$_collect_cleanup_rc" -eq 0 ]; then
+    _collect_cleanup_rc=1
+  fi
   return "$_collect_cleanup_rc"
 }
 COLLECT_SIGNAL_HANDLING=0
@@ -167,7 +169,7 @@ collect_handle_signal() {
   error -c cli,vlan "Client collection interrupted (rc=$_collect_signal_status); stopping tracked workers"
   exit "$_collect_signal_status"
 }
-trap 'cleanup_collect' EXIT
+trap 'cleanup_collect; _collect_exit_final=$?; trap - EXIT; exit "$_collect_exit_final"' EXIT
 trap 'collect_handle_signal 130' INT
 trap 'collect_handle_signal 143' TERM
 

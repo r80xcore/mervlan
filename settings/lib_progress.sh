@@ -26,21 +26,98 @@ LIB_PROGRESS_LOADED=1
 
 _MERV_PROGRESS_SEQ=0
 
-# Only permit the production progress directory or an explicitly test-scoped
-# directory below /tmp/mervlan_tmp. This prevents an environment override from
-# turning the helper into an arbitrary filesystem writer.
-merv_progress_root_valid() {
-    case "${MERV_PROGRESS_ROOT:-}" in
-        "$TMPDIR/progress"|"$TMPDIR/progress"/*)
-            return 0
-            ;;
-        /tmp/mervlan_tmp/selftest.*|/tmp/mervlan_tmp/selftest.*/*)
-            return 0
-            ;;
-        *)
+# Reject relative paths, trailing slashes, empty/dot/parent components, and
+# unexpected characters before any filesystem operation.
+merv_progress_path_syntax_valid() {
+    _mpps_path="${1:-}"
+    case "$_mpps_path" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case "$_mpps_path" in
+        /|*/) return 1 ;;
+        *//*|*[!A-Za-z0-9._/-]*) return 1 ;;
+    esac
+    _mpps_rest="${_mpps_path#/}"
+    while [ -n "$_mpps_rest" ]; do
+        case "$_mpps_rest" in
+            */*)
+                _mpps_comp="${_mpps_rest%%/*}"
+                _mpps_rest="${_mpps_rest#*/}"
+                ;;
+            *)
+                _mpps_comp="$_mpps_rest"
+                _mpps_rest=""
+                ;;
+        esac
+        case "$_mpps_comp" in
+            ''|.|..) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# Verify that no existing component along an absolute, syntax-validated path is
+# a symlink (live or dangling) or a non-directory.
+merv_progress_dir_safe() {
+    _mpds_path="${1:-}"
+    merv_progress_path_syntax_valid "$_mpds_path" || return 1
+    _mpds_rest="${_mpds_path#/}"
+    _mpds_cur=""
+    while [ -n "$_mpds_rest" ]; do
+        case "$_mpds_rest" in
+            */*)
+                _mpds_comp="${_mpds_rest%%/*}"
+                _mpds_rest="${_mpds_rest#*/}"
+                ;;
+            *)
+                _mpds_comp="$_mpds_rest"
+                _mpds_rest=""
+                ;;
+        esac
+        _mpds_cur="$_mpds_cur/$_mpds_comp"
+        if [ -L "$_mpds_cur" ]; then
             return 1
+        fi
+        if [ -e "$_mpds_cur" ] && [ ! -d "$_mpds_cur" ]; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Only permit the production progress directory, an explicitly test-scoped
+# directory below /tmp/mervlan_tmp/selftest.<id>, or a boundary-checked
+# $TMPDIR/progress tree rooted under /tmp or /var/tmp. This prevents an
+# environment override or symlink from turning the helper into an arbitrary
+# filesystem writer.
+merv_progress_root_valid() {
+    _mprv_root="${MERV_PROGRESS_ROOT:-}"
+    merv_progress_path_syntax_valid "$_mprv_root" || return 1
+    _mprv_approved=0
+    case "$_mprv_root" in
+        /tmp/mervlan_tmp/progress|/tmp/mervlan_tmp/progress/*)
+            _mprv_approved=1
+            ;;
+        /tmp/mervlan_tmp/selftest.?*|/tmp/mervlan_tmp/selftest.?*/*)
+            _mprv_approved=1
             ;;
     esac
+    if [ "$_mprv_approved" -eq 0 ] && [ -n "${TMPDIR:-}" ]; then
+        if merv_progress_path_syntax_valid "$TMPDIR"; then
+            case "$TMPDIR" in
+                /tmp/*|/var/tmp/*)
+                    case "$_mprv_root" in
+                        "$TMPDIR/progress"|"$TMPDIR/progress"/*)
+                            _mprv_approved=1
+                            ;;
+                    esac
+                    ;;
+            esac
+        fi
+    fi
+    [ "$_mprv_approved" -eq 1 ] || return 1
+    merv_progress_dir_safe "$_mprv_root"
 }
 
 merv_progress_token_valid() {
@@ -136,14 +213,17 @@ merv_progress_write() {
     _mpw_percent="$(merv_progress_clamp_percent "$_mpw_percent")"
     merv_progress_root_valid || return 2
     mkdir -p "$MERV_PROGRESS_ROOT" 2>/dev/null || return 1
+    merv_progress_dir_safe "$MERV_PROGRESS_ROOT" || return 2
 
     _mpw_path="$(merv_progress_path "$_mpw_token")" || return 2
+    [ ! -L "$_mpw_path" ] && [ ! -d "$_mpw_path" ] || return 2
     _MERV_PROGRESS_SEQ=$((_MERV_PROGRESS_SEQ + 1))
     _mpw_tmp="${_mpw_path}.tmp.$$.$_MERV_PROGRESS_SEQ"
+    [ ! -L "$_mpw_tmp" ] && [ ! -e "$_mpw_tmp" ] || return 1
     _mpw_now="$(merv_progress_now)"
     case "$_mpw_now" in ''|*[!0-9]*) _mpw_now=0 ;; esac
     _mpw_started="${MERV_ACTION_PROGRESS_STARTED_AT:-}"
-    if [ -z "$_mpw_started" ] && [ -f "$_mpw_path" ]; then
+    if [ -z "$_mpw_started" ] && [ -f "$_mpw_path" ] && [ ! -L "$_mpw_path" ]; then
         _mpw_started=$(sed -n 's/.*"started_at"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$_mpw_path" 2>/dev/null | head -n 1)
     fi
     case "$_mpw_started" in ''|*[!0-9]*) _mpw_started="$_mpw_now" ;; esac
@@ -162,24 +242,27 @@ merv_progress_write() {
     _mpw_error_field=null
     [ -n "$_mpw_error_json" ] && _mpw_error_field="\"$_mpw_error_json\""
 
-    {
-        printf '{"format_version":2'
-        printf ',"token":"%s"' "$_mpw_token_json"
-        printf ',"action":"%s"' "$_mpw_action_json"
-        printf ',"label":"%s"' "$_mpw_label_json"
-        printf ',"state":"%s"' "$_mpw_state"
-        printf ',"mode":"%s"' "$_mpw_mode"
-        printf ',"phase":"%s"' "$_mpw_phase_json"
-        printf ',"current":%s' "$_mpw_current"
-        printf ',"total":%s' "$_mpw_total"
-        printf ',"percent":%s' "$_mpw_percent"
-        printf ',"message":"%s"' "$_mpw_message_json"
-        printf ',"error":%s' "$_mpw_error_field"
-        printf ',"started_at":%s,"owner_pid":%s,"owner_start":%s,"owner_nonce":"%s"' \
-            "$_mpw_started" "$_mpw_owner_pid" "$_mpw_owner_start" "$_mpw_owner_nonce"
-        printf ',"terminal_state":"%s","updated_at":%s}\n' "$_mpw_state" "$_mpw_now"
-    } > "$_mpw_tmp" 2>/dev/null || {
-        rm -f "$_mpw_tmp" 2>/dev/null || :
+    (
+        set -C
+        {
+            printf '{"format_version":2'
+            printf ',"token":"%s"' "$_mpw_token_json"
+            printf ',"action":"%s"' "$_mpw_action_json"
+            printf ',"label":"%s"' "$_mpw_label_json"
+            printf ',"state":"%s"' "$_mpw_state"
+            printf ',"mode":"%s"' "$_mpw_mode"
+            printf ',"phase":"%s"' "$_mpw_phase_json"
+            printf ',"current":%s' "$_mpw_current"
+            printf ',"total":%s' "$_mpw_total"
+            printf ',"percent":%s' "$_mpw_percent"
+            printf ',"message":"%s"' "$_mpw_message_json"
+            printf ',"error":%s' "$_mpw_error_field"
+            printf ',"started_at":%s,"owner_pid":%s,"owner_start":%s,"owner_nonce":"%s"' \
+                "$_mpw_started" "$_mpw_owner_pid" "$_mpw_owner_start" "$_mpw_owner_nonce"
+            printf ',"terminal_state":"%s","updated_at":%s}\n' "$_mpw_state" "$_mpw_now"
+        } > "$_mpw_tmp"
+    ) 2>/dev/null || {
+        [ -L "$_mpw_tmp" ] || rm -f "$_mpw_tmp" 2>/dev/null || :
         return 1
     }
 
@@ -237,6 +320,7 @@ merv_progress_fail() {
 
 merv_progress_remove() {
     _mpr_path="$(merv_progress_path "${1:-}")" || return 2
+    [ ! -L "$_mpr_path" ] && [ ! -d "$_mpr_path" ] || return 2
     rm -f "$_mpr_path" 2>/dev/null || return 1
     return 0
 }
@@ -248,19 +332,31 @@ merv_progress_prune() {
     merv_progress_uint "${MERV_PROGRESS_RETENTION_SEC:-}" || return 2
     merv_progress_uint "${MERV_PROGRESS_MAX_FILES:-}" || return 2
     merv_progress_uint "${MERV_PROGRESS_QUARANTINE_MAX_FILES:-}" || return 2
+    _mpp_quarantine_dir="$MERV_PROGRESS_ROOT/quarantine"
+    merv_progress_dir_safe "$_mpp_quarantine_dir" || return 2
     mkdir -p "$MERV_PROGRESS_ROOT" 2>/dev/null || return 1
+    merv_progress_dir_safe "$MERV_PROGRESS_ROOT" || return 2
+    merv_progress_dir_safe "$_mpp_quarantine_dir" || return 2
     _mpp_now=$(merv_progress_now); case "$_mpp_now" in ''|*[!0-9]*) return 2 ;; esac
     _mpp_count=0; _mpp_terminal_count=0; _mpp_quarantine=0
-    _mpp_quarantine_dir="$MERV_PROGRESS_ROOT/quarantine"
-    _mpp_index="$MERV_PROGRESS_ROOT/.prune.$$"
-    _mpp_delete="$_mpp_index.delete"
-    ( umask 077; : > "$_mpp_index"; : > "$_mpp_delete" ) 2>/dev/null || return 1
-    for _mpp_existing_q in "$_mpp_quarantine_dir"/*; do
-        [ -e "$_mpp_existing_q" ] || continue
-        _mpp_quarantine=$((_mpp_quarantine + 1))
-    done
+    _MERV_PROGRESS_SEQ=$((_MERV_PROGRESS_SEQ + 1))
+    _mpp_index="$MERV_PROGRESS_ROOT/.prune.$$.$_MERV_PROGRESS_SEQ"
+    _mpp_delete="${_mpp_index}.delete"
+    [ ! -L "$_mpp_index" ] && [ ! -e "$_mpp_index" ] &&
+        [ ! -L "$_mpp_delete" ] && [ ! -e "$_mpp_delete" ] || return 1
+    ( umask 077; set -C; : > "$_mpp_index" && : > "$_mpp_delete" ) 2>/dev/null || {
+        [ -L "$_mpp_index" ] || rm -f "$_mpp_index" 2>/dev/null || :
+        [ -L "$_mpp_delete" ] || rm -f "$_mpp_delete" 2>/dev/null || :
+        return 1
+    }
+    if [ -d "$_mpp_quarantine_dir" ]; then
+        for _mpp_existing_q in "$_mpp_quarantine_dir"/*; do
+            [ -e "$_mpp_existing_q" ] || continue
+            _mpp_quarantine=$((_mpp_quarantine + 1))
+        done
+    fi
     for _mpp_file in "$MERV_PROGRESS_ROOT"/*.json; do
-        [ -f "$_mpp_file" ] || continue
+        [ -f "$_mpp_file" ] && [ ! -L "$_mpp_file" ] || continue
         _mpp_count=$((_mpp_count + 1))
         _mpp_state=$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p' "$_mpp_file" 2>/dev/null | head -n 1)
         _mpp_updated=$(sed -n 's/.*"updated_at"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$_mpp_file" 2>/dev/null | head -n 1)
@@ -281,8 +377,11 @@ merv_progress_prune() {
                 case "$_mpp_state:$_mpp_updated" in
                     :*|*:''|*:*[!0-9]*)
                         if [ "$_mpp_quarantine" -lt "$MERV_PROGRESS_QUARANTINE_MAX_FILES" ]; then
-                            mkdir -p "$_mpp_quarantine_dir" 2>/dev/null || return 1
+                            merv_progress_dir_safe "$_mpp_quarantine_dir" || { rm -f "$_mpp_index" "$_mpp_delete" 2>/dev/null || :; return 2; }
+                            mkdir -p "$_mpp_quarantine_dir" 2>/dev/null || { rm -f "$_mpp_index" "$_mpp_delete" 2>/dev/null || :; return 1; }
+                            merv_progress_dir_safe "$_mpp_quarantine_dir" || { rm -f "$_mpp_index" "$_mpp_delete" 2>/dev/null || :; return 2; }
                             _mpp_q="${_mpp_quarantine_dir}/${_mpp_file##*/}.$$.${_mpp_quarantine}"
+                            [ ! -L "$_mpp_q" ] && [ ! -e "$_mpp_q" ] || { rm -f "$_mpp_index" "$_mpp_delete" 2>/dev/null || :; return 1; }
                             mv "$_mpp_file" "$_mpp_q" 2>/dev/null || { rm -f "$_mpp_index" "$_mpp_delete" 2>/dev/null || :; return 1; }
                             _mpp_quarantine=$((_mpp_quarantine + 1))
                         fi
@@ -300,7 +399,7 @@ merv_progress_prune() {
             case "$_mpp_name" in
                 *.json)
                     _mpp_target="$MERV_PROGRESS_ROOT/$_mpp_name"
-                    [ -f "$_mpp_target" ] || continue
+                    [ -f "$_mpp_target" ] && [ ! -L "$_mpp_target" ] || continue
                     rm -f "$_mpp_target" 2>/dev/null || { rm -f "$_mpp_index" "$_mpp_delete" 2>/dev/null || :; return 1; }
                     ;;
             esac

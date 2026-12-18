@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: lib_mervqt.sh || version="0.60"                      #
+#                  - File: lib_mervqt.sh || version="0.61"                      #
 # ============================================================================ #
 # Purpose: Shared L2 shield enforcement library.
 #   Provides shared validators, MERV_MAC ebtables chain lifecycle, db path
@@ -1257,15 +1257,28 @@ _merv_dhcp_failsafe_create_locked() {
   _merv_dhcp_owner_type_valid "$_mdfc_type" || _mdfc_type=recovery
   merv_dhcp_hold_valid_id "$_mdfc_run" || _mdfc_run=unknown
   merv_dhcp_hold_valid_id "$_mdfc_reason" || _mdfc_reason=interrupted-owner
+  # A previous conversion may have published protection before retirement failed.
+  for _mdfc_dir in "$MERV_DHCP_HOLD_STATE_ROOT/failsafe/"*; do
+    case "$_mdfc_dir" in *.pending) continue ;; esac
+    [ -d "$_mdfc_dir" ] && [ ! -L "$_mdfc_dir" ] &&
+      [ "$(cat "$_mdfc_dir/ready" 2>/dev/null)" = 1 ] &&
+      [ "$(cat "$_mdfc_dir/owner_token_reference" 2>/dev/null)" = "$_mdfc_token" ] &&
+      [ "$(cat "$_mdfc_dir/owner_type" 2>/dev/null)" = "$_mdfc_type" ] &&
+      [ "$(cat "$_mdfc_dir/run_id" 2>/dev/null)" = "$_mdfc_run" ] &&
+      [ "$(cat "$_mdfc_dir/phase" 2>/dev/null)" = "$_mdfc_phase" ] || continue
+    _merv_dhcp_queue_recovery_locked "$_mdfc_reason" || :
+    return 0
+  done
   _mdfc_now=$(date +%s 2>/dev/null || printf '0')
   _mdfc_id="${_mdfc_type}-${_mdfc_run}-${_mdfc_now}-$$"
   merv_dhcp_hold_valid_id "$_mdfc_id" || return 1
   _mdfc_dir="$MERV_DHCP_HOLD_STATE_ROOT/failsafe/$_mdfc_id"
-  if [ -e "$_mdfc_dir" ]; then
-    _merv_dhcp_nonce || return 2
+  _merv_dhcp_nonce || return 2
+  if [ -e "$_mdfc_dir" ] || [ -L "$_mdfc_dir" ]; then
     _mdfc_dir="${_mdfc_dir}-$MERV_DHCP_NONCE"
   fi
-  _mdfc_tmp="${_mdfc_dir}.pending"
+  # Keep staging outside the live failsafe glob, even after writing ready.
+  _mdfc_tmp="$MERV_DHCP_HOLD_STATE_ROOT/failsafe/.pending-$MERV_DHCP_NONCE"
   mkdir "$_mdfc_tmp" 2>/dev/null || return 2
   _merv_dhcp_atomic_field "$_mdfc_tmp" owner_type "$_mdfc_type" &&
     _merv_dhcp_atomic_field "$_mdfc_tmp" run_id "$_mdfc_run" &&
@@ -1279,8 +1292,11 @@ _merv_dhcp_failsafe_create_locked() {
     _merv_dhcp_atomic_field "$_mdfc_tmp" missing_rules "${MERV_DHCP_FAILSAFE_MISSING_RULES:-unknown}" &&
     _merv_dhcp_atomic_field "$_mdfc_tmp" asus_work "${MERV_DHCP_FAILSAFE_ASUS_WORK:-unknown}" &&
     _merv_dhcp_atomic_field "$_mdfc_tmp" suggested_action "${MERV_DHCP_FAILSAFE_SUGGESTED_ACTION:-mervlan-recovery}" &&
-    _merv_dhcp_atomic_field "$_mdfc_tmp" ready 1 || return 2
-  mv "$_mdfc_tmp" "$_mdfc_dir" 2>/dev/null || return 2
+    _merv_dhcp_atomic_field "$_mdfc_tmp" ready 1 &&
+    mv "$_mdfc_tmp" "$_mdfc_dir" 2>/dev/null || {
+      rm -rf "$_mdfc_tmp" 2>/dev/null || :
+      return 2
+    }
   _merv_dhcp_queue_recovery_locked "$_mdfc_reason" || :
   return 0
 }
@@ -2005,7 +2021,7 @@ merv_dhcp_hold_abandon() {
 
 _merv_dhcp_reconcile_records_locked() {
   local _mdrec_dir _mdrec_id _mdrec_pid _mdrec_start _mdrec_phase
-  local _mdrec_type _mdrec_run _mdrec_proc
+  local _mdrec_type _mdrec_run _mdrec_proc _mdrec_fault _mdrec_retired _mdrec_rc=0
   _mdrec_proc=$(merv_dhcp_proc_root) || return 1
 
   for _mdrec_dir in "$MERV_DHCP_HOLD_STATE_ROOT/intents/"*; do
@@ -2024,7 +2040,12 @@ _merv_dhcp_reconcile_records_locked() {
     _mdrec_pid=$(cat "$_mdrec_dir/pid" 2>/dev/null || printf '')
     _mdrec_start=$(cat "$_mdrec_dir/proc_start_time" 2>/dev/null || printf '')
     if ! merv_process_identity_matches "$_mdrec_pid" "$_mdrec_start" "$_mdrec_proc" 2>/dev/null; then
-      _merv_dhcp_pending_remove_locked "$_mdrec_dir" || :
+      case "$_mdrec_dir" in
+        *.pending.retired)
+          _merv_dhcp_record_remove_locked owners "${_mdrec_dir##*/}" || _mdrec_rc=2
+          ;;
+        *) _merv_dhcp_pending_remove_locked "$_mdrec_dir" || : ;;
+      esac
     fi
   done
 
@@ -2047,16 +2068,31 @@ _merv_dhcp_reconcile_records_locked() {
         _merv_dhcp_record_remove_locked owners "$_mdrec_id" || :
         ;;
       mutating|handoff_wait)
-        _merv_dhcp_failsafe_create_locked "$_mdrec_type" "$_mdrec_run" "$_mdrec_phase" \
-          interrupted-owner "$_mdrec_id" || :
-        _merv_dhcp_record_remove_locked owners "$_mdrec_id" || :
+        _mdrec_fault=
+        _mdrec_retired=".$_mdrec_id.pending.retired"
+        if ! _merv_dhcp_failsafe_create_locked "$_mdrec_type" "$_mdrec_run" "$_mdrec_phase" \
+             interrupted-owner "$_mdrec_id"; then
+          _mdrec_fault=failsafe-publication-failed
+        # Retire the visible record atomically so a failed unlink cannot
+        # leave a partially deleted owner masquerading as a ready record.
+        elif [ -e "$MERV_DHCP_HOLD_STATE_ROOT/owners/$_mdrec_retired" ] ||
+             [ -L "$MERV_DHCP_HOLD_STATE_ROOT/owners/$_mdrec_retired" ] ||
+             ! mv "$_mdrec_dir" "$MERV_DHCP_HOLD_STATE_ROOT/owners/$_mdrec_retired" 2>/dev/null ||
+             ! _merv_dhcp_record_remove_locked owners "$_mdrec_retired"; then
+          _mdrec_fault=stale-owner-retirement-failed
+        fi
+        if [ -n "$_mdrec_fault" ]; then
+          merv_dhcp_hold_record_fault "$_mdrec_fault" hold retained >/dev/null 2>&1 || :
+          _merv_dhcp_queue_recovery_locked "$_mdrec_fault" || :
+          _mdrec_rc=2
+        fi
         ;;
       *)
         merv_dhcp_hold_record_fault invalid-owner-phase hold retained >/dev/null 2>&1 || :
         ;;
     esac
   done
-  return 0
+  return "$_mdrec_rc"
 }
 
 _merv_dhcp_reconcile_handoffs_locked() {
@@ -2152,12 +2188,17 @@ merv_dhcp_hold_reconcile() {
     merv_dhcp_state_lock_release_or_report "$_mdhr_nonce" || return 2
     return 2
   }
-  _merv_dhcp_reconcile_records_locked || {
-    merv_dhcp_state_lock_release_or_report "$_mdhr_nonce" || return 2
-    return 2
-  }
-  _merv_dhcp_rules_reconcile_locked
-  _mdhr_rc=$?
+  if _merv_dhcp_reconcile_records_locked; then
+    _merv_dhcp_rules_reconcile_locked
+    _mdhr_rc=$?
+  else
+    # Unsettled records cannot authorize removal. Repair a retained Hold
+    # without letting successful rule enforcement hide the record failure.
+    if _merv_dhcp_required_locked; then
+      _merv_dhcp_hold_enforce_locked || :
+    fi
+    _mdhr_rc=2
+  fi
   merv_dhcp_state_lock_release "$_mdhr_nonce" || return 2
   return "$_mdhr_rc"
 }

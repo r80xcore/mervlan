@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: service-event-handler.sh || version="0.73"                  #
+#          - File: service-event-handler.sh || version="0.74"                  #
 # ============================================================================ #
 # - Purpose:    Event handler for http and service events                      #
 # ============================================================================ #
@@ -1158,6 +1158,19 @@ dispatch_if_executable() {
       ''|*[!A-Za-z0-9._-]*) return 1 ;;
     esac
     [ "${#MERV_PROGRESS_TOKEN}" -le 96 ] || return 1
+    _se_rtp_root="${MERV_PROGRESS_ROOT:-/tmp/mervlan_tmp/progress}"
+    case "$_se_rtp_root" in
+      /tmp/mervlan_tmp/progress|/tmp/mervlan_tmp/progress/*|/tmp/mervlan_tmp/selftest.?*) : ;;
+      *) return 1 ;;
+    esac
+    case "$_se_rtp_root" in
+      */) return 1 ;;
+    esac
+    # Guard the shared helper too: Repair can run with a pre-repair copy
+    # of that helper still loaded.
+    merv_owner_lock_path_chain_safe "$_se_rtp_root" || return 1
+    _se_rtp_path="$_se_rtp_root/$MERV_PROGRESS_TOKEN.json"
+    [ ! -L "$_se_rtp_path" ] && [ ! -d "$_se_rtp_path" ] || return 1
     if type merv_action_progress_init >/dev/null 2>&1 && \
        { [ "$_se_rtp_state" = complete ] && type merv_action_progress_complete >/dev/null 2>&1 || \
          [ "$_se_rtp_state" = failed ] && type merv_action_progress_fail >/dev/null 2>&1; }; then
@@ -1173,33 +1186,39 @@ dispatch_if_executable() {
         [ "${MERV_ACTION_PROGRESS_LAST_RC:-1}" -eq 0 ] && return 0
       fi
     fi
-    _se_rtp_root="${MERV_PROGRESS_ROOT:-/tmp/mervlan_tmp/progress}"
-    case "$_se_rtp_root" in
-      /tmp/mervlan_tmp/progress|/tmp/mervlan_tmp/progress/*|/tmp/mervlan_tmp/selftest.*|/tmp/mervlan_tmp/selftest.*/*) : ;;
-      *) return 1 ;;
-    esac
     case "$_se_rtp_state" in
       complete) _se_rtp_phase=complete; _se_rtp_message='Emergency repair completed'; _se_rtp_error=null ;;
       failed) _se_rtp_phase=failed; _se_rtp_message='Repair action did not reach safe WebUI completion.'; _se_rtp_error='"Repair action did not reach safe WebUI completion."' ;;
       *) return 1 ;;
     esac
-    mkdir -p "$_se_rtp_root" 2>/dev/null || return 1
+    # Action already loaded the owner-lock path checks. Reuse those even if
+    # the progress library was unavailable during Repair.
+    merv_owner_lock_parent_prepare "$_se_rtp_path" || return 1
+    merv_identity_nonce_next || return 1
     _se_rtp_now=$(date +%s 2>/dev/null || printf '0')
     case "$_se_rtp_now" in ''|*[!0-9]*) _se_rtp_now=0 ;; esac
-    _se_rtp_path="$_se_rtp_root/$MERV_PROGRESS_TOKEN.json"
-    _se_rtp_tmp="$_se_rtp_path.tmp.$$.repair-finalize"
-    {
-      printf '{"format_version":2,"token":"%s","action":"%s","label":"Emergency MerVLAN Repair"' \
-        "$MERV_PROGRESS_TOKEN" "$_se_repair_action"
-      printf ',"state":"%s","mode":"determinate","phase":"%s","current":1,"total":1,"percent":100' \
-        "$_se_rtp_state" "$_se_rtp_phase"
-      printf ',"message":"%s","error":%s,"started_at":%s,"owner_pid":0,"owner_start":0,"owner_nonce":"dispatcher"' \
-        "$_se_rtp_message" "$_se_rtp_error" "$_se_rtp_now"
-      printf ',"terminal_state":"%s","updated_at":%s}\n' "$_se_rtp_state" "$_se_rtp_now"
-    } >"$_se_rtp_tmp" 2>/dev/null || { rm -f "$_se_rtp_tmp" 2>/dev/null || :; return 1; }
-    chmod 644 "$_se_rtp_tmp" 2>/dev/null || { rm -f "$_se_rtp_tmp" 2>/dev/null || :; return 1; }
-    mv -f "$_se_rtp_tmp" "$_se_rtp_path" 2>/dev/null || { rm -f "$_se_rtp_tmp" 2>/dev/null || :; return 1; }
-    return 0
+    (
+      cd -P "$_se_rtp_root" && [ "$(pwd -P)" = "$_se_rtp_root" ] || exit 1
+      _se_rtp_path="./$MERV_PROGRESS_TOKEN.json"
+      [ ! -L "$_se_rtp_path" ] && { [ ! -e "$_se_rtp_path" ] || [ -f "$_se_rtp_path" ]; } || exit 1
+      _se_rtp_tmp="$_se_rtp_path.tmp.$MERV_IDENTITY_NONCE.repair-finalize"
+      [ ! -L "$_se_rtp_tmp" ] && [ ! -e "$_se_rtp_tmp" ] || exit 1
+      umask 077
+      set -C
+      exec 3>"$_se_rtp_tmp" || exit 1
+      {
+        printf '{"format_version":2,"token":"%s","action":"%s","label":"Emergency MerVLAN Repair"' \
+          "$MERV_PROGRESS_TOKEN" "$_se_repair_action"
+        printf ',"state":"%s","mode":"determinate","phase":"%s","current":1,"total":1,"percent":100' \
+          "$_se_rtp_state" "$_se_rtp_phase"
+        printf ',"message":"%s","error":%s,"started_at":%s,"owner_pid":0,"owner_start":0,"owner_nonce":"dispatcher"' \
+          "$_se_rtp_message" "$_se_rtp_error" "$_se_rtp_now"
+        printf ',"terminal_state":"%s","updated_at":%s}\n' "$_se_rtp_state" "$_se_rtp_now"
+      } >&3 && exec 3>&- &&
+        chmod 644 "$_se_rtp_tmp" &&
+        [ ! -L "$_se_rtp_path" ] && [ ! -d "$_se_rtp_path" ] &&
+        mv -f "$_se_rtp_tmp" "$_se_rtp_path" || { rm -f "$_se_rtp_tmp"; exit 1; }
+    ) 2>/dev/null
   }
   _se_worker_pid=""
   _se_worker_start=""

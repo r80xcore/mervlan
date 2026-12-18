@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.80"                     #
+#                  - File: heal_event.sh || version="0.81"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -342,7 +342,7 @@ if type merv_owner_lock_acquire >/dev/null 2>&1; then
     HEAL_LOCK_NONCE="${MERV_LOCK_NONCE:-}"
     trap 'HEAL_EXIT_REASON=signal-int; exit 130' INT
     trap 'HEAL_EXIT_REASON=signal-term; exit 143' TERM
-    trap heal_cleanup_on_exit EXIT
+    trap 'heal_cleanup_on_exit; _heal_exit_rc=$?; trap - EXIT; exit "$_heal_exit_rc"' EXIT
   else
     ! merv_update_mutation_blocked && type merv_dhcp_handoff_coalesce >/dev/null 2>&1 &&
       merv_dhcp_handoff_coalesce heal manager duplicate-heal >/dev/null 2>&1 || :
@@ -1706,7 +1706,7 @@ if [ "$EVENT" = "cron" ]; then
   # Central helper owns trimming policy; the five-minute health cron only runs
   # its cheap due gate.  Actual maintenance occurs at most once per 24 hours.
   if type log_maintenance_due >/dev/null 2>&1; then
-    log_maintenance_due || _heal_cron_start=
+    log_maintenance_due || warn -c vlan "Cron: log maintenance did not complete"
   fi
 
   # Fix A: one-shot shield restore at cron entry.

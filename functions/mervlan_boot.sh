@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#              - File: mervlan_boot.sh || version="0.72.11"                 #
+#              - File: mervlan_boot.sh || version="0.72.12"                 #
 # ============================================================================ #
 # - Purpose:    Manage MerVLAN Manager auto-start, service-event helper, and   #
 #               SSH propagation to nodes for fully automated VLAN management.  #
@@ -94,9 +94,13 @@ boot_action_name() {
 
 boot_action_ack_error() {
   type action_ack_error >/dev/null 2>&1 || return 0
-  _ba_error_result="$3"
-  [ -n "$_ba_error_result" ] || _ba_error_result='{}'
-  action_ack_error "$ACTION_REQUEST_TOKEN" "$(boot_action_name)" "$_ba_error_result" "$1" '[]' "$2" || {
+  local _ba_error_result='{}' _ba_error_code="${2:-}"
+  if [ "$#" -eq 3 ]; then
+    _ba_error_result="${2:-}"
+    [ -n "$_ba_error_result" ] || _ba_error_result='{}'
+    _ba_error_code="$3"
+  fi
+  action_ack_error "$ACTION_REQUEST_TOKEN" "$(boot_action_name)" "$_ba_error_result" "$1" '[]' "$_ba_error_code" || {
     warn -c vlan,cli "Unable to publish boot-action error acknowledgement"
     return 1
   }
@@ -143,10 +147,8 @@ schedule_node_reconcile() {
   case "$_snr_delay" in ''|*[!0-9]*) _snr_delay=300 ;; esac
   _snr_next=$((_snr_now + _snr_delay))
   _snr_detail=$(printf '%s' "${MERV_SSH_LAST_DETAIL:-node temporarily unavailable}" | tr ' ' '_' | tr -cd 'A-Za-z0-9._:/-')
-  _snr_digest="unknown"
-  if type merv_node_list_digest >/dev/null 2>&1; then
-    _snr_digest=$(merv_node_list_digest 2>/dev/null || printf 'unknown')
-  fi
+  _snr_digest=$(merv_node_list_digest 2>/dev/null) || return 1
+  [ -n "$_snr_digest" ] && [ "$_snr_digest" != unknown ] || return 1
   if type merv_node_reconcile_write >/dev/null 2>&1 &&
      merv_node_reconcile_write "$_snr_action" "${MERV_SSH_LAST_REASON:-unreachable}" \
        "${_snr_detail:-node-unavailable}" 0 "$_snr_next" "$_snr_digest"; then
@@ -158,39 +160,58 @@ schedule_node_reconcile() {
 }
 
 process_pending_node_reconcile() {
-  type merv_node_reconcile_active >/dev/null 2>&1 && merv_node_reconcile_active || return 0
-  _pnr_action=$(merv_node_reconcile_get action '')
-  _pnr_next=$(merv_node_reconcile_get next_epoch 0)
-  case "$_pnr_action" in
-    enable|disable|setupenable|setupdisable|nodeenable|nodedisable) ;;
-    *) merv_node_reconcile_clear || :; return 1 ;;
-  esac
-  case "$_pnr_next" in ''|*[!0-9]*) merv_node_reconcile_clear || :; return 1 ;; esac
+  type merv_node_reconcile_active >/dev/null 2>&1 || return 1
+  merv_node_reconcile_active || return 0
+  if [ -L "$MERV_NODE_RECONCILE_FILE" ] || [ ! -f "$MERV_NODE_RECONCILE_FILE" ] ||
+     ! _pnr_record=$(awk -F= '
+       $1 == "format" || $1 == "action" || $1 == "next_epoch" || $1 == "node_digest" {
+         if (seen[$1]++ || NF != 2) bad = 1
+         value[$1] = $2
+       }
+       END {
+         if (bad || value["format"] != "1" ||
+             value["action"] !~ /^(enable|disable|setupenable|setupdisable|nodeenable|nodedisable)$/ ||
+             value["next_epoch"] !~ /^[0-9]+$/ ||
+             value["node_digest"] !~ /^[A-Za-z0-9.:_-]+$/) exit 1
+         print value["action"], value["next_epoch"], value["node_digest"]
+       }' "$MERV_NODE_RECONCILE_FILE" 2>/dev/null); then
+    warn -c vlan,cli "Could not read a valid deferred node retry marker"
+    return 1
+  fi
+  IFS=' ' read -r _pnr_action _pnr_next _pnr_digest <<EOF
+$_pnr_record
+EOF
   _pnr_now=$(date +%s 2>/dev/null || printf '0')
   case "$_pnr_now" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$_pnr_now" -ge "$_pnr_next" ] 2>/dev/null || return 0
+  [ "$_pnr_next" -ge 0 ] 2>/dev/null || return 1
+  [ "$_pnr_now" -ge "$_pnr_next" ] || return 0
+  _pnr_current_digest=$(merv_node_list_digest 2>/dev/null) || return 1
+  if [ "$_pnr_digest" = unknown ] || [ "$_pnr_digest" != "$_pnr_current_digest" ]; then
+    warn -c vlan,cli "Deferred node action discarded: configured targets changed or could not be verified"
+    merv_node_reconcile_clear || warn -c vlan,cli "Could not retire the incompatible deferred node retry marker"
+    return 1
+  fi
+  merv_action_lock_export_child_context &&
+    (merv_action_lock_parent_owned "$MERV_ACTION_LOCK_PATH_ACTIVE") || return 75
   info -c vlan,cli "Retrying deferred node action '$_pnr_action' after the bounded recovery delay"
   MERV_NODE_RECONCILE_SUPPRESS_SCHEDULE=1 sh "$0" "$_pnr_action"
   _pnr_rc=$?
-  if [ "$_pnr_rc" -eq 0 ]; then
-    merv_node_reconcile_clear || warn -c vlan,cli "Deferred node action succeeded but its retry marker could not be cleared"
-    return 0
-  fi
   if [ "$_pnr_rc" -eq 75 ]; then
     info -c vlan,cli "Deferred node action '$_pnr_action' is still pending: action or maintenance admission unavailable"
     return 75
   fi
-  if node_preflight_failure_is_transient; then
-    warn -c vlan,cli "Deferred node action '$_pnr_action' still cannot reach a node after the bounded retry; manual action is required"
-  else
-    warn -c vlan,cli "Deferred node action '$_pnr_action' ended with a non-retryable result: ${MERV_SSH_LAST_REASON:-action-failed}"
+  if [ "$_pnr_rc" -ne 0 ]; then
+    warn -c vlan,cli "Deferred node action '$_pnr_action' failed after its bounded retry (rc=$_pnr_rc)"
   fi
-  merv_node_reconcile_clear || warn -c vlan,cli "Could not clear the completed deferred node retry marker"
+  merv_node_reconcile_clear || {
+    warn -c vlan,cli "Could not clear the completed deferred node retry marker"
+    return 1
+  }
   return "$_pnr_rc"
 }
 
   case "$ACTION" in
-    enable|disable|setupenable|setupdisable|nodeenable|nodedisable|cronenable|crondisable)
+    enable|disable|setupenable|setupdisable|nodeenable|nodedisable|cronenable|crondisable|reconcile-pending)
       _boot_admission_rc=0
       { [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh"; } &&
         merv_action_lock_enter_mutation || _boot_admission_rc=$?
@@ -209,6 +230,9 @@ process_pending_node_reconcile() {
         trap 'exit 129' HUP
         trap 'exit 130' INT
         trap 'exit 143' TERM
+      fi
+      if [ "$ACTION" = reconcile-pending ] && [ "$MERV_ACTION_LOCK_MODE" = none ]; then
+        exit 75
       fi
       ;;
   esac
@@ -797,10 +821,29 @@ boot_delete_cron() {
   "$CRU_BIN" d "$CRON_NAME" 2>/dev/null || :
 }
 
+boot_cron_entry_present() {
+  printf '%s\n' "$1" | awk -v job="$CRON_NAME" \
+    -v entry="*/5 * * * * $INJ_BASE/functions/heal_event.sh cron" '
+    $0 == entry { found = 1 }
+    index($0, entry) == 1 {
+      tag = substr($0, length(entry) + 1)
+      sub(/^[[:space:]]+/, "", tag)
+      if (tag == "#" job "#" || tag == "#" job) found = 1
+    }
+    END { exit !found }'
+}
+
 enable_cron_now() {
   if [ -z "$CRU_BIN" ]; then
     warn -c vlan,cli "Cron enable skipped: cru command not available"
     return 0
+  fi
+
+  if [ "${MERV_BOOT_CRON_RETRY:-0}" = 1 ]; then
+    local _ecn_list
+    if _ecn_list=$("$CRU_BIN" l 2>/dev/null) && boot_cron_entry_present "$_ecn_list"; then
+      return 0
+    fi
   fi
 
   info -c vlan,cli "Enabling cron: $CRON_NAME (*/5) -> $INJ_BASE/functions/heal_event.sh cron"
@@ -813,7 +856,13 @@ enable_cron_now() {
     return 1
   fi
 
-  if "$CRU_BIN" l 2>/dev/null | grep -q "$INJ_BASE/functions/heal_event.sh cron"; then
+  if [ "${MERV_BOOT_CRON_RETRY:-0}" = 1 ]; then
+    if ! _ecn_list=$("$CRU_BIN" l 2>/dev/null) || ! boot_cron_entry_present "$_ecn_list"; then
+      warn -c vlan,cli "Cron verification failed: $CRON_NAME not listed"
+      return 1
+    fi
+    info -c vlan,cli "Cron confirmed for $CRON_NAME"
+  elif "$CRU_BIN" l 2>/dev/null | grep -q "$INJ_BASE/functions/heal_event.sh cron"; then
     info -c vlan,cli "Cron confirmed for $CRON_NAME"
   else
     warn -c vlan,cli "Cron verification failed: $CRON_NAME not listed"
@@ -855,22 +904,43 @@ disable_cron_now() {
 # Require an unambiguous persisted role for this additional local path.
 case "$ACTION" in
   enable|disable|setupenable|setupdisable|nodeenable|nodedisable)
-    if [ "${MERV_NODE_CONTEXT:-0}" != "1" ] && [ "${MERV_SKIP_NODE_SYNC:-0}" != "1" ] &&
+    _boot_local_scope=0
+    case "$ACTION:${2:-}" in
+      nodeenable:--local|nodeenable:-l|nodeenable:local|nodedisable:--local|nodedisable:-l|nodedisable:local)
+        _boot_local_scope=1 ;;
+      nodeenable:*|nodedisable:*) _boot_local_scope="${MERV_FORCE_LOCAL:-0}" ;;
+    esac
+    if [ "$_boot_local_scope" != 1 ] &&
+       [ "${MERV_NODE_CONTEXT:-0}" != "1" ] && [ "${MERV_SKIP_NODE_SYNC:-0}" != "1" ] &&
        ! { [ "$(json_get_flag IS_NODE "" "$SETTINGS_FILE" 2>/dev/null)" = "1" ] &&
            json_validate_file "$SETTINGS_FILE" && [ "$(boot_settings_flag_count IS_NODE)" = "1" ]; }; then
+      _boot_records_intent=0
+      if [ "${MERV_NODE_RECONCILE_SUPPRESS_SCHEDULE:-0}" != 1 ] &&
+         [ "$MERV_ACTION_LOCK_MODE" != none ]; then
+        _boot_records_intent=1
+      fi
       if ! merv_ssh_preflight_configured_nodes; then
         if node_preflight_failure_is_transient; then
-          if [ "${MERV_NODE_RECONCILE_SUPPRESS_SCHEDULE:-0}" != "1" ]; then
-            schedule_node_reconcile "$ACTION" || :
+          if [ "$_boot_records_intent" = 1 ]; then
+            if ! schedule_node_reconcile "$ACTION"; then
+              boot_action_ack_error "Boot action failed to record its new retry intent" "BOOT_INTENT_WRITE_FAILED"
+              exit 1
+            fi
+            boot_action_ack_error "Boot action deferred: configured node is temporarily unreachable; retry is scheduled" \
+              '{"reason":"node-unreachable"}' "NODE_UNREACHABLE"
           fi
-          boot_action_ack_error "Boot action deferred: configured node is temporarily unreachable; retry is scheduled" \
-            '{"reason":"node-unreachable"}' "NODE_UNREACHABLE"
           error -c vlan,cli "Boot action '$ACTION' deferred before local mutation: ${MERV_SSH_LAST_DETAIL:-node temporarily unreachable}"
         else
           boot_action_ack_error "Boot action blocked: complete SSH trust preflight failed" \
             '{"reason":"ssh-trust-required"}' "SSH_TRUST_REQUIRED"
           error -c vlan,cli "Boot action '$ACTION' refused before local mutation: ${MERV_SSH_LAST_DETAIL:-SSH trust preflight failed}"
         fi
+        exit 1
+      fi
+      if [ "$_boot_records_intent" = 1 ] &&
+         ! { type merv_node_reconcile_clear >/dev/null 2>&1 && merv_node_reconcile_clear; }; then
+        boot_action_ack_error "Boot action refused: could not retire the preceding retry intent" "BOOT_INTENT_CLEAR_FAILED"
+        error -c vlan,cli "Could not retire the preceding deferred boot intent"
         exit 1
       fi
     fi
@@ -1001,6 +1071,19 @@ case "$ACTION" in
   # ========================================================================== #
 
   cronenable)
+    if [ "${MERV_BOOT_CRON_RETRY:-0}" = 1 ]; then
+      [ "$MERV_ACTION_LOCK_MODE" != none ] || exit 75
+      if ! json_validate_file "$SETTINGS_FILE" ||
+         [ "$(boot_settings_flag_count BOOT_ENABLED)" != 1 ]; then
+        error -c vlan,cli "Startup cron refused: BOOT_ENABLED is unverifiable"
+        exit 1
+      fi
+      case "$(json_get_scalar BOOT_ENABLED "$SETTINGS_FILE" 2>/dev/null)" in
+        0) info -c vlan,cli "Startup cron skipped: boot is disabled"; exit 0 ;;
+        1) ;;
+        *) error -c vlan,cli "Startup cron refused: BOOT_ENABLED is unverifiable"; exit 1 ;;
+      esac
+    fi
     if enable_cron_now; then
       info -c vlan,cli "cronenable action completed"
       exit 0

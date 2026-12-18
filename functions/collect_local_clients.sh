@@ -91,7 +91,7 @@ local_collect_handle_signal() {
   error -c cli,vlan "Local client collection interrupted (rc=$_local_collect_signal_status); stopping before publication"
   exit "$_local_collect_signal_status"
 }
-trap 'cleanup_local_collect' EXIT
+trap 'cleanup_local_collect; _local_collect_exit_final=$?; trap - EXIT; exit "$_local_collect_exit_final"' EXIT
 trap 'local_collect_handle_signal 130' INT
 trap 'local_collect_handle_signal 143' TERM
 

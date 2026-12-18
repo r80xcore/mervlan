@@ -97,15 +97,36 @@ meta_abort_node_pool() {
 }
 
 META_SIGNAL_HANDLING=0
+META_SUCCESS_MSG=""
+META_FAIL_REPORTED=0
+meta_report_fail() {
+  META_FAIL_REPORTED=1
+  if type merv_action_progress_fail >/dev/null 2>&1; then
+    merv_action_progress_fail "$1"
+  fi
+}
+meta_finalize_progress() {
+  _mfp_orig_rc="$1"
+  _mfp_cleanup_failed="$2"
+  if [ "$_mfp_orig_rc" -eq 0 ]; then
+    if [ "$_mfp_cleanup_failed" -eq 0 ]; then
+      if [ -n "${META_SUCCESS_MSG:-}" ] && type merv_action_progress_complete >/dev/null 2>&1; then
+        merv_action_progress_complete "$META_SUCCESS_MSG"
+      fi
+    else
+      meta_report_fail "Client metadata completed, but cleanup failed; recovery may be required"
+    fi
+  elif [ "${META_FAIL_REPORTED:-0}" -eq 0 ] && [ "$_mfp_cleanup_failed" -ne 0 ]; then
+    meta_report_fail "Client metadata save failed and cleanup could not complete; recovery may be required"
+  fi
+}
 meta_handle_signal() {
   _meta_signal_status="$1"
   [ "${META_SIGNAL_HANDLING:-0}" -eq 0 ] || exit "$_meta_signal_status"
   META_SIGNAL_HANDLING=1
   trap - INT TERM
   meta_abort_node_pool || :
-  if type merv_action_progress_fail >/dev/null 2>&1; then
-    merv_action_progress_fail "Client metadata save interrupted; no success result was published"
-  fi
+  meta_report_fail "Client metadata save interrupted; no success result was published"
   error -c cli,vlan "Client Metadata: interrupted (rc=$_meta_signal_status); stopping before normal completion"
   exit "$_meta_signal_status"
 }
@@ -114,38 +135,50 @@ trap 'meta_handle_signal 143' TERM
 
 META_ACTION_LOCK_PATH="${MERV_ACTION_LOCK_PATH:-$LOCKDIR/mervlan_action.lock}"
 if ! merv_action_lock_enter "$META_ACTION_LOCK_PATH"; then
-  merv_action_progress_fail "Another mutating action is already running"
+  meta_report_fail "Another mutating action is already running"
   exit 75
 fi
 META_ACTION_LOCK_MODE="${MERV_ACTION_LOCK_MODE:-none}"
 META_ACTION_LOCK_NONCE="$MERV_ACTION_LOCK_NONCE"
 META_ACTION_LOCK_START="$MERV_ACTION_LOCK_START"
-merv_action_lock_export_child_context || exit 75
 META_ACTION_LOCK_RELEASED=0
 meta_release_action_lock() {
-  _meta_action_exit_rc=$?
+  _meta_action_orig_rc=$?
+  _meta_action_cleanup_failed=0
+  _meta_action_cleanup_rc=0
   if ! meta_abort_node_pool; then
-    [ "$_meta_action_exit_rc" -eq 0 ] && _meta_action_exit_rc=1
-    return "$_meta_action_exit_rc"
-  fi
-  if [ "${META_ACTION_LOCK_RELEASED:-0}" -eq 0 ]; then
+    _meta_action_cleanup_failed=1
+    _meta_action_cleanup_rc=1
+  elif [ "${META_ACTION_LOCK_RELEASED:-0}" -eq 0 ]; then
     if merv_action_lock_leave "$META_ACTION_LOCK_PATH" "$META_ACTION_LOCK_NONCE" "$META_ACTION_LOCK_START" "$META_ACTION_LOCK_MODE" >/dev/null 2>&1; then
       META_ACTION_LOCK_RELEASED=1
     else
       error -c cli,vlan "Client Metadata cleanup could not release the global action lock"
-      [ "$_meta_action_exit_rc" -eq 0 ] && _meta_action_exit_rc=75
+      _meta_action_cleanup_failed=1
+      _meta_action_cleanup_rc=75
     fi
   fi
-  return "$_meta_action_exit_rc"
+  meta_finalize_progress "$_meta_action_orig_rc" "$_meta_action_cleanup_failed"
+  if [ "$_meta_action_orig_rc" -ne 0 ]; then
+    return "$_meta_action_orig_rc"
+  fi
+  if [ "$_meta_action_cleanup_failed" -ne 0 ]; then
+    return "$_meta_action_cleanup_rc"
+  fi
+  return 0
 }
-trap 'meta_release_action_lock' EXIT
+trap 'meta_release_action_lock; _meta_exit_final=$?; trap - EXIT; exit "$_meta_exit_final"' EXIT
+if ! merv_action_lock_export_child_context; then
+  meta_report_fail "Client metadata save could not export action lock context"
+  exit 75
+fi
 
 # ---------------------------------------------------------------- Main guard --
 # Override DB is materialized + pushed from the main router; the name DB is a
 # main-only display aid. A node run has nothing useful to do here.
 if ! merv_mac_is_main; then
   info -c cli,vlan "Client Metadata: skipped on node context"
-  merv_action_progress_complete "Client metadata skipped on node context"
+  META_SUCCESS_MSG="Client metadata skipped on node context"
   exit 0
 fi
 
@@ -160,28 +193,44 @@ if type merv_lock_acquire >/dev/null 2>&1; then
     META_LOCK_ACQUIRED=1
     META_LOCK_NONCE="${MERV_LOCK_NONCE:-}"
     meta_release_lock() {
-      _meta_exit_rc=$?
+      _meta_orig_rc=$?
+      _meta_cleanup_failed=0
+      _meta_cleanup_rc=0
       if ! meta_abort_node_pool; then
-        [ "$_meta_exit_rc" -eq 0 ] && _meta_exit_rc=1
-        return "$_meta_exit_rc"
-      fi
-      if [ "${META_LOCK_ACQUIRED:-0}" -eq 1 ]; then
-        if merv_lock_release "$META_LOCK" "$META_LOCK_NONCE" 2>/dev/null; then
-          META_LOCK_ACQUIRED=0
-        else
-          error -c cli,vlan "Client Metadata cleanup could not release its owner lock"
-          _meta_exit_rc=1
+        _meta_cleanup_failed=1
+        _meta_cleanup_rc=1
+      else
+        if [ "${META_LOCK_ACQUIRED:-0}" -eq 1 ]; then
+          if merv_lock_release "$META_LOCK" "$META_LOCK_NONCE" 2>/dev/null; then
+            META_LOCK_ACQUIRED=0
+          else
+            error -c cli,vlan "Client Metadata cleanup could not release its owner lock"
+            _meta_cleanup_failed=1
+            _meta_cleanup_rc=1
+          fi
+        fi
+        if [ "${META_ACTION_LOCK_RELEASED:-0}" -eq 0 ]; then
+          if merv_action_lock_leave "$META_ACTION_LOCK_PATH" "$META_ACTION_LOCK_NONCE" "$META_ACTION_LOCK_START" "$META_ACTION_LOCK_MODE" >/dev/null 2>&1; then
+            META_ACTION_LOCK_RELEASED=1
+          else
+            error -c cli,vlan "Client Metadata cleanup could not release the global action lock"
+            _meta_cleanup_failed=1
+            [ "$_meta_cleanup_rc" -eq 0 ] && _meta_cleanup_rc=75
+          fi
         fi
       fi
-      META_ACTION_LOCK_RELEASED=0
-      meta_release_action_lock
-      _meta_action_rc=$?
-      [ "$_meta_action_rc" -eq 0 ] || _meta_exit_rc=75
-      return "$_meta_exit_rc"
+      meta_finalize_progress "$_meta_orig_rc" "$_meta_cleanup_failed"
+      if [ "$_meta_orig_rc" -ne 0 ]; then
+        return "$_meta_orig_rc"
+      fi
+      if [ "$_meta_cleanup_failed" -ne 0 ]; then
+        return "$_meta_cleanup_rc"
+      fi
+      return 0
     }
-    trap 'meta_release_lock' EXIT
+    trap 'meta_release_lock; _meta_exit_final=$?; trap - EXIT; exit "$_meta_exit_final"' EXIT
   else
-    merv_action_progress_fail "Another client metadata save is already running"
+    meta_report_fail "Another client metadata save is already running"
     info -c cli,vlan "Client Metadata: another save is in progress — skipping"
     exit 0
   fi
@@ -218,7 +267,7 @@ if mv "$OVR_TMP" "$MERV_MAC_OVERRIDE_DB" 2>/dev/null; then
   _ovr_macs=$(tr '\n' ' ' < "$MERV_MAC_OVERRIDE_DB" 2>/dev/null | sed 's/ *$//')
   info -c cli,vlan "Client Metadata: override MACs: ${_ovr_macs:-(none)}"
 else
-  merv_action_progress_fail "Client metadata override DB could not be written"
+  meta_report_fail "Client metadata override DB could not be written"
   rm -f "$OVR_TMP" 2>/dev/null || :
   # The override DB drives which MACs lose their DROP rule. If the write fails
   # the on-disk DB is stale, so reloading/pushing now would enforce an outdated
@@ -356,22 +405,22 @@ fi
 # Consolidated one-line summary for quick log scanning.
 info -c cli,vlan "Client Metadata summary: overrides_written=${_ovr_count:-0} names_written=${_name_count:-0} shield_reload=${_shield_reload:-skip} nodes_pushed=${_nodes_pushed:-0} collect_triggered=${_collect:-skip}"
 if [ "$_collect" = "deferred" ]; then
-  merv_action_progress_fail "Client metadata saved, but client inventory refresh was deferred while router work is active"
+  meta_report_fail "Client metadata saved, but client inventory refresh was deferred while router work is active"
   exit 75
 fi
 if [ "$_collect" = "failed" ]; then
-  merv_action_progress_fail "Client metadata saved, but client inventory refresh failed"
+  meta_report_fail "Client metadata saved, but client inventory refresh failed"
   exit 2
 fi
 if [ "${_meta_partial:-0}" -ne 0 ]; then
-  merv_action_progress_fail "Client metadata persisted, but MAC shield enforcement or follow-up work requires recovery"
+  meta_report_fail "Client metadata persisted, but MAC shield enforcement or follow-up work requires recovery"
   exit 2
 fi
 if [ "$_shield_reload" = "staged" ]; then
   info -c cli,vlan "Client Metadata: save complete; MAC shield override state will apply after the next rebuild"
-  merv_action_progress_complete "Client metadata saved; MAC Shield has no active database"
+  META_SUCCESS_MSG="Client metadata saved; MAC Shield has no active database"
   exit 0
 fi
 info -c cli,vlan "Client Metadata: save complete"
-merv_action_progress_complete "Client metadata saved"
+META_SUCCESS_MSG="Client metadata saved"
 exit 0

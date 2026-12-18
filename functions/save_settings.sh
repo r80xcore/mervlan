@@ -53,6 +53,15 @@ merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "save_vlanmgr" "Save Settin
 _save_candidate_dir=""
 _save_candidate=""
 _save_batch=""
+_save_local_committed=0
+_save_action_lock_trap_installed=0
+_save_pending_direct_ack=0
+_save_pending_direct_ack_fn=""
+_save_pending_direct_ack_result=""
+_save_pending_direct_ack_msg=""
+_save_pending_direct_ack_warn=""
+_save_pending_direct_prog_fn=""
+_save_pending_direct_prog_msg=""
 _save_cleanup_candidate() {
     [ -n "${_save_batch:-}" ] && rm -f "${_save_batch}" 2>/dev/null || :
     [ -n "${_save_candidate:-}" ] && rm -f "${_save_candidate}" 2>/dev/null || :
@@ -90,25 +99,55 @@ if [ -f "$MERV_BASE/settings/lib_action_lock.sh" ]; then
     fi
     _save_action_lock_mode="${MERV_ACTION_LOCK_MODE:-none}"
     _save_action_lock_nonce="$MERV_ACTION_LOCK_NONCE"; _save_action_lock_start="$MERV_ACTION_LOCK_START"
-    merv_action_lock_export_child_context || exit 75
     _save_release_lock() {
         _save_exit_rc=$?
+        _save_cleanup_failed=0
         if ! merv_action_lock_leave "$_save_action_lock_path" "$_save_action_lock_nonce" "$_save_action_lock_start" "$_save_action_lock_mode" >/dev/null 2>&1; then
+            _save_cleanup_failed=1
             printf '%s\n' "[ERROR] save-settings action-lock cleanup failed; lock retained for recovery" >&2
-            merv_action_progress_fail "Settings were saved, but action-lock cleanup failed; recovery is required."
-            if [ "${MERV_ACTION_ACK_STAGE:-0}" != "1" ] &&
-               [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_error >/dev/null 2>&1; then
-                action_ack_error "$MERV_PROGRESS_TOKEN" save_vlanmgr \
-                    '{"local_saved":"1","node_sync":"unknown"}' \
-                    "Settings were saved, but backend action-lock cleanup failed; recovery is required." \
-                    '["action-lock-cleanup-failed"]' action-lock-cleanup-failed >/dev/null 2>&1 || :
+            if [ "$_save_exit_rc" -eq 0 ]; then
+                if [ "${_save_local_committed:-0}" -eq 1 ]; then
+                    merv_action_progress_fail "Settings were saved, but action-lock cleanup failed; recovery is required."
+                    if [ "${MERV_ACTION_ACK_STAGE:-0}" != "1" ] &&
+                       [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_error >/dev/null 2>&1; then
+                        action_ack_error "$MERV_PROGRESS_TOKEN" save_vlanmgr \
+                            "{\"local_saved\":\"1\",\"node_sync\":\"${_save_node_sync_status:-unknown}\"}" \
+                            "Settings were saved, but backend action-lock cleanup failed; recovery is required." \
+                            '["action-lock-cleanup-failed"]' action-lock-cleanup-failed >/dev/null 2>&1 || :
+                    fi
+                else
+                    merv_action_progress_fail "Settings save cleanup failed; recovery is required."
+                fi
+                _save_exit_rc=75
             fi
-            [ "$_save_exit_rc" -eq 0 ] && _save_exit_rc=75
         fi
         _save_cleanup_candidate
+        if [ "$_save_cleanup_failed" -eq 0 ] && [ "$_save_exit_rc" -eq 0 ] && [ "${_save_pending_direct_ack:-0}" -eq 1 ]; then
+            if [ -n "${_save_pending_direct_ack_fn:-}" ]; then
+                "$_save_pending_direct_ack_fn" "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
+                    "$_save_pending_direct_ack_result" \
+                    "$_save_pending_direct_ack_msg" \
+                    "$_save_pending_direct_ack_warn" >/dev/null 2>&1 || :
+            fi
+            if [ -n "${_save_pending_direct_prog_fn:-}" ]; then
+                "$_save_pending_direct_prog_fn" "$_save_pending_direct_prog_msg"
+            fi
+        fi
         return "$_save_exit_rc"
     }
-    trap '_save_release_lock' EXIT
+    _save_action_lock_trap_installed=1
+    trap '_save_release_lock; _save_exit_final=$?; trap - EXIT; exit "$_save_exit_final"' EXIT
+    if ! merv_action_lock_export_child_context; then
+        merv_action_progress_fail "The settings save could not export action-lock context."
+        if [ "${MERV_ACTION_ACK_STAGE:-0}" != "1" ] &&
+           [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_error >/dev/null 2>&1; then
+            action_ack_error "$MERV_PROGRESS_TOKEN" save_vlanmgr \
+                '{"local_saved":"0","node_sync":"skipped"}' \
+                "The settings save could not export action-lock context." \
+                '["action-lock-export-failed"]' action-lock-export-failed >/dev/null 2>&1 || :
+        fi
+        exit 75
+    fi
 fi
 # =========================================== End of MerVLAN environment setup #
 # ============================================================================ #
@@ -1442,6 +1481,7 @@ if ! mv -f "${_save_candidate}" "${SETTINGS_FILE}" 2>/dev/null; then
     rm -f "${TMP_KV}" "${TMP_SORTED}" "${TMP_JSON}" "${_save_candidate}"
     exit 1
 fi
+_save_local_committed=1
 info -c vlan "save_settings.sh: updated ${SETTINGS_FILE}"
 
 # ============================================================================ #
@@ -1602,31 +1642,46 @@ if [ -n "${MERV_PROGRESS_TOKEN:-}" ] && type action_ack_partial >/dev/null 2>&1 
     fi
     _save_ack_scope=",\"save_scope\":\"$SAVE_SCOPE\""
     _save_ack_result="{\"local_saved\":\"1\",\"node_sync\":\"$_save_node_sync_status\",\"node_sync_generation\":\"$_save_node_sync_generation\"$_save_ack_scope$_save_sync_fields}"
+    _save_final_ack_fn="$_save_ack_ok"
+    _save_final_ack_result="$_save_ack_result"
+    _save_final_ack_msg="Settings saved successfully."
+    _save_final_ack_warn='[]'
     if [ "$_save_public_status" != "ok" ]; then
-        "$_save_ack_partial" "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
-            "{\"local_saved\":\"1\",\"public_settings\":\"failed\",\"node_sync\":\"$_save_node_sync_status\",\"node_sync_generation\":\"$_save_node_sync_generation\"$_save_ack_scope$_save_sync_fields}" \
-            "Settings saved locally, but public settings publication failed: $_save_public_reason" \
-            '["public-settings-publication-failed"]' >/dev/null 2>&1 || :
+        _save_final_ack_fn="$_save_ack_partial"
+        _save_final_ack_result="{\"local_saved\":\"1\",\"public_settings\":\"failed\",\"node_sync\":\"$_save_node_sync_status\",\"node_sync_generation\":\"$_save_node_sync_generation\"$_save_ack_scope$_save_sync_fields}"
+        _save_final_ack_msg="Settings saved locally, but public settings publication failed: $_save_public_reason"
+        _save_final_ack_warn='["public-settings-publication-failed"]'
     elif [ "$_save_node_sync_status" = "failed" ]; then
-        "$_save_ack_partial" "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
-            "$_save_ack_result" \
-            "Settings saved locally; node settings synchronization failed." \
-            '["node-settings-sync-failed"]' >/dev/null 2>&1 || :
+        _save_final_ack_fn="$_save_ack_partial"
+        _save_final_ack_msg="Settings saved locally; node settings synchronization failed."
+        _save_final_ack_warn='["node-settings-sync-failed"]'
     elif [ "$_save_node_sync_status" = "pending" ] || [ "$_save_node_sync_status" = "deferred" ] || [ "$_save_node_sync_status" = "paused" ]; then
-        "$_save_ack_ok" "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
-            "$_save_ack_result" \
-            "Settings saved successfully; node settings synchronization is ${_save_node_sync_status}." '[]' >/dev/null 2>&1 || :
-    else
-        "$_save_ack_ok" "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
-            "$_save_ack_result" \
-            "Settings saved successfully." '[]' >/dev/null 2>&1 || :
+        _save_final_ack_msg="Settings saved successfully; node settings synchronization is ${_save_node_sync_status}."
     fi
     if [ "$_save_public_status" != "ok" ]; then
-        merv_action_progress_fail "Settings saved locally, but public settings publication failed."
+        _save_final_prog_fn="merv_action_progress_fail"
+        _save_final_prog_msg="Settings saved locally, but public settings publication failed."
     elif [ "$_save_node_sync_status" = "failed" ]; then
-        merv_action_progress_complete "Settings saved locally; node sync failed."
+        _save_final_prog_fn="merv_action_progress_complete"
+        _save_final_prog_msg="Settings saved locally; node sync failed."
     else
-        merv_action_progress_complete "Settings save complete."
+        _save_final_prog_fn="merv_action_progress_complete"
+        _save_final_prog_msg="Settings save complete."
+    fi
+    if [ "${MERV_ACTION_ACK_STAGE:-0}" = "1" ] || [ "${_save_action_lock_trap_installed:-0}" -ne 1 ]; then
+        "$_save_final_ack_fn" "$MERV_PROGRESS_TOKEN" "save_vlanmgr" \
+            "$_save_final_ack_result" \
+            "$_save_final_ack_msg" \
+            "$_save_final_ack_warn" >/dev/null 2>&1 || :
+        "$_save_final_prog_fn" "$_save_final_prog_msg"
+    else
+        _save_pending_direct_ack=1
+        _save_pending_direct_ack_fn="$_save_final_ack_fn"
+        _save_pending_direct_ack_result="$_save_final_ack_result"
+        _save_pending_direct_ack_msg="$_save_final_ack_msg"
+        _save_pending_direct_ack_warn="$_save_final_ack_warn"
+        _save_pending_direct_prog_fn="$_save_final_prog_fn"
+        _save_pending_direct_prog_msg="$_save_final_prog_msg"
     fi
 fi
 

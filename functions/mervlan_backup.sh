@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#                - File: mervlan_backup.sh || version="0.6"                   #
+#                - File: mervlan_backup.sh || version="0.7"                   #
 # ============================================================================ #
 # Backup inventory, manual backup, deletion, and transactional restore engine. #
 # Public CLI entry remains functions/update_mervlan.sh.                        #
@@ -76,6 +76,9 @@ MERV_MAINTENANCE_RECOVERY_MARKER="$MB_BACKUP_ROOT/.mervlan.recovery"
 
 MB_LOCK_OWNED=0
 MB_LOCK_DELEGATED=0
+MB_ACTION_MODE=none
+MB_RESTORE_LOCK_READY=0
+MB_RESTORE_RESULT=
 MB_WORK_PREPARED=0
 MB_REQUEST_TOKEN=""
 MB_OPERATION=""
@@ -341,7 +344,7 @@ mb_reconcile_stale_stages() {
 }
 
 mb_cleanup() {
-  _mb_cleanup_rc=$?
+  _mb_cleanup_rc="$1"
   _mb_cleanup_failed=0
   _mb_pool_cleanup_ready=1
   # A signal-path abort failure means rollback was intentionally skipped.
@@ -387,7 +390,7 @@ mb_cleanup() {
       fi
     fi
     if [ "$MB_LOCK_OWNED" = "1" ]; then
-      if type merv_owner_lock_release >/dev/null 2>&1 && merv_owner_lock_release "$MB_LOCK" "${MERV_LOCK_NONCE:-}" 2>/dev/null; then
+      if type merv_owner_lock_release >/dev/null 2>&1 && merv_owner_lock_release "$MB_LOCK" "$MB_LOCK_NONCE" 2>/dev/null; then
         MB_LOCK_OWNED=0
       else
         _mb_cleanup_failed=1
@@ -405,8 +408,36 @@ mb_cleanup() {
       error -c cli,vlan "Maintenance cleanup preserved recovery data and owner lock because active node workers remain unresolved"
     fi
   fi
-  [ "$_mb_cleanup_failed" -eq 0 ] || _mb_cleanup_rc=1
+  if [ "$_mb_cleanup_failed" -ne 0 ] && [ "$_mb_cleanup_rc" -eq 0 ]; then
+    _mb_cleanup_rc=1
+  fi
   return "$_mb_cleanup_rc"
+}
+
+mb_exit() {
+  _mb_operation_rc=$?
+  _mb_exit_rc=$_mb_operation_rc
+  case "$MB_OPERATION:$MB_RESTORE_LOCK_READY" in
+    restore:1|undo_restore:1|undo_update:1) mb_cleanup "$_mb_operation_rc"; _mb_exit_rc=$? ;;
+    restore:0|undo_restore:0|undo_update:0) ;; # No Restore workspace was admitted.
+    *) mb_cleanup "$_mb_operation_rc" || : ;;
+  esac
+  if [ "$MB_ACTION_MODE" = self ] && [ "$MB_LOCK_OWNED" = 0 ] &&
+     ! merv_action_lock_leave "$MB_ACTION_PATH" "$MB_ACTION_NONCE" "$MB_ACTION_START" "$MB_ACTION_MODE"; then
+    error -c cli,vlan "Restore cleanup could not release its Action owner lock"
+    [ "$_mb_exit_rc" -ne 0 ] || _mb_exit_rc=1
+  fi
+  if [ "$_mb_operation_rc" -eq 0 ] && [ -n "$MB_RESTORE_RESULT" ]; then
+    if [ "$_mb_exit_rc" -ne 0 ]; then
+      mb_write_result error cleanup "Restore activated the selected state, but required cleanup failed."
+    elif [ "$MB_RESTORE_RESULT" = partial ]; then
+      mb_write_result partial complete "$_mb_success_message" || _mb_exit_rc=1
+    else
+      mb_write_result success complete "$_mb_success_message" || _mb_exit_rc=1
+    fi
+  fi
+  trap - EXIT
+  exit "$_mb_exit_rc"
 }
 
 mb_handle_signal() {
@@ -456,7 +487,7 @@ mb_rollback_after_activation() {
   return 1
 }
 
-trap mb_cleanup EXIT
+trap mb_exit EXIT
 trap 'mb_handle_signal 130' INT
 trap 'mb_handle_signal 143' TERM
 
@@ -809,7 +840,8 @@ mb_acquire_lock() {
   # Update's inventory refresh is a child of the already-quiesced Update
   # transaction.  Authenticate that exact owner instead of attempting a
   # second acquisition of the same lock.
-  if [ "${MERV_MAINTENANCE_DELEGATION_KIND:-}" = update ] && \
+  if [ "$MB_ACTION_MODE" = none ] &&
+     [ "${MERV_MAINTENANCE_DELEGATION_KIND:-}" = update ] && \
      type merv_update_owner_context_valid >/dev/null 2>&1 && \
      merv_update_owner_context_valid && \
      type merv_update_quiesce_active >/dev/null 2>&1 && \
@@ -848,7 +880,7 @@ mb_require_lock() {
       error -c cli,vlan "Stale restore or rollback trees could not be reconciled; maintenance is blocked"
       if [ "$MB_LOCK_DELEGATED" = "1" ]; then
         error -c cli,vlan "Delegated maintenance owner remains held by the parent transaction"
-      elif type merv_owner_lock_release >/dev/null 2>&1 && merv_owner_lock_release "$MB_LOCK" "${MERV_LOCK_NONCE:-}" 2>/dev/null; then
+      elif type merv_owner_lock_release >/dev/null 2>&1 && merv_owner_lock_release "$MB_LOCK" "$MB_LOCK_NONCE" 2>/dev/null; then
         MB_LOCK_OWNED=0
       else
         error -c cli,vlan "Maintenance cleanup could not release its owner lock after stale-tree failure"
@@ -1977,7 +2009,29 @@ mb_restore() {
     mb_write_result cancelled confirmation "Operation cancelled."
     return 2
   fi
+  if ! { [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh"; } ||
+     ! merv_action_lock_enter; then
+    _mb_action_message="Restore refused: Action ownership is busy or could not be verified."
+    warn -c cli,vlan "$_mb_action_message"
+    mb_write_result busy busy "$_mb_action_message"
+    return 1
+  fi
+  MB_ACTION_MODE=$MERV_ACTION_LOCK_MODE
+  MB_ACTION_PATH=$MERV_ACTION_LOCK_PATH_ACTIVE
+  MB_ACTION_START=$MERV_ACTION_LOCK_START
+  MB_ACTION_NONCE=$MERV_ACTION_LOCK_NONCE
+  if ! merv_action_lock_export_child_context; then
+    mb_fail admission "Restore refused: could not export verified Action ownership."
+    return 1
+  fi
+  if ! { [ -n "${LIB_NODE_RECONCILE_LOADED:-}" ] ||
+         { [ -r "$MERV_BASE/settings/lib_node_reconcile.sh" ] && . "$MERV_BASE/settings/lib_node_reconcile.sh"; }; } ||
+     ! type merv_node_reconcile_clear >/dev/null 2>&1; then
+    mb_fail admission "Restore refused: deferred node actions could not be managed."
+    return 1
+  fi
   mb_require_lock || return 1
+  MB_RESTORE_LOCK_READY=1
   mb_install_recovery_helper || {
     mb_fail recovery "Could not publish the standalone recovery helper and durable-state parser. Restore was not started."
     return 1
@@ -2303,6 +2357,16 @@ mb_restore() {
     return 1
   fi
   [ "${MB_VERIFY_PARTIAL:-0}" = "0" ] || _mb_partial=1
+  # Deferred boot requests live outside the installation tree and can still
+  # match the restored nodes. Retire them under Action while rollback remains
+  # possible if the persistent marker cannot be removed.
+  if ! merv_node_reconcile_clear; then
+    mb_rollback_after_activation reconciliation \
+      "Restore could not retire a deferred node action; the original installation was restored." \
+      "Restore could not retire a deferred node action; automatic rollback failed. Recovery data and the owner lock were preserved." \
+      "$_mb_old" "$_mb_current_boot"
+    return 1
+  fi
   if [ "$_mb_create_undo" = "1" ]; then
     mb_write_result running undo_checkpoint "Creating the temporary Undo Restore file."
     if mb_publish_restore_undo "$_mb_old" "$_mb_current_version"; then
@@ -2375,9 +2439,9 @@ mb_restore() {
   [ -n "$_mb_target_version" ] && info -c cli,vlan "  To:   $_mb_target_version"
   if [ "$_mb_partial" = "1" ]; then
     warn -c cli,vlan "$MB_OPERATION completed with warnings"
-    mb_write_result partial complete "$_mb_success_message"
+    MB_RESTORE_RESULT=partial
   else
-    mb_write_result success complete "$_mb_success_message"
+    MB_RESTORE_RESULT=success
   fi
   MB_ACTIVATION_STARTED=0
   MB_RESTORE_ORIGINAL=""

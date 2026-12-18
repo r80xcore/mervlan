@@ -42,19 +42,18 @@ merv_node_reconcile_write() {
   : "${MERV_NODE_RECONCILE_SEQ:=0}"
   MERV_NODE_RECONCILE_SEQ=$((MERV_NODE_RECONCILE_SEQ + 1))
   _mnrw_tmp="$MERV_NODE_RECONCILE_FILE.tmp.$$.$MERV_NODE_RECONCILE_SEQ"
+  # A directory (including a symlink to one) would turn mv into a move into
+  # that directory and falsely report that the pending intent was replaced.
+  [ ! -L "$MERV_NODE_RECONCILE_FILE" ] &&
+    { [ ! -e "$MERV_NODE_RECONCILE_FILE" ] || [ -f "$MERV_NODE_RECONCILE_FILE" ]; } || return 1
+  [ ! -e "$_mnrw_tmp" ] && [ ! -L "$_mnrw_tmp" ] || return 1
   ( umask 077
-    {
-      printf 'format=1\n'
-      printf 'action=%s\n' "$_mnrw_action"
-      printf 'reason=%s\n' "$_mnrw_reason"
-      printf 'detail=%s\n' "$_mnrw_detail"
-      printf 'attempt=%s\n' "$_mnrw_attempt"
-      printf 'next_epoch=%s\n' "$_mnrw_next"
-      printf 'node_digest=%s\n' "$_mnrw_digest"
-      printf 'updated_epoch=%s\n' "$(date +%s 2>/dev/null || printf '0')"
-    } > "$_mnrw_tmp"
-  ) 2>/dev/null || { rm -f "$_mnrw_tmp" 2>/dev/null || :; return 1; }
-  chmod 600 "$_mnrw_tmp" 2>/dev/null || { rm -f "$_mnrw_tmp" 2>/dev/null || :; return 1; }
+    set -C
+    exec 3>"$_mnrw_tmp" || exit 1
+    printf 'format=1\naction=%s\nreason=%s\ndetail=%s\nattempt=%s\nnext_epoch=%s\nnode_digest=%s\nupdated_epoch=%s\n' \
+      "$_mnrw_action" "$_mnrw_reason" "$_mnrw_detail" "$_mnrw_attempt" "$_mnrw_next" "$_mnrw_digest" \
+      "$(date +%s 2>/dev/null || printf '0')" >&3 || { rm -f "$_mnrw_tmp"; exit 1; }
+  ) 2>/dev/null || return 1
   mv -f "$_mnrw_tmp" "$MERV_NODE_RECONCILE_FILE" 2>/dev/null || {
     rm -f "$_mnrw_tmp" 2>/dev/null || :
     return 1
@@ -75,16 +74,10 @@ merv_node_reconcile_get() {
 }
 
 merv_node_reconcile_active() {
-  [ -f "$MERV_NODE_RECONCILE_FILE" ] || return 1
-  [ "$(sed -n 's/^format=//p' "$MERV_NODE_RECONCILE_FILE" 2>/dev/null | head -n 1)" = "1" ] || return 1
-  case "$(merv_node_reconcile_get action '')" in
-    enable|disable|setupenable|setupdisable|nodeenable|nodedisable) return 0 ;;
-    *) return 1 ;;
-  esac
+  [ -e "$MERV_NODE_RECONCILE_FILE" ] || [ -L "$MERV_NODE_RECONCILE_FILE" ]
 }
 
 merv_node_reconcile_clear() {
-  [ -e "$MERV_NODE_RECONCILE_FILE" ] || return 0
   merv_node_reconcile_path_valid "$MERV_NODE_RECONCILE_FILE" || return 1
   rm -f "$MERV_NODE_RECONCILE_FILE" 2>/dev/null
 }

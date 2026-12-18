@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: mervlan_boot_wrap.sh || version="0.72.14"                 #
+#          - File: mervlan_boot_wrap.sh || version="0.72.15"                 #
 # ============================================================================ #
 # - Purpose:    Boot-time wrapper that gates install/manager/cron execution.   #
 #               All ordering and flag logic lives here — core scripts are      #
@@ -1873,6 +1873,13 @@ _mode_manager() {
   else
     _manager_teardown_rc=1
     warn -c boot "Boot shield marker retirement skipped: transient publication lock unavailable"
+  fi
+
+  # Installed hooks also try after ten seconds. RC quiet and SSID readiness
+  # can keep the manager in Action longer than that attempt's bounded wait.
+  # Retry after manager exit and outside the watchdog publication lock.
+  if [ "$_manager_teardown_rc" -eq 0 ]; then
+    _mode_cron || warn -c boot "Cron registration after manager exit did not complete"
   fi
 
   # Boot mode queues observation before returning. Start its bounded worker

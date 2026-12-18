@@ -37,13 +37,14 @@ export MERV_ACTION_PROGRESS_OWNER_START MERV_ACTION_PROGRESS_NONCE
 merv_action_progress_update prepare 0 0 5 \
   "Preparing MAC Shield rebuild..."
 
+MAC_REFRESH_FAIL_MSG="MAC shield refresh failed; see the VLAN log for details"
 mac_refresh_progress_exit() {
   _mr_rc=$?
   trap - EXIT
   if [ "$_mr_rc" -eq 0 ]; then
     merv_action_progress_complete "MAC shield refresh complete"
   else
-    merv_action_progress_fail "MAC shield refresh failed; see the VLAN log for details"
+    merv_action_progress_fail "$MAC_REFRESH_FAIL_MSG"
   fi
   exit "$_mr_rc"
 }
@@ -67,6 +68,7 @@ MERV_OBS_NO_AUTOSTART=1 sh "$WORKER" request-wait \
 _rc=$?
 if [ "$_rc" -eq 76 ]; then
   error -c cli,vlan "MAC Refresh: failed to publish observation generations"
+  MAC_REFRESH_FAIL_MSG="MAC shield refresh could not be queued; see the VLAN log for details"
   exit 1
 fi
 
@@ -79,5 +81,16 @@ if [ "$_rc" -eq 0 ]; then
 fi
 
 _status=$(sh "$WORKER" status 2>/dev/null | tr '\n' ';' | sed 's/;*$//')
-warn -c cli,vlan "MAC Refresh: deferred/failed (rc=$_rc); pending generation retained - ${_status:-status unavailable}"
+case "$_status" in
+  *worker_result=cleanup_failed*)
+    error -c cli,vlan "MAC Refresh: cleanup/recovery failed (rc=$_rc); data may have been published - ${_status:-status unavailable}"
+    MAC_REFRESH_FAIL_MSG="MAC shield refresh cleanup failed; recovery may be required (see VLAN log)"
+    ;;
+  *)
+    if [ "$_rc" -eq 75 ]; then
+      MAC_REFRESH_FAIL_MSG="MAC shield refresh deferred while another router action is active; try again shortly"
+    fi
+    warn -c cli,vlan "MAC Refresh: deferred/failed (rc=$_rc); pending generation retained - ${_status:-status unavailable}"
+    ;;
+esac
 exit "$_rc"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # ============================================================================
-# - File: post_apply_worker.sh || version="0.11"
+# - File: post_apply_worker.sh || version="0.12"
 # - Purpose: Serialize and coalesce post-apply MAC snapshots/client collection.
 # ============================================================================
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -73,6 +73,7 @@ fi
 OBS_ROOT="${MERV_OBSERVATION_ROOT:-$LOCKDIR/observation}"
 OBS_STATE="$OBS_ROOT/request.state"
 OBS_WORKER_LOCK="$OBS_ROOT/worker.lock"
+OBS_WORKER_RESULT="$OBS_ROOT/worker.result"
 OBS_REQUEST_LOCK="$OBS_ROOT/request.lock"
 OBS_FAULTS="$OBS_ROOT/faults"
 OBS_CONFIG_LOCKDIR="${MERV_OBSERVATION_CONFIG_LOCKDIR:-$LOCKDIR}"
@@ -339,8 +340,12 @@ obs_snapshot_run() {
       MERV_MAC_SNAPSHOT_RESET=1
       MERV_MAC_SNAPSHOT_ALLOW_EMPTY=1
       MERV_MAC_SNAPSHOT_FORCE_RELOAD=1
-      export MERV_MAC_SNAPSHOT_RESET MERV_MAC_SNAPSHOT_ALLOW_EMPTY MERV_MAC_SNAPSHOT_FORCE_RELOAD
+    else
+      MERV_MAC_SNAPSHOT_RESET=0
+      MERV_MAC_SNAPSHOT_ALLOW_EMPTY=0
+      MERV_MAC_SNAPSHOT_FORCE_RELOAD=0
     fi
+    export MERV_MAC_SNAPSHOT_RESET MERV_MAC_SNAPSHOT_ALLOW_EMPTY MERV_MAC_SNAPSHOT_FORCE_RELOAD
     merv_mac_snapshot "$@"
     _osr_rc=$?
     if [ "$_osr_rc" -eq 0 ]; then
@@ -467,35 +472,141 @@ obs_pool_state_clean() {
   return 0
 }
 
+obs_worker_result_publish() {
+  _owrp_status="$1"
+  _owrp_exit="$2"
+  _owrp_nonce="$3"
+  _owrp_snapshot="$4"
+  _owrp_collection="$5"
+  case "$_owrp_status" in
+    ok|cleanup_failed) ;;
+    *) return 1 ;;
+  esac
+  case "$_owrp_exit" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$_owrp_nonce" ] || return 1
+  _owrp_now=$(date +%s 2>/dev/null || printf '0')
+  case "$_owrp_now" in ''|*[!0-9]*) _owrp_now=0 ;; esac
+  merv_identity_nonce_next || return 1
+  _owrp_tmp="$OBS_ROOT/.worker.result.tmp.$MERV_IDENTITY_NONCE"
+  {
+    printf 'format_version=2\n'
+    printf 'worker_nonce=%s\n' "$_owrp_nonce"
+    printf 'status=%s\n' "$_owrp_status"
+    printf 'exit_code=%s\n' "$_owrp_exit"
+    printf 'snapshot_completed=%s\n' "$_owrp_snapshot"
+    printf 'collection_completed=%s\n' "$_owrp_collection"
+    printf 'updated_epoch=%s\n' "$_owrp_now"
+  } > "$_owrp_tmp" 2>/dev/null || { rm -f "$_owrp_tmp" 2>/dev/null || :; return 1; }
+  mv "$_owrp_tmp" "$OBS_WORKER_RESULT" 2>/dev/null || { rm -f "$_owrp_tmp" 2>/dev/null || :; return 1; }
+  return 0
+}
+
+obs_worker_result_read() {
+  OBS_WR_NONCE=""
+  OBS_WR_STATUS=""
+  OBS_WR_EXIT=""
+  OBS_WR_SC=""
+  OBS_WR_CC=""
+  OBS_WR_EPOCH=""
+  [ -f "$OBS_WORKER_RESULT" ] || return 1
+  _owrr_fmt=""
+  while IFS= read -r _owrr_line || [ -n "$_owrr_line" ]; do
+    case "$_owrr_line" in
+      format_version=*) _owrr_fmt=${_owrr_line#*=} ;;
+      worker_nonce=*) OBS_WR_NONCE=${_owrr_line#*=} ;;
+      status=*) OBS_WR_STATUS=${_owrr_line#*=} ;;
+      exit_code=*) OBS_WR_EXIT=${_owrr_line#*=} ;;
+      snapshot_completed=*) OBS_WR_SC=${_owrr_line#*=} ;;
+      collection_completed=*) OBS_WR_CC=${_owrr_line#*=} ;;
+      updated_epoch=*) OBS_WR_EPOCH=${_owrr_line#*=} ;;
+      *) return 1 ;;
+    esac
+  done < "$OBS_WORKER_RESULT"
+  case "$_owrr_fmt" in 1|2) ;; *) return 1 ;; esac
+  [ -n "$OBS_WR_NONCE" ] || return 1
+  case "$OBS_WR_STATUS" in ok|deferred|failed|cleanup_failed) ;; *) return 1 ;; esac
+  case "$OBS_WR_EXIT:$OBS_WR_SC:$OBS_WR_CC:$OBS_WR_EPOCH" in
+    *[!0-9:]*|:*|*:|*::*) return 1 ;;
+  esac
+  # V1 carried the data counters even when cleanup failed. V2 carries only
+  # counters with confirmed cleanup and preserves them across failed workers.
+  if [ "$_owrr_fmt" = 1 ] && [ "$OBS_WR_STATUS" != ok ]; then
+    OBS_WR_SC=0
+    OBS_WR_CC=0
+  fi
+  return 0
+}
+
 obs_worker_cleanup() {
   _ow_cleanup_rc=$?
+  _ow_cleanup_failed=0
   _ow_pool_abort_failed=0
   if type merv_nvram_inventory_invalidate >/dev/null 2>&1; then
     merv_nvram_inventory_invalidate >/dev/null 2>&1 || :
   fi
   if ! obs_abort_active_pool; then
     _ow_pool_abort_failed=1
-    _ow_cleanup_rc=1
+    _ow_cleanup_failed=1
     obs_log error "observation worker cleanup retained ownership because node workers could not be reconciled"
   fi
   if [ "$_ow_pool_abort_failed" -eq 0 ] && obs_pool_state_clean &&
      [ -n "${MNJ_POOL_ROOT:-}" ] && type mnj_root_valid >/dev/null 2>&1 &&
      mnj_root_valid "$MNJ_POOL_ROOT"; then
     if ! rm -rf "$MNJ_POOL_ROOT" 2>/dev/null; then
-      _ow_cleanup_rc=1
+      _ow_cleanup_failed=1
       obs_log error "observation worker cleanup could not remove its private node-job workspace"
     fi
   fi
   if [ "$_ow_pool_abort_failed" -eq 0 ]; then
     if type merv_mac_node_operation_lock_leave >/dev/null 2>&1 &&
        ! merv_mac_node_operation_lock_leave; then
-      _ow_cleanup_rc=1
+      _ow_cleanup_failed=1
       obs_log error "observation worker could not release the MAC node-operation owner"
     fi
+  fi
+
+  # Completion counters and the terminal result must describe the same
+  # worker. Hold request.lock through worker release and result publication:
+  # a later worker cannot advance counters or finalize until this is settled.
+  if ! obs_lock_acquire "$OBS_REQUEST_LOCK" 5; then
+    obs_log error "observation worker retained ownership because finalization lock acquisition failed"
+    case "$_ow_cleanup_rc" in 0|75) return 2 ;; *) return "$_ow_cleanup_rc" ;; esac
+  fi
+  _ow_finalize_nonce="$OBS_LOCK_NONCE"
+  _ow_final_snapshot=0
+  _ow_final_collection=0
+  if obs_worker_result_read; then
+    _ow_final_snapshot="$OBS_WR_SC"
+    _ow_final_collection="$OBS_WR_CC"
+  fi
+
+  if [ "$_ow_pool_abort_failed" -eq 0 ]; then
     if ! obs_lock_release "$OBS_WORKER_LOCK" "$_ow_nonce" 2>/dev/null; then
-      _ow_cleanup_rc=1
+      _ow_cleanup_failed=1
       obs_log error "observation worker lock cleanup failed"
     fi
+  fi
+  if [ "$_ow_cleanup_failed" -ne 0 ]; then
+    if [ "$_ow_cleanup_rc" -eq 0 ] || [ "$_ow_cleanup_rc" -eq 75 ]; then
+      _ow_cleanup_rc=2
+    fi
+    obs_worker_result_publish cleanup_failed "$_ow_cleanup_rc" "$_ow_nonce" \
+      "$_ow_final_snapshot" "$_ow_final_collection" ||
+      obs_log error "observation worker could not publish its cleanup failure"
+  elif [ "${_ow_completed_snapshot:-0}" -gt 0 ] || [ "${_ow_completed_collection:-0}" -gt 0 ]; then
+    # A worker that only finds completed counters cannot attest to the
+    # cleanup of work done by someone else. Advance only the kinds of work
+    # this worker actually committed.
+    [ "$_ow_completed_snapshot" -le "$_ow_final_snapshot" ] || _ow_final_snapshot="$_ow_completed_snapshot"
+    [ "$_ow_completed_collection" -le "$_ow_final_collection" ] || _ow_final_collection="$_ow_completed_collection"
+    if ! obs_worker_result_publish ok 0 "$_ow_nonce" "$_ow_final_snapshot" "$_ow_final_collection"; then
+      obs_log error "observation worker could not publish its settled result"
+      case "$_ow_cleanup_rc" in 0|75) _ow_cleanup_rc=2 ;; esac
+    fi
+  fi
+  if ! obs_lock_release "$OBS_REQUEST_LOCK" "$_ow_finalize_nonce"; then
+    obs_log error "observation finalization lock cleanup failed"
+    case "$_ow_cleanup_rc" in 0|75) _ow_cleanup_rc=2 ;; esac
   fi
   return "$_ow_cleanup_rc"
 }
@@ -612,13 +723,25 @@ obs_request() {
 }
 
 obs_run() {
-  obs_lock_acquire "$OBS_WORKER_LOCK" 0 || {
-    obs_resume_progress_phase queued "Waiting for queued router observation work..."
-    return 0
-  }
+  if ! obs_lock_acquire "$OBS_WORKER_LOCK" 0; then
+    _ow_lock_state=$(merv_owner_lock_state "$OBS_WORKER_LOCK" 2>/dev/null || printf 'unknown')
+    case "$_ow_lock_state" in
+      live|incomplete-grace|absent|dead|reused)
+        obs_resume_progress_phase queued "Waiting for queued router observation work..."
+        [ "${MERV_OBS_WAIT_CONTENTION_RC:-0}" = 1 ] && return 74
+        return 0
+        ;;
+      *)
+        obs_log error "observation worker lock is in an unrecoverable state ($_ow_lock_state)"
+        return 2
+        ;;
+    esac
+  fi
   _ow_nonce="$OBS_LOCK_NONCE"
   _ow_grant_collection=0
-  trap 'obs_worker_cleanup' EXIT
+  _ow_completed_snapshot=0
+  _ow_completed_collection=0
+  trap 'obs_worker_cleanup; _ow_exit_rc=$?; trap - EXIT; exit "$_ow_exit_rc"' EXIT
   trap 'obs_handle_signal 130' INT
   trap 'obs_handle_signal 143' TERM
   while :; do
@@ -667,6 +790,7 @@ obs_run() {
       fi
       if obs_snapshot_run "$@"; then
         obs_complete_generation snapshot "$_ow_generation" || return 2
+        _ow_completed_snapshot="$_ow_generation"
       else
         obs_record_fault snapshot "$_ow_generation"
         return 1
@@ -674,14 +798,15 @@ obs_run() {
       continue
     fi
     if [ "$OBS_CC" -lt "$OBS_CR" ]; then
-    obs_resume_progress_phase collect "Refreshing client inventory..."
-    obs_mac_refresh_progress refresh 92 \
-      "Refreshing client inventory..."
-    _ow_generation="$OBS_CR"
+      obs_resume_progress_phase collect "Refreshing client inventory..."
+      obs_mac_refresh_progress refresh 92 \
+        "Refreshing client inventory..."
+      _ow_generation="$OBS_CR"
       if obs_collection_run; then
-    obs_complete_generation collection "$_ow_generation" || return 2
-    obs_mac_refresh_progress finish 97 \
-      "Client inventory refreshed; finishing..."
+        obs_complete_generation collection "$_ow_generation" || return 2
+        _ow_completed_collection="$_ow_generation"
+        obs_mac_refresh_progress finish 97 \
+          "Client inventory refreshed; finishing..."
       else
         obs_record_fault collection "$_ow_generation"
         obs_collection_failure_notice "$_ow_generation"
@@ -690,6 +815,28 @@ obs_run() {
     fi
   done
   return 0
+}
+
+obs_wait_settled() {
+  local _ows_snapshot="$1" _ows_collection="$2" _ows_run_rc="$3" _ows_worker
+  obs_state_load
+  [ "$OBS_SC" -ge "$_ows_snapshot" ] && [ "$OBS_CC" -ge "$_ows_collection" ] || return 74
+  _ows_worker=$(merv_owner_lock_state "$OBS_WORKER_LOCK" 2>/dev/null || printf 'unknown')
+  case "$_ows_worker" in
+    live|incomplete-grace) return 74 ;;
+    incomplete-expired|incomplete-unknown|malformed|unknown) return 2 ;;
+  esac
+  if obs_worker_result_read; then
+    if [ "$_ows_worker" = absent ] && [ "$OBS_WR_SC" -ge "$_ows_snapshot" ] &&
+       [ "$OBS_WR_CC" -ge "$_ows_collection" ] &&
+       { [ "$OBS_WR_STATUS" = ok ] || [ "$_ows_snapshot:$_ows_collection" != 0:0 ]; }; then
+      return 0
+    fi
+  elif [ "$_ows_worker:$_ows_run_rc:$_ows_snapshot:$_ows_collection" = absent:0:0:0 ]; then
+    return 0
+  fi
+  # Data was published, but no settled result covers the requested range.
+  return 2
 }
 
 obs_run_wait() {
@@ -704,20 +851,23 @@ obs_run_wait() {
   _orw_collection_target="$OBS_CR"
   while :; do
     if [ "$_orw_was_deferred" -eq 1 ]; then
-      MERV_OBS_WAIT_RETRY=1 "$0" run
+      MERV_OBS_WAIT_RETRY=1 MERV_OBS_WAIT_CONTENTION_RC=1 "$0" run
     else
-      "$0" run
+      MERV_OBS_WAIT_CONTENTION_RC=1 "$0" run
     fi
     _orw_rc=$?
     case "$_orw_rc" in
       0) ;;
+      74) ;;
       75) _orw_was_deferred=1 ;;
       *) return "$_orw_rc" ;;
     esac
-    obs_state_load
-    if [ "$OBS_SC" -ge "$_orw_snapshot_target" ] &&
-       [ "$OBS_CC" -ge "$_orw_collection_target" ]; then
-      return 0
+    if obs_lock_acquire "$OBS_REQUEST_LOCK" 0; then
+      _orw_read_nonce="$OBS_LOCK_NONCE"
+      obs_wait_settled "$_orw_snapshot_target" "$_orw_collection_target" "$_orw_rc"
+      _orw_settled_rc=$?
+      obs_lock_release "$OBS_REQUEST_LOCK" "$_orw_read_nonce" || return 2
+      [ "$_orw_settled_rc" -eq 74 ] || return "$_orw_settled_rc"
     fi
     # Do not interrupt a snapshot or collection that has already started,
     # but account retries against real elapsed time so slow calls cannot reset
@@ -765,6 +915,7 @@ obs_status() {
   printf 'collection requested=%s completed=%s pending=%s\n' \
     "$OBS_CR" "$OBS_CC" "$((OBS_CR - OBS_CC))"
   if [ -d "$OBS_WORKER_LOCK" ]; then printf 'worker=active\n'; else printf 'worker=idle\n'; fi
+  if obs_worker_result_read; then printf 'worker_result=%s\n' "$OBS_WR_STATUS"; fi
 }
 
 obs_init
