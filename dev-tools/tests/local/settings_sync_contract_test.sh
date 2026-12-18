@@ -125,8 +125,8 @@ run_contract_tests() {
     assert_eq "RT-AX86U" "$(json_get_hw_value MODEL "" "$OUT_SETTINGS")" "$_prefix: Preserved Hardware MODEL"
     assert_eq "4" "$(json_get_hw_value MAX_ETH_PORTS "" "$OUT_SETTINGS")" "$_prefix: Preserved Hardware MAX_ETH_PORTS"
 
-    assert_eq "1" "$(json_get_flag TRUNK1 0 "$OUT_SETTINGS")" "$_prefix: TRUNK1 auto-injected"
-    assert_eq "10,20" "$(json_get_flag TAGGED_TRUNK1 "" "$OUT_SETTINGS")" "$_prefix: TAGGED_TRUNK1 populated"
+    assert_eq "0" "$(json_get_flag TRUNK1 unknown "$OUT_SETTINGS")" "$_prefix: legacy flat TRUNK1 reset"
+    assert_eq "none" "$(json_get_flag TAGGED_TRUNK1 "" "$OUT_SETTINGS")" "$_prefix: legacy flat tagged list reset"
 
     # Test 2: Main router has no trunks enabled -> node trunks reset to 0
     _no_trunk_main="$TEST_ROOT/no_trunk_main.json"

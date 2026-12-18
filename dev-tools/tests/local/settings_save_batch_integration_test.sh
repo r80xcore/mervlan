@@ -280,6 +280,7 @@ vlanmgr_HEAL_CRON_MINUTES 30
 EOF
 run_save "$E2" tok_gen1 || fail "node-relevant Save #1 failed"
 [ "$(json_get_section_value General HEAL_CRON_MINUTES "$S2")" = "30" ] || fail "Heal interval is not in General"
+[ "$(json_get_section_value General HTML_CLIENT_REFRESH_MINUTES "$S2")" = "10" ] || fail "unrelated Save changed the client refresh interval"
 grep -q '^generation=1$' "$E2/state/settings_reconcile.state" || fail "expected reconcile generation=1"
 grep -q '^status=pending$' "$E2/state/settings_reconcile.state" || fail "expected reconcile status=pending"
 grep -q '"node_sync":"pending","node_sync_generation":"1"' "$E2/tmp/action_ack/tok_gen1.json" || fail "ack missing generation 1 pending"
@@ -402,9 +403,15 @@ run_save "$E4" tok_mig || fail "missing General + WAN_Native migration failed"
 json_validate_file "$S4" || fail "migrated settings invalid JSON"
 [ "$(json_get_section_value General AUTO_SYNC_SETTINGS "$S4")" = "0" ] || fail "General.AUTO_SYNC_SETTINGS missing after migration"
 [ "$(json_get_section_value General BOOT_RC_TIMEOUT "$S4")" = "45" ] || fail "General.BOOT_RC_TIMEOUT default missing after migration"
+[ "$(json_get_section_value General HTML_CLIENT_REFRESH_MINUTES "$S4")" = "0" ] || fail "client refresh must default to OFF after migration"
 [ "$(json_get_section2_value VLAN WAN_Native WAN_NATIVE_MAIN "$S4")" = "42" ] || fail "VLAN.WAN_Native.WAN_NATIVE_MAIN missing after migration"
 [ "$(json_get_section2_value VLAN WAN_Native MAIN_ASUS_IP "$S4")" = "none" ] || fail "VLAN.WAN_Native.MAIN_ASUS_IP default missing after migration"
 [ "$(json_get_section2_value VLAN WAN_Native PERSISTENT_DEBUG_LOGGING "$S4")" = "0" ] || fail "VLAN.WAN_Native.PERSISTENT_DEBUG_LOGGING default missing"
+
+printf '%s\n' '{' '  "HTML_CLIENT_REFRESH_MINUTES": "30"' '}' > "$S4"
+printf 'header v1\nvlanmgr_SAVE_SCOPE normal\nvlanmgr_AUTO_SYNC_SETTINGS 0\n' > "$E4/custom_settings.txt"
+run_save "$E4" tok_flat_refresh || fail "legacy client refresh migration failed"
+[ "$(json_get_section_value General HTML_CLIENT_REFRESH_MINUTES "$S4")" = "30" ] || fail "migration changed the saved client refresh interval"
 
 # Existing WAN_Native subsection lacking MAIN_WAN_NATIVE_IP/MAIN_ASUS_IP/PERSISTENT_DEBUG_LOGGING
 cat > "$S4" <<'EOF'

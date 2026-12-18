@@ -271,7 +271,7 @@ run_retirement() {
   PATH="$CASE/bin:$PATH" VAR_SETTINGS_LOADED=1 LOCKDIR="$CASE/locks" TMPDIR="$CASE/tmp" \
     LOGDIR="$CASE/logs" LOGROOT="$CASE/logs" LOG_SYSLOG=0 MERV_STATE_ROOT="$CASE/state" \
     MERV_DHCP_HOLD_STATE_ROOT="$CASE/locks/dhcp_hold" MERV_DHCP_HOLD_CHAIN=MERV_DHCP_HOLD \
-    REPAIR="$BASE/functions/mervlan_boot_wrap.sh" REPAIR_TEST_SHELL=$1 run_repair retire-abandoned-handoff "$parent_run"
+    REPAIR="$BASE/functions/mervlan_boot_wrap.sh" REPAIR_TEST_SHELL=$1 run_repair retire-abandoned-handoff "${2:-$parent_run}"
 }
 for shell in dash busybox; do
   cp "$CASE/publishing" "$transaction/journal"
@@ -338,9 +338,38 @@ for shell in dash busybox; do
   [ "$#" -eq 1 ] && cmp -s "$CASE/abandoned" "$1" && [ ! -e "$CASE/locks/merv_boot_shield.handoff" ] ||
     fail "$shell retirement did not preserve the exact handoff"
   mv "$1" "$CASE/$shell-retired"
+  for var_parent in boot-1704067245-412 boot-1704067245-24123; do
+    printf 'parent_run_id=%s\nhandoff_id=pending\nwatchdog_state=abandoned\n' "$var_parent" >"$CASE/abandoned-$var_parent"
+    cp "$CASE/publishing" "$transaction/journal"
+    cp -p "$REMOTE/functions/update_mervlan.sh" "$BASE/functions/update_mervlan.sh"
+    { cat "$CASE/abandoned-$var_parent"; printf '\n'; } >"$CASE/locks/merv_boot_shield.handoff"
+    if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+      fail "$shell Recovery admitted trailing-newline abandoned handoff for $var_parent"
+    fi
+    printf 'parent_run_id=%s\nhandoff_id=pending\nwatchdog_state=abandoned' "$var_parent" >"$CASE/locks/merv_boot_shield.handoff"
+    if REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}"; then
+      fail "$shell Recovery admitted missing-newline abandoned handoff for $var_parent"
+    fi
+    cp "$CASE/abandoned-$var_parent" "$CASE/locks/merv_boot_shield.handoff"
+    REPAIR="$transaction/recover.sh" REPAIR_TEST_SHELL=$shell run_repair recover "${transaction##*/}" ||
+      { cat "$CASE/out"; fail "$shell Recovery rejected valid variable-length abandoned handoff $var_parent"; }
+    cmp -s "$CASE/abandoned-$var_parent" "$CASE/locks/merv_boot_shield.handoff" ||
+      fail "$shell Recovery altered variable-length abandoned handoff $var_parent"
+    printf 'parent_run_id=%s\nhandoff_id=pending\nwatchdog_state=abandoned' "$var_parent" >"$CASE/locks/merv_boot_shield.handoff"
+    if run_retirement "$shell" "$var_parent"; then
+      fail "$shell production handoff retirement accepted missing-newline $var_parent"
+    fi
+    cp "$CASE/abandoned-$var_parent" "$CASE/locks/merv_boot_shield.handoff"
+    run_retirement "$shell" "$var_parent" ||
+      { cat "$CASE/out"; fail "$shell production handoff retirement rejected valid $var_parent"; }
+    set -- "$CASE/locks/merv_boot_shield.handoff.retired."*
+    [ "$#" -eq 1 ] && cmp -s "$CASE/abandoned-$var_parent" "$1" && [ ! -e "$CASE/locks/merv_boot_shield.handoff" ] ||
+      fail "$shell variable-length retirement did not preserve exact $var_parent"
+    mv "$1" "$CASE/$shell-retired-$var_parent"
+  done
 done
 pass 'persistent Recovery refuses DHCP Hold and restores files with installed libraries unavailable under Dash and BusyBox'
-pass 'stale publications fail closed and the production boot wrapper retires the exact abandoned handoff after Repair settlement'
+pass 'stale publications fail closed and the production boot wrapper retires exact abandoned handoffs (3-, 4-, and 5-digit PIDs) after Repair settlement'
 
 # Use the existing isolated ebtables backend with production DHCP lease and
 # settlement functions. Keep its command log to detect even transient writes.

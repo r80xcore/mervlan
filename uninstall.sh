@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: uninstall.sh || version: 0.52                      #
+#                   - File: uninstall.sh || version: 0.53                      #
 # ============================================================================ #
 # - Purpose:    Disable the MerVLAN addon and clean up necessary files.        #
 #                                                                              #
@@ -1053,46 +1053,31 @@ if [ "$ACTION" = "full" ]; then
 fi
 
 # Reinstall is an internal public/runtime reprovisioning mode.  Its caller owns
-# the explicit old-template teardown and target-template reconciliation.  Keep
-# normal/full uninstall behavior untouched, but do not introduce a second
-# hidden service or node teardown while merely rebuilding /www.
+# the explicit old-template teardown and target-template reconciliation.
 if [ "$ACTION" != "reinstall" ]; then
-    # Ensure cron job is removed before continuing cleanup
-    if [ -x "$BOOT_SCRIPT" ]; then
-        logger -t "$LOGTAG" "Pre-uninstall: disabling cron job"
-        if ! sh "$BOOT_SCRIPT" crondisable >/dev/null 2>&1; then
-            logger -t "$LOGTAG" "WARNING: mervlan_boot.sh crondisable failed pre-uninstall"
-        fi
-    else
-        logger -t "$LOGTAG" "WARNING: mervlan_boot.sh missing; cannot disable cron job"
+    if [ ! -f "$BOOT_SCRIPT" ]; then
+        echo "[uninstall] ERROR: mervlan_boot.sh missing; cannot remove local service hooks safely" >&2
+        exit 1
     fi
 
-# ============================================================================ #
-# PRE-UNINSTALL HOOK DISABLE — Stop MerVLAN services before file removal      #
-# ============================================================================ #
+    logger -t "$LOGTAG" "Pre-uninstall: disabling cron job"
+    if ! sh "$BOOT_SCRIPT" crondisable >/dev/null 2>&1; then
+        logger -t "$LOGTAG" "WARNING: mervlan_boot.sh crondisable failed pre-uninstall"
+    fi
 
-# Disable router and node hooks first so MerVLAN stops executing during cleanup
-    if has_configured_nodes && ssh_keys_effectively_installed; then
-        # Only attempt teardown when the boot helper script is available
-        if [ -x "$BOOT_SCRIPT" ]; then
-            logger -t "$LOGTAG" "Pre-uninstall: disabling hooks locally and on nodes"
-            if [ "$ACTION" = "full" ]; then
-                if ! MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" disable >/dev/null 2>&1; then
-                    logger -t "$LOGTAG" "WARNING: mervlan_boot.sh local disable failed pre-uninstall"
-                fi
-            elif ! sh "$BOOT_SCRIPT" disable >/dev/null 2>&1; then
-                logger -t "$LOGTAG" "WARNING: mervlan_boot.sh disable failed pre-uninstall"
-            fi
-            if [ "$ACTION" != "full" ] && ! sh "$BOOT_SCRIPT" nodedisable >/dev/null 2>&1; then
-                logger -t "$LOGTAG" "WARNING: mervlan_boot.sh nodedisable failed pre-uninstall"
-            fi
-        else
-            # Warn when teardown is impossible because the helper script is missing
-            logger -t "$LOGTAG" "WARNING: mervlan_boot.sh missing; cannot pre-disable hooks"
+    # Standard uninstall also disables boot on eligible nodes. Fall back to
+    # local-only disable if the fleet preflight prevents that action.
+    if [ "$ACTION" = "full" ] || ! has_configured_nodes || ! ssh_keys_effectively_installed ||
+       ! sh "$BOOT_SCRIPT" disable >/dev/null 2>&1; then
+        if ! MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" disable >/dev/null 2>&1; then
+            echo "[uninstall] ERROR: local boot disable failed; addon files retained" >&2
+            exit 1
         fi
-    else
-        # No remote cleanup needed when nodes are absent or SSH keys were not set up
-        logger -t "$LOGTAG" "Pre-uninstall: no eligible nodes detected or SSH keys not installed"
+    fi
+    if [ "$ACTION" != "full" ] &&
+       ! grep -Eq '"BOOT_ENABLED"[[:space:]]*:[[:space:]]*"0"' "$SETTINGS_FILE" 2>/dev/null; then
+        echo "[uninstall] ERROR: could not verify BOOT_ENABLED=0; addon files retained" >&2
+        exit 1
     fi
 else
     logger -t "$LOGTAG" "Reinstall mode: preserving service, node, and cron state during public cleanup"
@@ -1172,16 +1157,27 @@ rm -rf /www/user/merlin_vlan_manager 2>/dev/null || :
 # Reinstall only rebuilds public/runtime publication; its caller owns hooks.
 UNINSTALL_HOOKS_OK=1
 if [ "$ACTION" != "reinstall" ]; then
-    if [ -x "$MERV_BASE/functions/mervlan_boot.sh" ]; then
-        echo "[uninstall] Removing service-event hooks"
+    if [ -f "$BOOT_SCRIPT" ]; then
+        echo "[uninstall] Removing local service hooks"
         _uninstall_hook_log="${TMPDIR:-/tmp}/mervlan-uninstall-hooks.$$"
-        if MERV_SKIP_NODE_SYNC=1 sh "$MERV_BASE/functions/mervlan_boot.sh" setupdisable >"$_uninstall_hook_log" 2>&1; then
-            if grep -q '/jffs/addons/mervlan/functions/service-event-handler.sh' /jffs/scripts/service-event 2>/dev/null ||
-               grep -q '/jffs/addons/mervlan/functions/mervlan_boot_wrap.sh install' /jffs/scripts/services-start 2>/dev/null; then
-                echo "[uninstall] ERROR: MerVLAN hook content remains after setupdisable" >&2
-                UNINSTALL_HOOKS_OK=0
-            else
-                echo "[uninstall] Service-event hooks removed"
+        if MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" setupdisable >"$_uninstall_hook_log" 2>&1; then
+            for _uninstall_hook in /jffs/scripts/service-event /jffs/scripts/services-start; do
+                [ -e "$_uninstall_hook" ] || [ -L "$_uninstall_hook" ] || continue
+                _uninstall_hook_rc=2
+                if [ -f "$_uninstall_hook" ]; then
+                    _uninstall_hook_rc=0
+                    grep -Fq -e '### >>> MERVLAN START:' -e '### <<< MERVLAN END:' \
+                        -e "$MERV_BASE/functions/service-event-handler.sh" \
+                        -e "$MERV_BASE/functions/mervlan_boot_wrap.sh" "$_uninstall_hook" 2>/dev/null ||
+                        _uninstall_hook_rc=$?
+                fi
+                if [ "$_uninstall_hook_rc" -ne 1 ]; then
+                    echo "[uninstall] ERROR: could not verify MerVLAN hook removal in $_uninstall_hook" >&2
+                    UNINSTALL_HOOKS_OK=0
+                fi
+            done
+            if [ "$UNINSTALL_HOOKS_OK" = "1" ]; then
+                echo "[uninstall] Local service hooks removed"
             fi
         else
             echo "[uninstall] ERROR: setupdisable failed" >&2
@@ -1196,14 +1192,16 @@ if [ "$ACTION" != "reinstall" ]; then
             echo "[uninstall] Removing hooks from $node_count configured node(s)"
             if [ "$ACTION" = "full" ]; then
                 echo "[uninstall] Node files were removed during the verified remote cleanup"
-            elif sh "$MERV_BASE/functions/mervlan_boot.sh" nodedisable >/dev/null 2>&1; then
+            elif ! ssh_keys_effectively_installed; then
+                echo "[uninstall] WARNING: Node hooks were not removed because SSH keys were not installed" >&2
+            elif sh "$BOOT_SCRIPT" nodedisable >/dev/null 2>&1; then
                 echo "[uninstall] Node hooks removed successfully"
             else
                 echo "[uninstall] WARNING: Some node cleanup operations may have failed" >&2
             fi
         fi
     else
-        echo "[uninstall] ERROR: mervlan_boot.sh not executable or missing; cannot remove service hooks safely" >&2
+        echo "[uninstall] ERROR: mervlan_boot.sh missing; cannot remove service hooks safely" >&2
         UNINSTALL_HOOKS_OK=0
     fi
     if [ "$UNINSTALL_HOOKS_OK" != "1" ]; then

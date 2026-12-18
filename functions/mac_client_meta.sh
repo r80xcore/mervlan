@@ -327,8 +327,9 @@ if [ "$META_LOCK_ACQUIRED" -eq 1 ]; then
   fi
 fi
 
-# Rebuild through the one generation coordinator. Foreground execution ensures
-# the freshly-published JSON satisfies the UI freshness poll.
+# Rebuild through the one generation coordinator. Waiting for this request's
+# own collection generation ensures the freshly-published JSON reflects the
+# saved metadata even if another observation worker was already running.
 _collect=skip
 case "$_shield_reload" in
   ok|staged)
@@ -336,20 +337,28 @@ case "$_shield_reload" in
   ;;
 esac
 if { [ "$_shield_reload" = "ok" ] || [ "$_shield_reload" = "staged" ]; } && \
-   [ -x "$MERV_BASE/functions/post_apply_worker.sh" ]; then
-  if MERV_OBS_NO_AUTOSTART=1 sh "$MERV_BASE/functions/post_apply_worker.sh" \
-       request collect >/dev/null 2>&1 &&
-     sh "$MERV_BASE/functions/post_apply_worker.sh" run >/dev/null 2>&1; then
+   [ -f "$MERV_BASE/functions/post_apply_worker.sh" ]; then
+  _collect_rc=0
+  MERV_OBS_NO_AUTOSTART=1 sh "$MERV_BASE/functions/post_apply_worker.sh" \
+    request-wait "${MERV_OBS_AUTOSTART_WAIT_SEC:-120}" collect >/dev/null 2>&1 || _collect_rc=$?
+  if [ "$_collect_rc" -eq 0 ]; then
     _collect=ok
     merv_action_progress_update complete 1 1 98 "Finalizing client metadata..."
+  elif [ "$_collect_rc" -eq 75 ]; then
+    _collect=deferred
+    warn -c cli,vlan "Client Metadata: coordinated refresh deferred while router work is active; generation remains pending"
   else
     _collect=failed
-    warn -c cli,vlan "Client Metadata: coordinated refresh failed; generation remains pending"
+    warn -c cli,vlan "Client Metadata: coordinated refresh failed (rc=$_collect_rc); generation remains pending"
   fi
 fi
 
 # Consolidated one-line summary for quick log scanning.
 info -c cli,vlan "Client Metadata summary: overrides_written=${_ovr_count:-0} names_written=${_name_count:-0} shield_reload=${_shield_reload:-skip} nodes_pushed=${_nodes_pushed:-0} collect_triggered=${_collect:-skip}"
+if [ "$_collect" = "deferred" ]; then
+  merv_action_progress_fail "Client metadata saved, but client inventory refresh was deferred while router work is active"
+  exit 75
+fi
 if [ "$_collect" = "failed" ]; then
   merv_action_progress_fail "Client metadata saved, but client inventory refresh failed"
   exit 2

@@ -570,8 +570,8 @@ n1set="$C1/nodes/node1/jffs/addons/mervlan/settings/settings.json"
 grep -q '"IS_NODE"[[:space:]]*:[[:space:]]*"1"' "$n1set" || fail 'case1: missing IS_NODE=1'
 grep -q '"NODE_ID"[[:space:]]*:[[:space:]]*"1"' "$n1set" || fail 'case1: missing NODE_ID=1'
 grep -q '"MODEL"[[:space:]]*:[[:space:]]*"ZenWiFi_XT8_NODE1"' "$n1set" || fail 'case1: lost NODE1 Hardware'
-grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"1"' "$n1set" || fail 'case1: missing TRUNK1=1'
-grep -q '"TAGGED_TRUNK1"[[:space:]]*:[[:space:]]*"10,20"' "$n1set" || fail 'case1: missing TAGGED_TRUNK1'
+grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"0"' "$n1set" || fail 'case1: missing disabled TRUNK1'
+grep -q '"TAGGED_TRUNK1"[[:space:]]*:[[:space:]]*"none"' "$n1set" || fail 'case1: missing TAGGED_TRUNK1'
 assert_eq 600 "$(stat -c %a "$n1set")" 'case1: active settings mode'
 [ -L "$pub1" ] || fail 'case1: public settings symlink was replaced'
 assert_eq "$link_inode" "$(stat -c %i "$pub1")" 'case1: public symlink inode preserved'
@@ -839,7 +839,7 @@ C7B="$ROOT/case7b_saved_dry_run_control_plane"
 setup_case_env "$C7B" 1 "$TRUST_1NODE" 0 yes symlink
 run_sync_case "$C7B" "" "*" --settings-only || fail 'case7b: control-plane settings-only sync failed'
 assert_eq 5 "$(grep -c '^auth|' "$C7B/db.log")" 'case7b: saved DRY_RUN=yes still runs 5-session control-plane sync'
-grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"1"' "$C7B/nodes/node1/jffs/addons/mervlan/settings/settings.json" || fail 'case7b: settings not synchronized'
+grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"0"' "$C7B/nodes/node1/jffs/addons/mervlan/settings/settings.json" || fail 'case7b: settings not synchronized'
 assert_no_workspace_leaks "$C7B" 'case7b'
 pass 'case7b-saved-dry-run-control-plane'
 
@@ -858,7 +858,7 @@ assert_eq 0 "$(grep -c "^auth|${NODE2_ASUS}|activate_settings_only$" "$C8/db.log
 assert_eq 1 "$(grep -c "^auth|${NODE2_ASUS}|cleanup_remote_stage$" "$C8/db.log")" 'case8: NODE2 failed stage cleaned'
 grep -q '"NODE_ID"[[:space:]]*:[[:space:]]*"1"' "$C8/nodes/node1/jffs/addons/mervlan/settings/settings.json" || fail 'case8: NODE1 identity'
 grep -q '"MODEL"[[:space:]]*:[[:space:]]*"ZenWiFi_XT8_NODE1"' "$C8/nodes/node1/jffs/addons/mervlan/settings/settings.json" || fail 'case8: NODE1 hardware'
-grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"1"' "$C8/nodes/node1/jffs/addons/mervlan/settings/settings.json" || fail 'case8: NODE1 payload'
+grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"0"' "$C8/nodes/node1/jffs/addons/mervlan/settings/settings.json" || fail 'case8: NODE1 payload'
 cmp -s "$C8/node2.before" "$C8/nodes/node2/jffs/addons/mervlan/settings/settings.json" || fail 'case8: NODE2 live settings modified'
 if ls -d "$C8/nodes/node1/jffs/addons/mervlan_backups"/.mervlan.new.* "$C8/nodes/node2/jffs/addons/mervlan_backups"/.mervlan.new.* >/dev/null 2>&1; then
     fail 'case8: leftover stage on NODE1 or NODE2'
@@ -882,7 +882,7 @@ n9set="$C9/nodes/node1/jffs/addons/mervlan/settings/settings.json"
 grep -q '"IS_NODE"[[:space:]]*:[[:space:]]*"1"' "$n9set" || fail 'case9: full sync IS_NODE'
 grep -q '"NODE_ID"[[:space:]]*:[[:space:]]*"1"' "$n9set" || fail 'case9: full sync NODE_ID'
 grep -q '"MODEL"[[:space:]]*:[[:space:]]*"ZenWiFi_XT8_NODE1"' "$n9set" || fail 'case9: full sync NODE1 hardware'
-grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"1"' "$n9set" || fail 'case9: full sync TRUNK1'
+grep -q '"TRUNK1"[[:space:]]*:[[:space:]]*"0"' "$n9set" || fail 'case9: full sync TRUNK1'
 assert_eq 755 "$(stat -c %a "$C9/nodes/node1/jffs/addons/mervlan/functions/mervlan_manager.sh")" 'case9: full sync executable mode'
 assert_eq 644 "$(stat -c %a "$C9/nodes/node1/jffs/addons/mervlan/settings/lib_json.sh")" 'case9: full sync library mode'
 node_cleaner="$C9/nodes/node1/jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh"

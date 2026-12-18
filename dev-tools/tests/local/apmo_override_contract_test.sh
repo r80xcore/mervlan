@@ -129,6 +129,11 @@ grep -Fq 'If it is disabled, run <strong>Sync Nodes</strong> manually after savi
 REFRESH_FN=$(sed -n '/async function refreshHwProfile/,/async function checkForUpdates/p' "$MERV_BASE/www/index.html")
 printf '%s\n' "$REFRESH_FN" | grep -q 'prepareAdvancedOverrideLoadingLayer();' || \
     fail "HW profile refresh does not align its APMO loading layer"
+printf '%s\n' "$REFRESH_FN" | grep -q 'progressBacked: false' || \
+    fail "HW profile refresh must disable backend progress polling"
+if printf '%s\n' "$REFRESH_FN" | grep -q 'progressBacked: true'; then
+    fail "HW profile refresh still enables unused backend progress polling"
+fi
 printf '%s\n' "$REFRESH_FN" | awk '/await loadSettings\(\);/ { loaded = NR } /refreshOpenAdvancedOverrideModalFromCache\(\);/ { refreshed = NR } END { exit !(loaded && refreshed && loaded < refreshed) }' || \
     fail "HW profile refresh does not rehydrate the open APMO editor"
 if printf '%s\n' "$REFRESH_FN" | grep -q 'hideAdvancedOverrideModal();'; then

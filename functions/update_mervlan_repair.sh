@@ -648,7 +648,7 @@ admission_owners() {
 abandoned_boot_handoff() {
   local path="$1" line run epoch pid size
   regular "$path" && [ -r "$path" ] || return 1
-  size=$(wc -c <"$path") && [ "$size" -eq 79 ] || return 1
+  size=$(wc -c <"$path") && [ "$size" -ge 67 ] && [ "$size" -le 128 ] || return 1
   IFS= read -r line <"$path" || return 1
   case "$line" in parent_run_id=boot-*-*) ;; *) return 1 ;; esac
   run=${line#parent_run_id=boot-}

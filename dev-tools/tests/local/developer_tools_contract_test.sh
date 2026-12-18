@@ -31,9 +31,9 @@ trap cleanup EXIT HUP INT TERM
 # Developer Tools is a strict development-build gate on both sides of the
 # transport.  A stable/release marker must not expose or authorize the modal.
 index_version=$(sed -n 's/^[[:space:]]*<!--[[:space:]]*index\.html version="\([^"]*\)"[[:space:]]*-->[[:space:]]*$/\1/p' "$UI" | head -n 1 | tr -d '\r\n')
-[ "$index_version" = "0.53.29-dev" ] || fail "unexpected installed index marker: ${index_version:-missing}"
+[ "$index_version" = "0.53.30-dev" ] || fail "unexpected installed index marker: ${index_version:-missing}"
 changelog_version=$(sed -n '1{s/^[[:space:]]*mervlan[[:space:]]*v\([^[:space:]]*\).*/\1/p;q;}' "$CHANGELOG" | tr -d '\r\n')
-[ "$changelog_version" = "0.53.29-dev" ] || fail "unexpected changelog version: ${changelog_version:-missing}"
+[ "$changelog_version" = "0.53.30-dev" ] || fail "unexpected changelog version: ${changelog_version:-missing}"
 require "$ROOT/functions/update_mervlan.sh" 'update_html_version()' 'updater index-version source missing'
 require "$ROOT/functions/update_mervlan.sh" 'update_changelog_version()' 'updater changelog-version source missing'
 require "$UI" 'version.endsWith("-dev")' 'frontend dev gate missing'

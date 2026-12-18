@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # ============================================================================ #
-#            - File: mervlan_selftest.sh || version="0.72.10"                #
+#            - File: mervlan_selftest.sh || version="0.72.11"                #
 # ============================================================================ #
 # Isolated MerVLAN protocol tests. Mutating tests use a fake-ebtables backend
 # and a state root beneath /tmp/mervlan_tmp/selftest.<run-id>.
@@ -3147,7 +3147,7 @@ test_client_refresh_contract() {
   # persisted key plus the UI's shipped default rather than requiring a live
   # router to still use that default.
   grep -q '"HTML_CLIENT_REFRESH_MINUTES"' "$_tcr_settings" &&
-    grep -q 'HTML_CLIENT_REFRESH_MINUTES: "30"' "$_tcr_html" &&
+    grep -q 'CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES = 0;' "$_tcr_html" &&
     grep -q 'clientAutoRefreshCooldownMs' "$_tcr_html" &&
     grep -q 'clientGeneratedMs(snapshot)' "$_tcr_html" &&
     grep -q 'CLIENTS_AUTO_REFRESH_MINUTES_MAX = 1440' "$_tcr_html" &&

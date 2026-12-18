@@ -2,7 +2,7 @@
 <html>
 
 <head>
-  <!-- index.html version="0.53.29-dev" -->
+  <!-- index.html version="0.53.30" -->
   <meta charset="utf-8" />
   <title>MerVLAN Manager</title>
   <link rel="stylesheet" href="vlan_form_style.css" />
@@ -2142,13 +2142,13 @@
         flex-direction: column;
       }
 
-      #serviceSettingsModal > .modal__header,
-      #serviceSettingsModal > .svc-settings-feedback,
-      #serviceSettingsModal > .modal__actions {
+      #serviceSettingsModal>.modal__header,
+      #serviceSettingsModal>.svc-settings-feedback,
+      #serviceSettingsModal>.modal__actions {
         flex: none;
       }
 
-      #serviceSettingsModal > .svc-settings-scroll {
+      #serviceSettingsModal>.svc-settings-scroll {
         flex: 1 1 0;
         min-height: 0;
         margin-bottom: 0;
@@ -2496,8 +2496,8 @@
     <div id="serviceSettingsModal" class="modal" style="display:none;">
       <div class="modal__header">
         <h3 class="modal__title">Settings</h3>
-        <button type="button" class="svc-help-all" id="svcSettingsHelpAll"
-          onclick="setServiceSettingsHelp()">Show all help</button>
+        <button type="button" class="svc-help-all" id="svcSettingsHelpAll" onclick="setServiceSettingsHelp()">Show all
+          help</button>
         <button class="modal__close" onclick="closeServiceSettingsModal()">&#x2715;</button>
       </div>
       <div class="modal__body svc-settings-scroll">
@@ -2506,11 +2506,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Enable STP
-              <button type="button" class="svc-help-icon" aria-label="Help for Enable STP"
-                aria-expanded="false" aria-controls="svcToggleSTPHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Enable STP" aria-expanded="false"
+                aria-controls="svcToggleSTPHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleSTPHelp" hidden>Spanning Tree Protocol with deterministic bridge MACs</span>
+            <span class="svc-settings-hint" id="svcToggleSTPHelp" hidden>Spanning Tree Protocol with deterministic
+              bridge MACs</span>
           </div>
           <label class="merv-toggle" title="Enable or disable STP">
             <input type="checkbox" id="svcToggleSTP" onchange="markSvcSettingsDirty()">
@@ -2522,10 +2522,10 @@
           <div class="svc-settings-label">
             <span>Enable Native SSID (ENS)
               <button type="button" class="svc-help-icon" aria-label="Help for Enable Native SSID (ENS)"
-                aria-expanded="false" aria-controls="svcToggleENSHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+                aria-expanded="false" aria-controls="svcToggleENSHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleENSHelp" hidden>Tag native SSIDs. Off by default — may break tagging on some devices. Use
+            <span class="svc-settings-hint" id="svcToggleENSHelp" hidden>Tag native SSIDs. Off by default — may break
+              tagging on some devices. Use
               Guest SSIDs instead.</span>
           </div>
           <label class="merv-toggle" title="Enable or disable native SSID tagging">
@@ -2538,11 +2538,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Apply on Boot
-              <button type="button" class="svc-help-icon" aria-label="Help for Apply on Boot"
-                aria-expanded="false" aria-controls="svcToggleBootHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Apply on Boot" aria-expanded="false"
+                aria-controls="svcToggleBootHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleBootHelp" hidden>Run MerVLAN automatically at router startup and enable the cron health
+            <span class="svc-settings-hint" id="svcToggleBootHelp" hidden>Run MerVLAN automatically at router startup
+              and enable the cron health
               check</span>
           </div>
           <label class="merv-toggle" title="Enable or disable MerVLAN auto-start on boot">
@@ -2554,11 +2554,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Boot RC timeout
-              <button type="button" class="svc-help-icon" aria-label="Help for Boot RC timeout"
-                aria-expanded="false" aria-controls="svcBootRcTimeoutHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Boot RC timeout" aria-expanded="false"
+                aria-controls="svcBootRcTimeoutHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcBootRcTimeoutHelp" hidden>Maximum time for each ASUS network-settle check during boot. Set to 0 to disable.</span>
+            <span class="svc-settings-hint" id="svcBootRcTimeoutHelp" hidden>Maximum time for each ASUS network-settle
+              check during boot. Set to 0 to disable.</span>
           </div>
           <input id="svcBootRcTimeout" class="input_option" type="number" min="0" max="120" step="1"
             onchange="markSvcSettingsDirty()" title="0 disables boot RC admission; otherwise use 5 to 120 seconds">
@@ -2571,7 +2571,8 @@
                 aria-expanded="false" aria-controls="svcTogglePauseHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcTogglePauseHelp" hidden>Suspend router-triggered rebuilds during bulk ASUS WiFi changes to avoid
+            <span class="svc-settings-hint" id="svcTogglePauseHelp" hidden>Suspend router-triggered rebuilds during bulk
+              ASUS WiFi changes to avoid
               repeated rebuilds. Not needed for single changes. Disable to resume normal operation. If nodes are used,
               run a node sync whenever this setting is changed. Cleared automatically on reboot.</span>
           </div>
@@ -2588,11 +2589,15 @@
                 aria-expanded="false" aria-controls="svcHealCronSelectHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcHealCronSelectHelp" hidden>A longer interval means less frequent VLAN health checks, Shield restoration,
-              DHCP Hold reconciliation, deferred boot/node recovery, and client snapshots. Incomplete passes can retry on the next five-minute tick.
-              Event-driven Heal still runs as triggered, and automatic settings sync can still retry every five minutes.</span>
+            <span class="svc-settings-hint" id="svcHealCronSelectHelp" hidden>A longer interval means less frequent VLAN
+              health checks, Shield restoration,
+              DHCP Hold reconciliation, deferred boot/node recovery, and client snapshots. Incomplete passes can retry
+              on the next five-minute tick.
+              Event-driven Heal still runs as triggered, and automatic settings sync can still retry every five
+              minutes.</span>
           </div>
-          <select id="svcHealCronSelect" class="input_option" aria-label="Periodic Heal interval" onchange="markSvcSettingsDirty()">
+          <select id="svcHealCronSelect" class="input_option" aria-label="Periodic Heal interval"
+            onchange="markSvcSettingsDirty()">
             <option value="5">5 min</option>
             <option value="10">10 min</option>
             <option value="15">15 min</option>
@@ -2611,7 +2616,8 @@
                 aria-expanded="false" aria-controls="svcToggleAutoSyncHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleAutoSyncHelp" hidden>Keep node settings.json updated automatically on
+            <span class="svc-settings-hint" id="svcToggleAutoSyncHelp" hidden>Keep node settings.json updated
+              automatically on
               save. Requires configured nodes and SSH keys.</span>
             <span class="svc-settings-hint svc-settings-warning" id="svcToggleAutoSyncHint" role="status" hidden></span>
           </div>
@@ -2628,7 +2634,8 @@
                 aria-expanded="false" aria-controls="svcNodeParallelismSelectHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcNodeParallelismSelectHelp" hidden>Maximum number of node operations allowed at once (1–5). Serial trust
+            <span class="svc-settings-hint" id="svcNodeParallelismSelectHelp" hidden>Maximum number of node operations
+              allowed at once (1–5). Serial trust
               preflight remains enforced.</span>
           </div>
           <select id="svcNodeParallelismSelect" class="input_option" onchange="markSvcSettingsDirty()"
@@ -2649,7 +2656,8 @@
                 aria-expanded="false" aria-controls="svcClientRefreshSelectHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcClientRefreshSelectHelp" hidden>Refresh the VLAN client list in the background after loading the page. OFF
+            <span class="svc-settings-hint" id="svcClientRefreshSelectHelp" hidden>Refresh the VLAN client list in the
+              background after loading the page. OFF
               disables this completely.</span>
           </div>
           <select id="svcClientRefreshSelect" class="input_option" onchange="markSvcSettingsDirty()"
@@ -2667,11 +2675,11 @@
         <div class="svc-settings-row">
           <div class="svc-settings-label">
             <span>Dry Run
-              <button type="button" class="svc-help-icon" aria-label="Help for Dry Run"
-                aria-expanded="false" aria-controls="svcToggleDryRunHelp"
-                onclick="setServiceSettingsHelp(this)">i</button>
+              <button type="button" class="svc-help-icon" aria-label="Help for Dry Run" aria-expanded="false"
+                aria-controls="svcToggleDryRunHelp" onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleDryRunHelp" hidden>Simulate only — no changes applied to the router</span>
+            <span class="svc-settings-hint" id="svcToggleDryRunHelp" hidden>Simulate only — no changes applied to the
+              router</span>
           </div>
           <label class="merv-toggle" title="Enable or disable dry run mode">
             <input type="checkbox" id="svcToggleDryRun" onchange="markSvcSettingsDirty()">
@@ -2686,7 +2694,8 @@
                 aria-expanded="false" aria-controls="svcToggleExperimentalHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcToggleExperimentalHelp" hidden>Enable new features that may not be stable. A Save is performed
+            <span class="svc-settings-hint" id="svcToggleExperimentalHelp" hidden>Enable new features that may not be
+              stable. A Save is performed
               automatically when applying.</span>
           </div>
           <label class="merv-toggle" title="Enable or disable experimental features">
@@ -2702,7 +2711,8 @@
                 aria-expanded="false" aria-controls="svcTogglePersistentDebugHelp"
                 onclick="setServiceSettingsHelp(this)">i</button>
             </span>
-            <span class="svc-settings-hint" id="svcTogglePersistentDebugHelp" hidden>Troubleshooting only: writes selected, bounded lifecycle breadcrumbs to
+            <span class="svc-settings-hint" id="svcTogglePersistentDebugHelp" hidden>Troubleshooting only: writes
+              selected, bounded lifecycle breadcrumbs to
               JFFS. Leave OFF during normal use.</span>
           </div>
           <label class="merv-toggle" title="Enable bounded persistent WAN Native diagnostic logging">
@@ -3052,7 +3062,8 @@
           <p class="dev-tools-help">Temporarily disables the MAIN MAC Shield for troubleshooting. This removes an
             important VLAN safety layer and can allow clients to escape into br0 during faults or rebuilds. OFF lasts
             until reboot or until ON is pressed.</p>
-          <div id="devToolsMacShieldStatus" class="dev-tools-status" role="status" aria-live="polite">Status: Unknown</div>
+          <div id="devToolsMacShieldStatus" class="dev-tools-status" role="status" aria-live="polite">Status: Unknown
+          </div>
           <div class="dev-tools-toolbar">
             <button type="button" class="button_gen dev-tools-action" id="devToolsMacShieldOffBtn"
               onclick="runDeveloperMacShieldAction('macshieldoff')"
@@ -4099,7 +4110,9 @@
         flat.EXPERIMENTAL = stringOrDefault(general.EXPERIMENTAL, "0");
         flat.ENABLE_NATIVE_SSID = stringOrDefault(general.ENABLE_NATIVE_SSID, "0");
         flat.AUTO_SYNC_SETTINGS = stringOrDefault(general.AUTO_SYNC_SETTINGS, "1");
-        flat.HTML_CLIENT_REFRESH_MINUTES = stringOrDefault(general.HTML_CLIENT_REFRESH_MINUTES, "30");
+        flat.HTML_CLIENT_REFRESH_MINUTES = stringOrDefault(
+          general.HTML_CLIENT_REFRESH_MINUTES ?? data.HTML_CLIENT_REFRESH_MINUTES, "0"
+        );
         flat.NODE_PARALLELISM = stringOrDefault(general.NODE_PARALLELISM, "2");
         flat.BOOT_RC_TIMEOUT = stringOrDefault(general.BOOT_RC_TIMEOUT, "45");
         flat.HEAL_CRON_MINUTES = normalizeHealCronMinutes(general.HEAL_CRON_MINUTES);
@@ -4303,7 +4316,7 @@
             EXPERIMENTAL: "0",
             ENABLE_NATIVE_SSID: "0",
             AUTO_SYNC_SETTINGS: "1",
-            HTML_CLIENT_REFRESH_MINUTES: "30",
+            HTML_CLIENT_REFRESH_MINUTES: "0",
             NODE_PARALLELISM: "2",
             BOOT_RC_TIMEOUT: "45",
             HEAL_CRON_MINUTES: "5"
@@ -4361,7 +4374,7 @@
         );
         general.HTML_CLIENT_REFRESH_MINUTES = stringOrDefault(
           flat.HTML_CLIENT_REFRESH_MINUTES,
-          general.HTML_CLIENT_REFRESH_MINUTES ?? "30"
+          general.HTML_CLIENT_REFRESH_MINUTES ?? target.HTML_CLIENT_REFRESH_MINUTES ?? "0"
         );
         general.NODE_PARALLELISM = stringOrDefault(
           flat.NODE_PARALLELISM,
@@ -7685,15 +7698,15 @@
           const request = JSON.parse(window.sessionStorage.getItem(UPDATE_REQUEST_KEY));
           const baseline = request?.baselines?.vlan;
           if (request && typeof request.token === "string" && /^[0-9a-f]{12}$/.test(request.token) &&
-              validUpdateRef(request.ref) &&
-              ["main", "main_direct", "dev", "custom"].includes(request.channel) &&
-              ["off", "adaptive", "full"].includes(request.mode) &&
-              ["keep", "clear"].includes(request.logPolicy) &&
-              Number.isSafeInteger(request.startedAt) && request.startedAt > 0 &&
-              typeof request.canonical === "boolean" && (request.canonical || request.mode === "off") &&
-              (baseline === null || (baseline && typeof baseline.empty === "boolean" &&
-                  typeof baseline.first === "string" && baseline.first.length <= 512 &&
-                  typeof baseline.tail === "string" && baseline.tail.length <= 2048))) return request;
+            validUpdateRef(request.ref) &&
+            ["main", "main_direct", "dev", "custom"].includes(request.channel) &&
+            ["off", "adaptive", "full"].includes(request.mode) &&
+            ["keep", "clear"].includes(request.logPolicy) &&
+            Number.isSafeInteger(request.startedAt) && request.startedAt > 0 &&
+            typeof request.canonical === "boolean" && (request.canonical || request.mode === "off") &&
+            (baseline === null || (baseline && typeof baseline.empty === "boolean" &&
+              typeof baseline.first === "string" && baseline.first.length <= 512 &&
+              typeof baseline.tail === "string" && baseline.tail.length <= 2048))) return request;
         } catch (_) { }
         return null;
       }
@@ -7784,7 +7797,7 @@
           const undo = document.getElementById("updateUndoStatus");
           undo.textContent = outcome.undo === "available"
             ? "Undo Update is available on the Restore tab until the router reboots." +
-              (outcome.repaired ? " It restores the automatic backup taken after Repair, immediately before Update." : "")
+            (outcome.repaired ? " It restores the automatic backup taken after Repair, immediately before Update." : "")
             : outcome.undo === "unavailable"
               ? "The temporary Undo Update shortcut is unavailable."
               : "Undo Update status is unknown. Use Check Backups on the Restore tab to check.";
@@ -7858,9 +7871,9 @@
             const repair = await readUpdateFile("tmp/progress/" + repairToken + ".json", true);
             if (!current()) return;
             if (repair && repair.token === repairToken && repair.action === "updateref_repair" &&
-                repair.state === "running" && Number.isSafeInteger(progress.started_at) &&
-                Number.isSafeInteger(repair.started_at) && repair.started_at >= progress.started_at &&
-                typeof repair.message === "string" && repair.message) {
+              repair.state === "running" && Number.isSafeInteger(progress.started_at) &&
+              Number.isSafeInteger(repair.started_at) && repair.started_at >= progress.started_at &&
+              typeof repair.message === "string" && repair.message) {
               line.textContent = repair.message;
               if (repair.phase !== "SUCCESS") return;
               observer.repairCompletion = repair.message;
@@ -8285,6 +8298,7 @@
 
       /* ===== Client metadata (MAC shield override + display names) ===== */
       let CLIENT_META_EDIT = false;            // editor open/closed
+      let clientMetaSaveSequence = 0;
       let LAST_CLIENTS_DATA = null;            // last good annotated client JSON
       let CLIENTS_HIDE_INACTIVE = true;        // hide inactive/relayed/diagnostic rows by default
       const CLIENT_META_SAVE_DELAY_MS = 9000;  // button-disable window while save + apply run
@@ -8724,140 +8738,206 @@
       }
 
       async function saveClientMeta(btn) {
-        if (!requireAuthoritativeSettings('Save Client Metadata')) return false;
-        // Collect editor inputs into an override set + name map.
-        const overrides = new Set();
-        const names = new Map();
-        document.querySelectorAll('.cm-ovr-input').forEach(chk => {
-          const m = cmMacKey(chk.getAttribute('data-cm-ovr'));
-          if (chk.checked && cmIsValidMac(m)) overrides.add(m);
-        });
-        document.querySelectorAll('.cm-name-input').forEach(inp => {
-          const m = cmMacKey(inp.getAttribute('data-cm-name'));
-          const nm = cmSanitizeName(inp.value);
-          if (cmIsValidMac(m) && nm) names.set(m, nm);
-        });
+        return withActionLock('macclientmeta_vlanmgr', async () => {
+          let metadataLoadingTask = null;
+          const releaseLocalLock = () => {
+            if (!metadataLoadingTask && typeof releaseActionLock === 'function') {
+              releaseActionLock('macclientmeta_vlanmgr');
+            }
+          };
+          try {
+            if (!requireAuthoritativeSettings('Save Client Metadata')) {
+              releaseLocalLock();
+              return false;
+            }
+            // Collect editor inputs into an override set + name map.
+            const overrides = new Set();
+            const names = new Map();
+            document.querySelectorAll('.cm-ovr-input').forEach(chk => {
+              const m = cmMacKey(chk.getAttribute('data-cm-ovr'));
+              if (chk.checked && cmIsValidMac(m)) overrides.add(m);
+            });
+            document.querySelectorAll('.cm-name-input').forEach(inp => {
+              const m = cmMacKey(inp.getAttribute('data-cm-name'));
+              const nm = cmSanitizeName(inp.value);
+              if (cmIsValidMac(m) && nm) names.set(m, nm);
+            });
 
-        const overridesStr = cmSerializeOverrides(overrides);
-        const namesStr = cmSerializeNames(names);
+            const overridesStr = cmSerializeOverrides(overrides);
+            const namesStr = cmSerializeNames(names);
 
-        if (!(window.parent && typeof window.parent.MVM_save === 'function')) {
-          appendCliText('Save error: parent page handler not available.\n', { scroll: 'force' });
-          return;
-        }
+            if (!(window.parent && (typeof window.parent.MVM_saveAsync === 'function' || typeof window.parent.MVM_save === 'function'))) {
+              appendCliText('Save error: parent page handler not available.\n', { scroll: 'force' });
+              releaseLocalLock();
+              return false;
+            }
 
-        disableBtnTemporarily(btn, CLIENT_META_SAVE_DELAY_MS + 4000);
-        appendCliText('Saving client metadata...\n', { scroll: 'force' });
+            const merlinPayload = buildClientMetaPayloadForMerlin(overridesStr, namesStr);
+            const _cmPayloadStr = JSON.stringify(merlinPayload);
+            if (_cmPayloadStr.length > MERLIN_SAVE_PAYLOAD_LIMIT) {
+              appendCliText(`Error: Client metadata payload too large (${_cmPayloadStr.length}/${MERLIN_SAVE_PAYLOAD_LIMIT} bytes).\n`, { scroll: 'force' });
+              releaseLocalLock();
+              return false;
+            }
 
-        const merlinPayload = buildClientMetaPayloadForMerlin(overridesStr, namesStr);
-        const _cmPayloadStr = JSON.stringify(merlinPayload);
-        if (_cmPayloadStr.length > MERLIN_SAVE_PAYLOAD_LIMIT) {
-          appendCliText(`Error: Client metadata payload too large (${_cmPayloadStr.length}/${MERLIN_SAVE_PAYLOAD_LIMIT} bytes).\n`, { scroll: 'force' });
-          return;
-        }
+            if (typeof MerVLANLoading !== 'undefined') {
+              metadataLoadingTask = MerVLANLoading.start('macclientmeta_vlanmgr', 'Saving Client Metadata', {
+                progressBacked: true
+              });
+              if (!metadataLoadingTask) {
+                appendCliText('Another action is already in progress; client metadata save skipped.\n', { scroll: 'force' });
+                releaseLocalLock();
+                return false;
+              }
+              metadataLoadingTask.phase('Preparing client metadata...', 10);
+            }
 
-        let metadataLoadingTask = null;
-        if (typeof MerVLANLoading !== 'undefined') {
-          metadataLoadingTask = MerVLANLoading.start('macclientmeta_vlanmgr', 'Saving Client Metadata', {
-            progressBacked: true
-          });
-          if (metadataLoadingTask) metadataLoadingTask.phase('Preparing client metadata...', 10);
-        }
+            const saveSequence = ++clientMetaSaveSequence;
+            if (btn) holdActionButton('macclientmeta_vlanmgr', btn);
+            appendCliText(`Saving client metadata (${_cmPayloadStr.length} bytes)...\n`, { scroll: 'force' });
+            const saveRequestToken = createActionRequestToken();
+            const saveSubmission = submitCorrelatedSettingsSave(window.parent, merlinPayload, saveRequestToken, {
+              loading: false,
+              waitSec: 0,
+              skipRefresh: true,
+              minLoadingMs: 0
+            });
+            if (!saveSubmission.accepted) {
+              if (metadataLoadingTask) metadataLoadingTask.fail(saveSubmission.error || 'Client metadata could not be saved.');
+              else releaseLocalLock();
+              appendCliText('Client metadata save was rejected by the parent page.\n', { scroll: 'force' });
+              return false;
+            }
+            if (metadataLoadingTask) metadataLoadingTask.phase('Confirming metadata settings save...', 30);
 
-        appendCliText(`Saving client metadata (${_cmPayloadStr.length} bytes)...\n`, { scroll: 'force' });
-        const saveResult = (typeof window.parent.MVM_save_quiet === 'function')
-          ? window.parent.MVM_save_quiet(merlinPayload)
-          : window.parent.MVM_save(merlinPayload, { loading: false, waitSec: 0, skipRefresh: true, minLoadingMs: 0 });
-        if (saveResult === false) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata could not be saved.');
-          appendCliText('Client metadata save was rejected by the parent page.\n', { scroll: 'force' });
-          return;
-        }
-        if (metadataLoadingTask) metadataLoadingTask.phase('Saving metadata settings...', 30);
+            const saveAck = await waitForVerifiedActionResult(saveRequestToken, 'save_vlanmgr', { local_saved: '1' }, 120000);
+            const acknowledged = normalizeSettingsSaveAcknowledgement(saveAck);
+            if (!acknowledged.ok) {
+              const saveError = acknowledged.error || saveAck.message || 'Metadata settings save was not confirmed by the router.';
+              if (metadataLoadingTask) metadataLoadingTask.fail(saveError);
+              else releaseLocalLock();
+              appendCliText('Client metadata save acknowledgement failed: ' + saveError + ' — skipping apply to avoid acting on stale state.\n', { scroll: 'force' });
+              return false;
+            }
+            await settleCorrelatedTransport(saveSubmission, 'Client metadata save');
 
-        // Verify settings.json actually persisted before applying. mac_client_meta.sh
-        // reads settings.json, so triggering it before the save lands would make it
-        // act on stale metadata and falsely report success. We only care that the two
-        // ClientMeta keys landed — comparing the entire managed form state would fail
-        // whenever any unrelated VLAN/SSID field differs from disk, so verify the two
-        // keys as a SUBSET of the persisted settings instead.
-        const expectedManaged = {
-          MAC_SHIELD_OVERRIDES: overridesStr,
-          CLIENT_NAME_OVERRIDES: namesStr
-        };
+            // Confirm public settings freshness before reloading cache; MAIN
+            // persistence is already authoritative via saveAck.
+            const expectedManaged = {
+              MAC_SHIELD_OVERRIDES: overridesStr,
+              CLIENT_NAME_OVERRIDES: namesStr
+            };
 
-        appendCliText('Waiting for settings to persist...\n', { scroll: 'force' });
-        if (metadataLoadingTask) metadataLoadingTask.phase('Waiting for metadata settings to persist...', 50);
-        const persisted = await waitForSettingsToMatch(expectedManaged, {
-          timeoutMs: 25000,
-          intervalMs: 700,
-          scope: "clientmeta",
-          subset: true
-        });
-        if (!persisted) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Metadata settings did not persist in time.');
-          appendCliText('Client metadata: settings did not persist in time — skipping apply to avoid acting on stale state. Try Save again.\n', { scroll: 'force' });
-          return;
-        }
+            appendCliText('Confirming published metadata settings...\n', { scroll: 'force' });
+            if (metadataLoadingTask) metadataLoadingTask.phase('Waiting for metadata settings to publish...', 50);
+            const persisted = await waitForSettingsToMatch(expectedManaged, {
+              timeoutMs: 8000,
+              intervalMs: 700,
+              scope: "clientmeta",
+              subset: true
+            });
+            if (!persisted) {
+              appendCliText('Client metadata save confirmed by router; public settings refresh is delayed. Continuing safely.\n', { scroll: 'force' });
+            }
 
-        // Re-read the public settings artifact before applying metadata.  A
-        // transport acceptance or a matching transient response is not enough to
-        // clear the editor draft when the durable reload itself fails.
-        const metadataReloaded = await loadSettings({ deferFill: true });
-        if (!metadataReloaded) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata saved, but settings reload failed.');
-          appendCliText('Client metadata: settings reload failed; keeping the editor draft.\n', { scroll: 'force' });
-          return;
-        }
+            // Re-read the public settings artifact before applying metadata.  A
+            // transport acceptance or a matching transient response is not enough to
+            // clear the editor draft when the durable reload itself fails.
+            const metadataReloaded = await loadSettings({ deferFill: true });
+            if (!metadataReloaded) {
+              if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata saved, but settings reload failed.');
+              else releaseLocalLock();
+              appendCliText('Client metadata: settings reload failed; keeping the editor draft.\n', { scroll: 'force' });
+              return false;
+            }
 
-        // Settings are on disk; now materialize the DBs, reload the shield, recollect.
-        appendCliText('Applying client metadata...\n', { scroll: 'force' });
-        if (metadataLoadingTask) {
-          metadataLoadingTask.setLabel('Applying Client Metadata');
-          metadataLoadingTask.phase('Starting client metadata apply...', 58);
-        }
-        const metaStartTime = Date.now();
-        const prevRunIdForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.run_id;
-        const prevGenForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.generated;
-        let metaSubmitted = false;
-        if (window.parent && typeof window.parent.MVM_macClientMeta === 'function') {
-          // The frontend still waits for fresh inventory, while the backend progress
-          // token can fail the task early if DB materialization or collection fails.
-          metaSubmitted = window.parent.MVM_macClientMeta({
-            progressToken: metadataLoadingTask ? metadataLoadingTask.token : '',
-            loading: false,
-            skipRefresh: true,
-            waitSec: 0,
-            minLoadingMs: 0
-          });
-        } else if (window.parent && typeof window.parent.MVM_trigger === 'function') {
-          metaSubmitted = window.parent.MVM_trigger('macclientmeta_vlanmgr', {
-            loading: false,
-            skipRefresh: true,
-            waitSec: 0,
-            minLoadingMs: 0
-          });
-        }
-        if (metaSubmitted === false || !metaSubmitted) {
-          if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply could not be started.');
-          appendCliText('Client metadata apply could not be started.\n', { scroll: 'force' });
-          return;
-        }
-        pollForFreshClientData(metaStartTime, {
-          previousRunId: prevRunIdForMeta,
-          previousGenerated: prevGenForMeta,
-          isCancelled: () => metadataLoadingTask && !metadataLoadingTask.isRunning(),
-          doneMsg: 'Client metadata applied.',
-          timeoutMsg: 'Client metadata apply is taking longer than expected; showing latest available.',
-          onFresh: () => {
-            toggleClientMetaEdit(false);
-            if (metadataLoadingTask) metadataLoadingTask.complete('Client metadata saved.');
-          },
-          onTimeout: () => {
-            if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply did not reach a fresh inventory result.');
-            appendCliText('Client metadata apply did not reach a terminal refresh; keeping the editor draft.\n', { scroll: 'force' });
+            // Settings are on disk; now materialize the DBs, reload the shield, recollect.
+            appendCliText('Applying client metadata...\n', { scroll: 'force' });
+            if (metadataLoadingTask) {
+              metadataLoadingTask.setLabel('Applying Client Metadata');
+              metadataLoadingTask.phase('Starting client metadata apply...', 58);
+            }
+            const metaStartTime = Date.now();
+            const prevRunIdForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.run_id;
+            const prevGenForMeta = LAST_CLIENTS_DATA && LAST_CLIENTS_DATA.generated;
+            let metaSubmitted = false;
+            let usedCorrelatedMeta = false;
+            if (window.parent && typeof window.parent.MVM_macClientMeta === 'function') {
+              // The backend owns metadata apply and waits for its own client
+              // collection generation before publishing terminal completion.
+              metaSubmitted = window.parent.MVM_macClientMeta({
+                progressToken: metadataLoadingTask ? metadataLoadingTask.token : '',
+                loading: false,
+                skipRefresh: true,
+                waitSec: 0,
+                minLoadingMs: 0
+              });
+              usedCorrelatedMeta = !!(metaSubmitted && metadataLoadingTask && metadataLoadingTask.completion);
+            } else if (window.parent && typeof window.parent.MVM_trigger === 'function') {
+              metaSubmitted = window.parent.MVM_trigger('macclientmeta_vlanmgr', {
+                loading: false,
+                skipRefresh: true,
+                waitSec: 0,
+                minLoadingMs: 0
+              });
+            }
+            if (metaSubmitted === false || !metaSubmitted) {
+              if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply could not be started.');
+              else releaseLocalLock();
+              appendCliText('Client metadata apply could not be started.\n', { scroll: 'force' });
+              return false;
+            }
+            if (usedCorrelatedMeta) {
+              // Do not treat any intervening client-inventory run_id change from
+              // an earlier observation worker as success. Wait for the matching
+              // mac_client_meta.sh task token to report its terminal result, then
+              // fetch the freshly-published inventory.
+              const terminal = await metadataLoadingTask.completion;
+              if (!terminal || (terminal.state !== 'complete' && terminal.state !== 'partial')) {
+                const detail = terminal && terminal.message ? ': ' + terminal.message : '.';
+                appendCliText('Client metadata apply did not complete' + detail + ' Keeping the editor draft.\n', { scroll: 'force' });
+                return false;
+              }
+              // Finish the editor before yielding to the inventory fetch. The
+              // loader has released the action lock at backend completion.
+              toggleClientMetaEdit(false);
+              let freshData = null;
+              try {
+                freshData = await fetchClientsJSON();
+              } catch (err) {
+                console.error('Client metadata post-apply inventory reload failed:', err);
+              }
+              if (freshData && saveSequence === clientMetaSaveSequence && !CLIENT_META_EDIT) {
+                renderClientsOverview(freshData);
+              }
+              appendCliText('Client metadata applied.\n', { scroll: 'force' });
+              return true;
+            }
+            pollForFreshClientData(metaStartTime, {
+              previousRunId: prevRunIdForMeta,
+              previousGenerated: prevGenForMeta,
+              isCancelled: () => metadataLoadingTask && !metadataLoadingTask.isRunning(),
+              doneMsg: 'Client metadata applied.',
+              timeoutMsg: 'Client metadata apply is taking longer than expected; showing latest available.',
+              onFresh: () => {
+                toggleClientMetaEdit(false);
+                if (metadataLoadingTask) metadataLoadingTask.complete('Client metadata saved.');
+                else releaseLocalLock();
+              },
+              onTimeout: () => {
+                if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata apply did not reach a fresh inventory result.');
+                else releaseLocalLock();
+                appendCliText('Client metadata apply did not reach a terminal refresh; keeping the editor draft.\n', { scroll: 'force' });
+              }
+            });
+            return true;
+          } catch (err) {
+            if (metadataLoadingTask) metadataLoadingTask.fail('Client metadata save failed.');
+            else releaseLocalLock();
+            appendCliText('Client metadata save error: ' + err + '\n', { scroll: 'force' });
+            return false;
           }
-        });
+        }, CLIENT_META_SAVE_DELAY_MS + 4000, true);
       }
 
       function renderClientsOverview(data) {
@@ -9075,7 +9155,7 @@
       // The value is configured in General.HTML_CLIENT_REFRESH_MINUTES. The client
       // snapshot is shared by all tabs and browsers, so the interval applies to the
       // router's last successful collection rather than to one browser session.
-      const CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES = 30;
+      const CLIENTS_AUTO_REFRESH_DEFAULT_MINUTES = 0;
       const CLIENTS_AUTO_REFRESH_MINUTES_MIN = 0;
       const CLIENTS_AUTO_REFRESH_MINUTES_MAX = 1440;
 
@@ -9762,7 +9842,7 @@
           active.ackSeen = true;
           if (active.action === 'save_vlanmgr') {
             if (active.resumed) {
-              const receipt = normalizeSettingsSaveAcknowledgement({ status: ack.status, result: ack });
+              const receipt = normalizeSettingsSaveAcknowledgement({ status: ack.status, message: ack.message, result: ack });
               if (!receipt.ok) finalize('failed', receipt.error);
               else if (!observeSavedSync(receipt, active.token)) {
                 finalize(receipt.warning ? 'partial' : 'complete', receipt.warning || 'Settings saved on MAIN.');
@@ -9831,10 +9911,10 @@
               finalize('deferred', message || 'Settings synchronization was deferred.');
             } else if (status === 'error') {
               if ((outcome === 'unconfirmed' && generation === 0) ||
-                  ['cleanup-failed', 'action-lock-cleanup-failed'].includes(ack.error_code)) {
+                ['cleanup-failed', 'action-lock-cleanup-failed'].includes(ack.error_code)) {
                 finalize('transport-unknown', message || 'Settings synchronization settlement could not be confirmed.');
               } else if ((outcome === 'failed' && generation === 0) ||
-                  ['action-lock-owner-unknown', 'action-lock-parent-invalid', 'child-context-export-failed'].includes(ack.error_code)) {
+                ['action-lock-owner-unknown', 'action-lock-parent-invalid', 'child-context-export-failed'].includes(ack.error_code)) {
                 finalize('failed', message || 'Settings synchronization failed.');
               }
             }
@@ -9897,8 +9977,8 @@
                   ? ' Worker reported: ' + workerReport
                   : ' The router may still be processing the request.')
                 : noPublishedResult
-                ? 'Backend completion is not confirmed. The router may still be applying, or it may have restarted and lost its temporary action state. Verify the current VLAN state before retrying.'
-                : 'Backend completion is not confirmed yet. The action remains protected; wait for the router result.');
+                  ? 'Backend completion is not confirmed. The router may still be applying, or it may have restarted and lost its temporary action state. Verify the current VLAN state before retrying.'
+                  : 'Backend completion is not confirmed yet. The action remains protected; wait for the router result.');
             }
           } finally {
             if (active === current && current.sequence === currentSequence) current.fetchInFlight = false;
@@ -10030,7 +10110,7 @@
           let minimized = false;
           if (options.saveToken) {
             if (!followUp || active?.action !== 'save_vlanmgr' ||
-                active.token !== options.saveToken || active.terminal) return null;
+              active.token !== options.saveToken || active.terminal) return null;
             minimized = active.minimized;
             finalize('complete', options.notice, true);
           } else if (active?.fromSave && active.embedded && !followUp) {
@@ -10393,10 +10473,10 @@
           })
         },
         {
-          key: 'HTML_CLIENT_REFRESH_MINUTES', controlId: 'svcClientRefreshSelect', kind: 'setting', defaultValue: '30',
-          readControl: el => ['0', '5', '10', '15', '30', '60'].includes(String(el.value)) ? String(el.value) : '30',
+          key: 'HTML_CLIENT_REFRESH_MINUTES', controlId: 'svcClientRefreshSelect', kind: 'setting', defaultValue: '0',
+          readControl: el => ['0', '5', '10', '15', '30', '60'].includes(String(el.value)) ? String(el.value) : '0',
           writeControl: (el, value) => {
-            const normalized = ['0', '5', '10', '15', '30', '60'].includes(String(value)) ? String(value) : '30';
+            const normalized = ['0', '5', '10', '15', '30', '60'].includes(String(value)) ? String(value) : '0';
             el.value = normalized;
           },
           validate: value => ({
@@ -10794,7 +10874,7 @@
         const wrapperStatus = String(verifiedAck?.status || '');
         const acknowledgementStatus = String(acknowledgement?.status || '');
         if (!acknowledgement || !['ok', 'partial'].includes(acknowledgementStatus) || wrapperStatus !== acknowledgementStatus) {
-          return { ok: false, error: verifiedAck?.message || 'Settings save acknowledgement was not successful.' };
+          return { ok: false, error: verifiedAck?.message || acknowledgement?.message || 'Settings save acknowledgement was not successful.' };
         }
         if (String(result.local_saved || '') !== '1') {
           return { ok: false, error: acknowledgement.message || verifiedAck?.message || 'Settings save acknowledgement did not confirm MAIN persistence.' };
@@ -10907,6 +10987,7 @@
             if (result.status === 'ssh_trust_required' || result.status === 'ssh_trust_pending' || result.status === 'expired') {
               return { ok: false, status: result.status, message: result.message || 'SSH trust requires a fresh decision.', result };
             }
+            if (result.status === 'busy') return { ok: false, status: 'busy', message: result.message || 'Another action is already running; try again after it finishes.', result };
             if (result.status === 'error') return { ok: false, status: 'error', message: result.message || 'Backend action failed.', result };
             const actual = result.result || {};
             const mismatch = Object.keys(expectedResult || {}).find(key => String(actual[key] ?? '') !== String(expectedResult[key] ?? ''));
@@ -11798,7 +11879,7 @@
         out["vlanmgr_BOOT_ENABLED"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_ENABLED"]) || "0";
         out["vlanmgr_ENABLE_NATIVE_SSID"] = document.getElementById("ensToggle")?.value || "0";
         out["vlanmgr_AUTO_SYNC_SETTINGS"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["AUTO_SYNC_SETTINGS"]) || "1";
-        out["vlanmgr_HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "30";
+        out["vlanmgr_HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "0";
         out["vlanmgr_NODE_PARALLELISM"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["NODE_PARALLELISM"]) || "2";
         out["vlanmgr_BOOT_RC_TIMEOUT"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_RC_TIMEOUT"]) || "45";
         out["vlanmgr_HEAL_CRON_MINUTES"] = normalizeHealCronMinutes(CURRENT_SETTINGS_CACHE?.HEAL_CRON_MINUTES);
@@ -12020,7 +12101,7 @@
         flat["BOOT_ENABLED"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_ENABLED"]) || "0";
         flat["ENABLE_NATIVE_SSID"] = document.getElementById("ensToggle")?.value || "0";
         flat["AUTO_SYNC_SETTINGS"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["AUTO_SYNC_SETTINGS"]) || "1";
-        flat["HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "30";
+        flat["HTML_CLIENT_REFRESH_MINUTES"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["HTML_CLIENT_REFRESH_MINUTES"]) || "0";
         flat["NODE_PARALLELISM"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["NODE_PARALLELISM"]) || "2";
         flat["BOOT_RC_TIMEOUT"] = (CURRENT_SETTINGS_CACHE && CURRENT_SETTINGS_CACHE["BOOT_RC_TIMEOUT"]) || "45";
         flat["HEAL_CRON_MINUTES"] = normalizeHealCronMinutes(CURRENT_SETTINGS_CACHE?.HEAL_CRON_MINUTES);
@@ -13815,6 +13896,23 @@
         setMaintenanceBusy(true);
         setMaintenanceStatus(options.startMessage || "Request queued…");
         startPolling();
+        const ackActionMap = {
+          inventory: "backupinventory_vlanmgr",
+          create: "manualbackup_vlanmgr",
+          delete: "deletebackup_vlanmgr",
+          "delete-all": "deleteallbackups_vlanmgr",
+          restore: "restorebackup_vlanmgr",
+          "undo-restore": "undorestore_vlanmgr",
+          "undo-update": "undoupdate_vlanmgr",
+          MVM_listBackups: "backupinventory_vlanmgr",
+          MVM_createBackup: "manualbackup_vlanmgr",
+          MVM_deleteBackup: "deletebackup_vlanmgr",
+          MVM_deleteAllBackups: "deleteallbackups_vlanmgr",
+          MVM_restoreBackup: "restorebackup_vlanmgr",
+          MVM_undoRestore: "undorestore_vlanmgr",
+          MVM_undoUpdate: "undoupdate_vlanmgr"
+        };
+        const expectedAckAction = ackActionMap[options.operation] || ackActionMap[options.parentMethod] || "";
         const poll = async () => {
           if (maintenancePollInFlight) return;
           maintenancePollInFlight = true;
@@ -13823,15 +13921,19 @@
             const result = response.ok ? await response.json() : null;
             if (maintenanceRequestToken !== token || !maintenanceBusy) return;
             if (result?.request_token !== token) {
-              if (options.operation === "inventory" && !maintenanceRequestSeen) {
+              if (expectedAckAction && !maintenanceRequestSeen) {
                 const ack = await readUpdateFile("tmp/results/actions/" + encodeURIComponent(token) + ".json", true);
                 if (maintenanceRequestToken !== token || !maintenanceBusy) return;
-                if (ack?.request_token === token && ack.action === "backupinventory_vlanmgr" &&
-                    ["busy", "error"].includes(ack.status)) {
+                if (ack?.request_token === token && ack.action === expectedAckAction &&
+                  ["busy", "error"].includes(ack.status)) {
                   stopMaintenancePolling();
                   setMaintenanceBusy(false);
-                  setMaintenanceStatus(ack.message || "The router refused the backup check. Check Backups to retry.",
-                    ack.status === "busy" ? "warning" : "error");
+                  setMaintenanceStatus(
+                    ack.message || (options.operation === "inventory"
+                      ? "The router refused the backup check. Check Backups to retry."
+                      : "The router refused the maintenance request. Try again after the active operation finishes."),
+                    ack.status === "busy" ? "warning" : "error"
+                  );
                   return;
                 }
               }
@@ -14991,7 +15093,7 @@
               // Keep APMO available and align the addon-local loading panel over it.
               prepareAdvancedOverrideLoadingLayer();
               loadingTask = MerVLANLoading.start('hwprobe_vlanmgr', 'Refresh HW Profile', {
-                progressBacked: true
+                progressBacked: false
               });
               if (loadingTask) loadingTask.phase('Preparing hardware detection...', 10);
             }
@@ -15339,8 +15441,10 @@
 
       function submitRefUpdateThroughParent(parentWin, ref, logPolicy, repairMode, token) {
         if (!parentSupportsSequentialUpdate(parentWin)) return false;
-        return parentWin.MVM_updateRef(ref, logPolicy, { loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0,
-          repairMode, updateToken: token });
+        return parentWin.MVM_updateRef(ref, logPolicy, {
+          loading: false, skipRefresh: true, waitSec: 0, minLoadingMs: 0,
+          repairMode, updateToken: token
+        });
       }
 
       function showUpdateRequestSummary(request) {
@@ -15902,8 +16006,10 @@
             }
             appendCliText('Save verification complete.\n', { scroll: 'force' });
 
-            return { ok: true, changed: true, nodeSyncStatus, nodeSyncGeneration, obligationId, syncToken,
-              publicSettings, saveWarning, nodeSyncMessage: saveCompletionMessage };
+            return {
+              ok: true, changed: true, nodeSyncStatus, nodeSyncGeneration, obligationId, syncToken,
+              publicSettings, saveWarning, nodeSyncMessage: saveCompletionMessage
+            };
           } catch (error) {
             const message = error && error.message ? error.message : String(error);
             if (loadingTask) loadingTask.fail(message);

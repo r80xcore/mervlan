@@ -90,9 +90,9 @@ printf '%s\n' \
 for _lib in var_settings.sh log_settings.sh lib_json.sh lib_mervqt.sh mac_shield_snapshot.sh lib_ssh.sh lib_action_lock.sh lib_update_state.sh lib_action_progress.sh; do
   printf '%s\n' '. "$MERV_BASE/settings/common.sh"' > "$STAGED_ROOT/settings/$_lib" || exit 1
 done
-printf '%s\n' '#!/bin/sh' ': > "$MERV_TEST_ROOT/inventory-run"' > "$STAGED_ROOT/functions/post_apply_worker.sh" || exit 1
+printf '%s\n' '#!/bin/sh' 'printf "%s|%s\n" "${MERV_OBS_NO_AUTOSTART:-0}" "$*" >> "$MERV_TEST_ROOT/inventory-args"' ': > "$MERV_TEST_ROOT/inventory-run"' > "$STAGED_ROOT/functions/post_apply_worker.sh" || exit 1
 chmod 700 "$STAGED_ROOT/functions/post_apply_worker.sh" || exit 1
-if ! MERV_BASE="$STAGED_ROOT" sh "$BASE_DIR/functions/mac_client_meta.sh"; then
+if ! MERV_BASE="$STAGED_ROOT" MERV_OBS_AUTOSTART_WAIT_SEC=45 sh "$BASE_DIR/functions/mac_client_meta.sh"; then
   fail 'metadata failed before the first MAC Shield rebuild'
 fi
 [ "$(awk 'NF { n++ } END { print n+0 }' "$STAGED_ROOT/db/override.db")" = 1 ] || fail 'staged metadata did not materialize override DB'
@@ -100,6 +100,7 @@ fi
 [ -f "$STAGED_ROOT/progress-complete" ] || fail 'staged metadata did not publish completion'
 [ ! -f "$STAGED_ROOT/progress-fail" ] || fail 'staged metadata published a failure'
 [ -f "$STAGED_ROOT/inventory-run" ] || fail 'staged metadata did not refresh client inventory'
+[ "$(cat "$STAGED_ROOT/inventory-args")" = '1|request-wait 45 collect' ] || fail "staged metadata did not use request-wait collect: $(cat "$STAGED_ROOT/inventory-args" 2>/dev/null)"
 [ ! -f "$STAGED_ROOT/unexpected-shield-reload" ] || fail 'staged metadata attempted an absent shield reload'
 [ ! -f "$STAGED_ROOT/node-push" ] || fail 'staged metadata pushed overrides without a shield database'
 grep -Fq 'prepare 0 4 60 Preparing client metadata...' "$STAGED_ROOT/progress-updates" || fail 'staged metadata lacks post-save preparation percentage'
@@ -107,6 +108,98 @@ grep -Fq 'persist 1 4 68 Writing MAC override database...' "$STAGED_ROOT/progres
 grep -Fq 'shield 3 4 88 MAC Shield has no active database; staging overrides...' "$STAGED_ROOT/progress-updates" || fail 'staged metadata lacks post-save shield staging percentage'
 grep -Fq 'collect 4 4 94 Refreshing client inventory...' "$STAGED_ROOT/progress-updates" || fail 'staged metadata lacks post-save collection percentage'
 grep -Fq 'complete 1 1 98 Finalizing client metadata...' "$STAGED_ROOT/progress-updates" || fail 'staged metadata lacks post-save finalization percentage'
+
+# Deferred observation (rc=75) must propagate rc=75 and fail progress rather
+# than falsely claiming completion or returning hard rc=2.
+rm -f "$STAGED_ROOT/progress-complete" "$STAGED_ROOT/progress-fail" "$STAGED_ROOT/inventory-args"
+printf '%s\n' '#!/bin/sh' 'exit 75' > "$STAGED_ROOT/functions/post_apply_worker.sh" || exit 1
+chmod 700 "$STAGED_ROOT/functions/post_apply_worker.sh" || exit 1
+_defer_rc=0
+MERV_BASE="$STAGED_ROOT" sh "$BASE_DIR/functions/mac_client_meta.sh" || _defer_rc=$?
+[ "$_defer_rc" -eq 75 ] || fail "deferred metadata collection expected rc=75, got rc=$_defer_rc"
+[ -f "$STAGED_ROOT/progress-fail" ] || fail 'deferred metadata collection did not fail progress'
+[ ! -f "$STAGED_ROOT/progress-complete" ] || fail 'deferred metadata collection published complete'
+
+# Contention test with the real post_apply_worker.sh: while OBS_WORKER_LOCK is
+# held by an earlier generation, mac_client_meta.sh must wait until its own
+# newly requested collection generation completes rather than returning early.
+CONTEND_ROOT="$TEST_ROOT/meta-contend"
+mkdir -p "$CONTEND_ROOT/settings" "$CONTEND_ROOT/functions" "$CONTEND_ROOT/db" "$CONTEND_ROOT/tmp" "$CONTEND_ROOT/locks" || exit 1
+cp "$BASE_DIR/functions/post_apply_worker.sh" "$CONTEND_ROOT/functions/post_apply_worker.sh" || exit 1
+chmod 700 "$CONTEND_ROOT/functions/post_apply_worker.sh" || exit 1
+for _reallib in lib_identity.sh lib_owner_lock.sh; do
+  cp "$BASE_DIR/settings/$_reallib" "$CONTEND_ROOT/settings/$_reallib" || exit 1
+done
+export MERV_TEST_ROOT="$CONTEND_ROOT"
+printf '%s\n' \
+  'VAR_SETTINGS_LOADED=1; LOG_SETTINGS_LOADED=1; LIB_JSON_LOADED=1; LIB_MERVQT_LOADED=1' \
+  'LIB_MAC_SHIELD_SNAPSHOT_LOADED=1; LIB_SSH_LOADED=1; LIB_ACTION_LOCK_LOADED=1' \
+  'LIB_UPDATE_STATE_LOADED=1; LIB_ACTION_PROGRESS_LOADED=1; LIB_SSID_FILTER_LOADED=1; LIB_ACTION_ACK_LOADED=1' \
+  'TMPDIR="$MERV_TEST_ROOT/tmp"; LOCKDIR="$MERV_TEST_ROOT/locks"; SETTINGS_FILE="$MERV_TEST_ROOT/settings.json"; HW_SETTINGS_FILE="$SETTINGS_FILE"' \
+  'MERV_MAC_OVERRIDE_DB="$MERV_TEST_ROOT/db/override.db"; MERV_CLIENT_NAME_DB="$MERV_TEST_ROOT/db/names.db"' \
+  'MERV_MAC_DB_ACTIVE="$MERV_TEST_ROOT/db/active.db"; MERV_MAC_NODE_SYNC=0' \
+  'MERV_DHCP_HOLD_STATE_ROOT="$MERV_TEST_ROOT/locks/dhcp_hold"' \
+  'info() { :; }; warn() { :; }; error() { :; }' \
+  'json_get_int() { printf "4\n"; }; json_get_flag() { printf "%s\n" "${2:-}"; }; merv_cap_ssids() { printf "%s\n" "${1:-4}"; }; ssid_filter_init() { :; }' \
+  'json_get_section_value() { case "$2" in MAC_SHIELD_OVERRIDES) printf "%s\n" "aa:bb:cc:dd:ee:ff" ;; CLIENT_NAME_OVERRIDES) printf "%s\n" "aa:bb:cc:dd:ee:ff=Fresh Name" ;; esac; }' \
+  'mervqt_mac_lower() { printf "%s\n" "$1"; }; mervqt_valid_mac() { return 0; }' \
+  'merv_mac_is_main() { return 0; }; merv_mac_best_db() { return 1; }; ebt_mac_shield_init_and_apply() { return 1; }' \
+  'merv_lock_acquire() { MERV_LOCK_NONCE=contend-meta-nonce; return 0; }; merv_lock_release() { return 0; }' \
+  'merv_action_lock_enter() { MERV_ACTION_LOCK_MODE=self; MERV_ACTION_LOCK_NONCE=contend-action; MERV_ACTION_LOCK_START=1; return 0; }' \
+  'merv_action_lock_export_child_context() { return 0; }; merv_action_lock_leave() { return 0; }' \
+  'merv_update_mutation_blocked() { return 1; }' \
+  'merv_action_progress_init() { :; }; merv_action_progress_phase() { :; }; merv_action_progress_update() { :; }' \
+  'merv_action_progress_complete() { : > "$MERV_TEST_ROOT/progress-complete"; }' \
+  'merv_action_progress_fail() { : > "$MERV_TEST_ROOT/progress-fail"; }' \
+  > "$CONTEND_ROOT/settings/common.sh" || exit 1
+for _lib in var_settings.sh log_settings.sh lib_json.sh lib_mervqt.sh mac_shield_snapshot.sh lib_ssh.sh lib_action_lock.sh lib_update_state.sh lib_action_progress.sh lib_ssid_filter.sh; do
+  printf '%s\n' '. "$MERV_BASE/settings/common.sh"' > "$CONTEND_ROOT/settings/$_lib" || exit 1
+done
+cat > "$CONTEND_ROOT/functions/collect_clients.sh" <<'COLLECT'
+#!/bin/sh
+_n=$(cat "$MERV_TEST_ROOT/collect.count" 2>/dev/null || printf '0')
+_n=$((_n + 1))
+printf '%s\n' "$_n" > "$MERV_TEST_ROOT/collect.count"
+exit 0
+COLLECT
+chmod 700 "$CONTEND_ROOT/functions/collect_clients.sh" || exit 1
+mkdir -p "$CONTEND_ROOT/locks/observation" || exit 1
+printf 'snapshot_requested_generation=0\nsnapshot_completed_generation=0\ncollection_requested_generation=1\ncollection_completed_generation=0\n' \
+  > "$CONTEND_ROOT/locks/observation/request.state"
+# Hold OBS_WORKER_LOCK for 1s using real owner-lock semantics, then finish gen 1.
+(
+  . "$CONTEND_ROOT/settings/lib_identity.sh"
+  . "$CONTEND_ROOT/settings/lib_owner_lock.sh"
+  merv_owner_lock_acquire "$CONTEND_ROOT/locks/observation/worker.lock" 0 0 prior-worker || exit 1
+  _nonce="$MERV_LOCK_NONCE"
+  : > "$CONTEND_ROOT/prior.locked"
+  sleep 1
+  merv_owner_lock_acquire "$CONTEND_ROOT/locks/observation/request.lock" 5 5 prior-state || exit 1
+  _rnonce="$MERV_LOCK_NONCE"
+  _cr=$(sed -n 's/^collection_requested_generation=//p' "$CONTEND_ROOT/locks/observation/request.state")
+  printf 'snapshot_requested_generation=0\nsnapshot_completed_generation=0\ncollection_requested_generation=%s\ncollection_completed_generation=1\n' "${_cr:-1}" \
+    > "$CONTEND_ROOT/locks/observation/request.state"
+  merv_owner_lock_release "$CONTEND_ROOT/locks/observation/request.lock" "$_rnonce" || :
+  merv_owner_lock_release "$CONTEND_ROOT/locks/observation/worker.lock" "$_nonce" || :
+) &
+_prior_pid=$!
+_wait_prior=0
+while [ ! -f "$CONTEND_ROOT/prior.locked" ] && [ "$_wait_prior" -lt 30 ]; do
+  sleep 0.1
+  _wait_prior=$((_wait_prior + 1))
+done
+[ -f "$CONTEND_ROOT/prior.locked" ] || fail 'prior worker lock fixture did not start'
+if ! MERV_BASE="$CONTEND_ROOT" MERV_OBS_AUTOSTART_WAIT_SEC=10 sh "$BASE_DIR/functions/mac_client_meta.sh"; then
+  wait "$_prior_pid" 2>/dev/null || :
+  fail 'metadata failed under active observation worker contention'
+fi
+wait "$_prior_pid" 2>/dev/null || :
+_contend_done=$(sed -n 's/^collection_completed_generation=//p' "$CONTEND_ROOT/locks/observation/request.state")
+[ "$_contend_done" = "2" ] ||
+  fail "metadata returned before its own collection generation completed (completed=${_contend_done:-missing})"
+[ "$(cat "$CONTEND_ROOT/collect.count" 2>/dev/null)" = "1" ] || fail 'metadata did not execute its own collection generation'
+[ -f "$CONTEND_ROOT/progress-complete" ] && [ ! -f "$CONTEND_ROOT/progress-fail" ] ||
+  fail 'metadata did not publish clean completion after contended collection'
 
 # Manager: execute the real cleanup function.  A failed initial MAC arm must
 # return before any destructive cleanup helper is reached.

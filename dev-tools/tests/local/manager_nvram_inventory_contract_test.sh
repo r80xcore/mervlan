@@ -574,6 +574,8 @@ case_pass "$_case_failures" "stalled nvram show returned classified timeout rc=2
 # the failed main return, preserving the EXIT-status handoff semantics.
 MERV_MANAGER_MODE=normal
 DRY_RUN=yes
+ETH_PORTS=''
+MAX_SSIDS=0
 LOCKDIR="$TEST_ROOT/locks"
 SETTINGS_FILE="$TEST_ROOT/settings.json"
 MANAGER_DHCP_TOKEN=manager-nvram-token

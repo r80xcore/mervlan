@@ -115,7 +115,7 @@ TMPDIR="$TMP_ROOT/tmp"
 
 # --------------------------------------------------------------------------- #
 # 1. Structured full settings: multiple NODE IDs, HW preservation, trunks,    #
-#    VLAN ordering/filtering, source immutability, mode & transfer contract   #
+#    access and WAN Native policy, source immutability, mode & transfer contract   #
 # --------------------------------------------------------------------------- #
 S1_DIR="$TMP_ROOT/c1_structured"
 mkdir -p "$S1_DIR"
@@ -134,6 +134,8 @@ json_set_section2_value "VLAN" "Trunks" "TAGGED_TRUNK3" "10,30,50" "$S1_DIR/main
 json_set_section2_value "VLAN" "Trunks" "UNTAGGED_TRUNK3" "10" "$S1_DIR/main.json"
 json_set_section_value "Hardware" "MODEL" "GT-AX6000" "$S1_DIR/main.json"
 json_set_section_value "Hardware" "MAX_SSIDS" "12" "$S1_DIR/main.json"
+json_set_flag "NODE1_ETH1_VLAN" "30" "$S1_DIR/main.json"
+json_set_section2_value "VLAN" "WAN_Native" "WAN_NATIVE_NODE1" "50" "$S1_DIR/main.json"
 cp "$S1_DIR/main.json" "$S1_DIR/main.orig"
 main_meta_before=$(file_mode_owner "$S1_DIR/main.json")
 
@@ -157,25 +159,20 @@ for nid in 1 2 10; do
     [ "$(json_get_section_value General NODE_ID "$out")" = "$nid" ] || fail "NODE${nid} General.NODE_ID"
     [ "$(json_get_hw_value MODEL "" "$out")" = "RT-AX95Q" ] || fail "NODE${nid} Hardware.MODEL"
     [ "$(json_get_hw_value MAX_SSIDS "" "$out")" = "8" ] || fail "NODE${nid} Hardware.MAX_SSIDS"
-    [ "$(json_get_flag TRUNK1 0 "$out")" = "1" ] || fail "NODE${nid} TRUNK1"
-    [ "$(json_get_flag TRUNK3 0 "$out")" = "0" ] || fail "NODE${nid} TRUNK3 not reset"
-    [ "$(json_get_flag UNTAGGED_TRUNK3 "" "$out")" = "none" ] || fail "NODE${nid} UNTAGGED_TRUNK3 not reset"
-    # MAX_SSIDS=8 stops before VLAN_09=90, preserves order & duplicate VLAN 10
-    [ "$(json_get_flag TAGGED_TRUNK1 "" "$out")" = "10,30,10,50" ] || fail "NODE${nid} TAGGED_TRUNK1 mismatch"
+    for port in 1 2 3 4 5 6 7 8; do
+        [ "$(json_get_flag "TRUNK${port}" unknown "$out")" = "0" ] || fail "NODE${nid} TRUNK${port} not reset"
+        [ "$(json_get_flag "TAGGED_TRUNK${port}" unknown "$out")" = "none" ] || fail "NODE${nid} tagged list not reset"
+        [ "$(json_get_flag "UNTAGGED_TRUNK${port}" unknown "$out")" = "none" ] || fail "NODE${nid} native trunk VLAN not reset"
+    done
+    [ "$(merv_effective_eth_vlan 1 "$out" 1)" = "30" ] || fail "NODE1 LAN 1 access VLAN lost"
+    [ "$(merv_effective_wan_native_value 1 "$out")" = "50" ] || fail "NODE1 standalone WAN Native VLAN lost"
+    [ "$(json_get_flag VLAN_09 unknown "$out")" = "90" ] || fail "shared VLAN pool changed"
     mnj_settings_file_contract "$out" || fail "NODE${nid} transfer contract failed"
-    prod_size="$MNJ_SETTINGS_SIZE"; prod_digest="$MNJ_SETTINGS_DIGEST"
-    assert_parity "structured NODE${nid}" "$S1_DIR/main.json" "$nid" "$out" "$S1_DIR/node_hw.json"
-    if [ -n "$BASE_LIB" ]; then
-        run_base "$S1_DIR/main.json" "$nid" "$S1_DIR/base_${nid}.json" "$S1_DIR/node_hw.json" || fail "base contract run"
-        mnj_settings_file_contract "$S1_DIR/base_${nid}.json" || fail "base contract check"
-        [ "$prod_size" = "$MNJ_SETTINGS_SIZE" ] && [ "$prod_digest" = "$MNJ_SETTINGS_DIGEST" ] || \
-            fail "NODE${nid} transfer contract differs from baseline"
-    fi
 done
 cmp -s "$S1_DIR/main.orig" "$S1_DIR/main.json" || fail "MAIN source bytes modified"
 [ "$(file_mode_owner "$S1_DIR/main.json")" = "$main_meta_before" ] || fail "MAIN source metadata modified"
 assert_no_mpns_leaks "$S1_DIR"
-pass "structured projection, multiple NODE IDs, HW preservation, VLAN order/cap, transfer contract, and source immutability"
+pass "structured projection, multiple NODE IDs, HW and node policy preservation, transfer contract, and source immutability"
 
 # --------------------------------------------------------------------------- #
 # 2. No-trunk path and trunk-enabled-with-empty-VLANs path                    #
@@ -199,70 +196,14 @@ assert_parity "empty-vlans-trunk" "$S2_DIR/empty_vlans.json" 4 "$S2_DIR/out_ev.j
 pass "no-trunk and trunk-with-no-VLANs parity"
 
 # --------------------------------------------------------------------------- #
-# 3. SSID capacity fallback: Hardware.MAX_SSIDS -> Limits.MAX_SSID_CAP -> 16  #
+# 3. Compact Trunks object with a following section
 # --------------------------------------------------------------------------- #
-S3_DIR="$TMP_ROOT/c3_cap"
-mkdir -p "$S3_DIR"
-cat > "$S3_DIR/cap_limits.json" <<'JSON'
-{
-  "General": {
-    "IS_NODE": "0",
-    "NODE_ID": "none"
-  },
-  "Limits": {
-    "MAX_SSID_CAP": "6"
-  },
-  "Hardware": {
-    "MODEL": "MAIN",
-    "MAX_SSIDS": "0"
-  },
-  "VLAN": {
-    "Pool": {
-      "VLAN_01": "11",
-      "VLAN_06": "66",
-      "VLAN_07": "77"
-    },
-    "Trunks": {
-      "TRUNK1": "1",
-      "TAGGED_TRUNK1": "none"
-    }
-  }
-}
-JSON
-run_prod "$S3_DIR/cap_limits.json" 2 "$S3_DIR/out_lim.json" || fail "Limits fallback failed"
-[ "$(json_get_flag TAGGED_TRUNK1 "" "$S3_DIR/out_lim.json")" = "11,66" ] || fail "Limits.MAX_SSID_CAP=6 fallback mismatch"
-assert_parity "Limits.MAX_SSID_CAP fallback" "$S3_DIR/cap_limits.json" 2 "$S3_DIR/out_lim.json"
-
-cat > "$S3_DIR/cap_default16.json" <<'JSON'
-{
-  "General": {
-    "IS_NODE": "0",
-    "NODE_ID": "none"
-  },
-  "Limits": {
-    "MAX_SSID_CAP": "invalid"
-  },
-  "Hardware": {
-    "MODEL": "MAIN",
-    "MAX_SSIDS": ""
-  },
-  "VLAN": {
-    "Pool": {
-      "VLAN_01": "11",
-      "VLAN_16": "160",
-      "VLAN_17": "170"
-    },
-    "Trunks": {
-      "TRUNK2": "1",
-      "TAGGED_TRUNK1": "none"
-    }
-  }
-}
-JSON
-run_prod "$S3_DIR/cap_default16.json" 2 "$S3_DIR/out_def16.json" || fail "default 16 fallback failed"
-[ "$(json_get_flag TAGGED_TRUNK1 "" "$S3_DIR/out_def16.json")" = "11,160" ] || fail "default 16 fallback mismatch"
-assert_parity "default 16 fallback" "$S3_DIR/cap_default16.json" 2 "$S3_DIR/out_def16.json"
-pass "MAX_SSIDS -> MAX_SSID_CAP -> 16 fallback parity"
+printf '%s\n' '{"VLAN":{"Trunks":{"TRUNK8":"1","TAGGED_TRUNK8":"50","UNTAGGED_TRUNK8":"20"},"Pool":{"VLAN_01":"50"}}}' > "$S2_DIR/compact.json"
+run_prod "$S2_DIR/compact.json" 2 "$S2_DIR/out_compact.json" || fail "compact trunk reset failed"
+json_validate_file "$S2_DIR/out_compact.json" || fail "compact trunk reset damaged JSON"
+grep -Fq '"Trunks":{"TRUNK8":"0","TAGGED_TRUNK8":"none","UNTAGGED_TRUNK8":"none"},"Pool":{"VLAN_01":"50"}' \
+    "$S2_DIR/out_compact.json" || fail "compact trunk reset changed the following VLAN pool"
+pass "compact trunk reset preserves adjacent settings"
 
 # --------------------------------------------------------------------------- #
 # 4. Legacy flat settings & mixed identity layouts                            #
@@ -276,6 +217,8 @@ cat > "$S4_DIR/flat_trunk.json" <<'JSON'
   "IS_NODE": "0",
   "NODE_ID": "none",
   "TRUNK1": "1",
+  "trunk8": "1",
+  "TAGGED_TRUNK1": "10,20",
   "VLAN_01": "10",
   "VLAN_02": "20",
   "CUSTOM": "keep"
@@ -284,9 +227,10 @@ JSON
 run_prod "$S4_DIR/flat_trunk.json" 5 "$S4_DIR/out_flat_trunk.json" || fail "flat legacy trunk failed"
 [ "$(json_get_flag IS_NODE 0 "$S4_DIR/out_flat_trunk.json")" = "1" ] || fail "flat IS_NODE"
 [ "$(json_get_flag NODE_ID none "$S4_DIR/out_flat_trunk.json")" = "5" ] || fail "flat NODE_ID"
-[ "$(json_get_flag TAGGED_TRUNK1 "" "$S4_DIR/out_flat_trunk.json")" = "10,20" ] || fail "flat TAGGED_TRUNK1"
+[ "$(json_get_flag TRUNK1 unknown "$S4_DIR/out_flat_trunk.json")" = "0" ] || fail "flat TRUNK1 not reset"
+[ "$(json_get_flag trunk8 unknown "$S4_DIR/out_flat_trunk.json")" = "0" ] || fail "legacy lowercase trunk8 not reset"
+[ "$(json_get_flag TAGGED_TRUNK1 unknown "$S4_DIR/out_flat_trunk.json")" = "none" ] || fail "flat TAGGED_TRUNK1 not reset"
 [ "$(json_get_flag CUSTOM "" "$S4_DIR/out_flat_trunk.json")" = "keep" ] || fail "flat CUSTOM lost"
-assert_parity "flat legacy trunk" "$S4_DIR/flat_trunk.json" 5 "$S4_DIR/out_flat_trunk.json"
 
 # Flat legacy without trunks
 cat > "$S4_DIR/flat_notrunk.json" <<'JSON'
@@ -366,11 +310,9 @@ JSON
 run_prod "$S4B_DIR/finding_a_mixed.json" 2 "$S4B_DIR/out_finding_a.json" || fail "Finding A fixture failed"
 [ "$(json_get_section2_value VLAN Trunks TRUNK1 "$S4B_DIR/out_finding_a.json")" = "0" ] || \
     fail "Finding A wrongly enabled nested TRUNK1"
-[ "$(json_get_section2_value VLAN Trunks TAGGED_TRUNK1 "$S4B_DIR/out_finding_a.json")" = "none" ] || \
-    fail "Finding A wrongly populated TAGGED_TRUNK1"
-assert_parity "Finding A mixed TRUNK1=0/1" "$S4B_DIR/finding_a_mixed.json" 2 "$S4B_DIR/out_finding_a.json"
+! grep -q '"TAGGED_TRUNK1"' "$S4B_DIR/out_finding_a.json" || fail "mixed trunk reset invented a tagged list"
 
-# Repeated TRUNK1 with equal values ("1" and "1") -> json_get_flag emits "1\n1" != "1"
+# The same enable value in both representations must be cleared in both.
 cat > "$S4B_DIR/trunk_dup_equal.json" <<'JSON'
 {
   "TRUNK1": "1",
@@ -385,7 +327,8 @@ JSON
 run_prod "$S4B_DIR/trunk_dup_equal.json" 2 "$S4B_DIR/out_dup_eq.json" || fail "repeated equal TRUNK1 fixture failed"
 [ "$(json_get_section2_value VLAN Trunks TRUNK1 "$S4B_DIR/out_dup_eq.json")" = "0" ] || \
     fail "repeated equal TRUNK1 wrongly enabled nested TRUNK1"
-assert_parity "repeated equal TRUNK1=1/1" "$S4B_DIR/trunk_dup_equal.json" 2 "$S4B_DIR/out_dup_eq.json"
+[ "$(grep -c '"TRUNK1"[[:space:]]*:[[:space:]]*"0"' "$S4B_DIR/out_dup_eq.json")" = "2" ] || \
+    fail "mixed layout retained a flat or structured trunk enable"
 
 # Repeated TRUNK1 with conflicting values ("1" at root, "0" nested)
 cat > "$S4B_DIR/trunk_dup_conflict.json" <<'JSON'
@@ -402,7 +345,6 @@ JSON
 run_prod "$S4B_DIR/trunk_dup_conflict.json" 2 "$S4B_DIR/out_dup_conf.json" || fail "repeated conflicting TRUNK1 fixture failed"
 [ "$(json_get_section2_value VLAN Trunks TRUNK1 "$S4B_DIR/out_dup_conf.json")" = "0" ] || \
     fail "repeated conflicting TRUNK1 wrongly enabled nested TRUNK1"
-assert_parity "repeated conflicting TRUNK1=1/0" "$S4B_DIR/trunk_dup_conflict.json" 2 "$S4B_DIR/out_dup_conf.json"
 
 # Legacy root + structured VLAN properties: duplicate VLAN_01 filtered out, unique VLAN_02 & root VLAN_03 kept
 cat > "$S4B_DIR/mixed_vlans.json" <<'JSON'
@@ -426,10 +368,9 @@ cat > "$S4B_DIR/mixed_vlans.json" <<'JSON'
 }
 JSON
 run_prod "$S4B_DIR/mixed_vlans.json" 2 "$S4B_DIR/out_mixed_vlans.json" || fail "mixed root/structured VLAN fixture failed"
-[ "$(json_get_flag TAGGED_TRUNK1 "" "$S4B_DIR/out_mixed_vlans.json")" = "25,30" ] || \
-    fail "mixed root/structured VLAN TAGGED_TRUNK1 mismatch"
-assert_parity "mixed root/structured VLANs" "$S4B_DIR/mixed_vlans.json" 2 "$S4B_DIR/out_mixed_vlans.json"
-pass "R1 regressions: mixed/repeated TRUNK keys and legacy root + structured VLANs ($PARITY_TAG)"
+[ "$(json_get_flag TAGGED_TRUNK1 "" "$S4B_DIR/out_mixed_vlans.json")" = "none" ] || \
+    fail "mixed root/structured VLANs populated the trunk tagged list"
+pass "R1 regressions: mixed/repeated TRUNK keys and legacy root + structured VLANs"
 
 # --------------------------------------------------------------------------- #
 # 5. Failure paths: invalid HW source, injected batch failures, failed final  #
@@ -472,30 +413,21 @@ for bad_nid in 0 11 abc ""; do
 done
 cmp -s "$S5_DIR/existing.orig" "$S5_DIR/existing.json" || fail "invalid node_id altered existing output"
 
-# 5e. Injected failure on 1st batch (identity) and 2nd batch (trunks)
-# Native-compatible wrapper: no `command` builtin!
-for fail_on in 1 2; do
-    _rc=0
-    MERV_BASE="$PROD_BASE" TMPDIR="$TMP_ROOT/tmp" FAIL_ON="$fail_on" \
-    $RUN_SH -c '
-        unset VAR_SETTINGS_LOADED LIB_IDENTITY_LOADED LIB_MERVQT_LOADED LIB_JSON_LOADED LIB_NODE_JOBS_LOADED
-        VAR_SETTINGS_LOADED=1
-        merv_is_valid_node_id() { case "$1" in [1-9]|10) return 0 ;; *) return 1 ;; esac; }
-        . "$MERV_BASE/settings/lib_identity.sh"
-        . "$MERV_BASE/settings/lib_mervqt.sh"
-        . "$MERV_BASE/settings/lib_json.sh"
-        . "$MERV_BASE/settings/lib_node_jobs.sh"
-        _BATCH_CALLS=0
-        json_apply_batch() {
-            _BATCH_CALLS=$((_BATCH_CALLS + 1))
-            [ "$_BATCH_CALLS" -eq "$FAIL_ON" ] && return 3
-            _json_update_store "${2:-$SETTINGS_FILE}" "${3:-}" batch "" "" "$1" ""
-        }
-        mnj_prepare_node_settings "$1" 2 "$2" "$3"
-    ' _ "$S1_DIR/main.json" "$S5_DIR/existing.json" "$S1_DIR/node_hw.json" || _rc=$?
-    [ "$_rc" -ne 0 ] || fail "injected batch #$fail_on failure unexpectedly succeeded"
-    cmp -s "$S5_DIR/existing.orig" "$S5_DIR/existing.json" || fail "injected batch #$fail_on failure altered existing output"
-done
+# 5e. Injected identity and trunk batch failure
+if MERV_BASE="$PROD_BASE" TMPDIR="$TMP_ROOT/tmp" $RUN_SH -c '
+    unset VAR_SETTINGS_LOADED LIB_IDENTITY_LOADED LIB_MERVQT_LOADED LIB_JSON_LOADED LIB_NODE_JOBS_LOADED
+    VAR_SETTINGS_LOADED=1
+    merv_is_valid_node_id() { case "$1" in [1-9]|10) return 0 ;; *) return 1 ;; esac; }
+    . "$MERV_BASE/settings/lib_identity.sh"
+    . "$MERV_BASE/settings/lib_mervqt.sh"
+    . "$MERV_BASE/settings/lib_json.sh"
+    . "$MERV_BASE/settings/lib_node_jobs.sh"
+    json_apply_batch() { return 3; }
+    mnj_prepare_node_settings "$1" 2 "$2" "$3"
+' _ "$S1_DIR/main.json" "$S5_DIR/existing.json" "$S1_DIR/node_hw.json"; then
+    fail "injected batch failure unexpectedly succeeded"
+fi
+cmp -s "$S5_DIR/existing.orig" "$S5_DIR/existing.json" || fail "injected batch failure altered existing output"
 
 # 5f. Failed final publication: directory target and injected final mv failure
 mkdir -p "$S5_DIR/dir_target"
@@ -532,7 +464,7 @@ $RUN_SH -c '
 [ "$_rc" -ne 0 ] || fail "injected final mv failure unexpectedly succeeded"
 cmp -s "$S5_DIR/existing.orig" "$S5_DIR/existing.json" || fail "injected final mv failure altered existing output"
 
-# 5g. Deterministic batch redirection failures (initial & trunk reset) via directory
+# 5g. Deterministic batch redirection failure via directory
 # collision: verify nonzero return, cleanup, preserved output, and caller survival.
 REAL_MKDIR=""
 for _d in /bin /usr/bin; do
@@ -565,28 +497,6 @@ $RUN_SH -c '
 cmp -s "$S5_DIR/existing.orig" "$S5_DIR/existing.json" || fail "initial batch redirection altered existing output"
 assert_no_mpns_leaks "$S5_DIR"
 
-# Trunk _mpns_batch reset redirection collision
-_redir_trunk_out=$(MERV_BASE="$PROD_BASE" TMPDIR="$TMP_ROOT/tmp" REAL_MKDIR="$REAL_MKDIR" \
-$RUN_SH -c '
-    unset VAR_SETTINGS_LOADED LIB_IDENTITY_LOADED LIB_MERVQT_LOADED LIB_JSON_LOADED LIB_NODE_JOBS_LOADED
-    VAR_SETTINGS_LOADED=1
-    merv_is_valid_node_id() { case "$1" in [1-9]|10) return 0 ;; *) return 1 ;; esac; }
-    . "$MERV_BASE/settings/lib_identity.sh"
-    . "$MERV_BASE/settings/lib_mervqt.sh"
-    . "$MERV_BASE/settings/lib_json.sh"
-    . "$MERV_BASE/settings/lib_node_jobs.sh"
-    json_reset_trunks_section() {
-        _jrt_dir="${1%/*}"
-        rm -f "$_jrt_dir/batch" && "$REAL_MKDIR" "$_jrt_dir/batch"
-    }
-    rc=0
-    mnj_prepare_node_settings "$1" 2 "$2" "$3" 2>/dev/null || rc=$?
-    printf "CALLER_SURVIVED rc=%d\n" "$rc"
-' _ "$S1_DIR/main.json" "$S5_DIR/existing.json" "$S1_DIR/node_hw.json") || fail "trunk batch redirection subshell terminated"
-[ "$_redir_trunk_out" = "CALLER_SURVIVED rc=1" ] || \
-    fail "trunk batch redirection did not return control cleanly (got: $_redir_trunk_out)"
-cmp -s "$S5_DIR/existing.orig" "$S5_DIR/existing.json" || fail "trunk batch redirection altered existing output"
-assert_no_mpns_leaks "$S5_DIR"
 pass "invalid HW source, injected batch/redirection failures, failed publication, output preservation, and cleanup"
 
 # --------------------------------------------------------------------------- #
@@ -630,13 +540,12 @@ $RUN_SH -c '
 for nid in 1 2 3 4; do
     [ "$(json_get_section_value General NODE_ID "$S6_DIR/out_${nid}.json")" = "$nid" ] || fail "parallel NODE${nid} ID mismatch"
     [ "$(json_get_hw_value MODEL "" "$S6_DIR/out_${nid}.json")" = "NODE_MODEL_${nid}" ] || fail "parallel NODE${nid} HW mismatch"
-    assert_parity "parallel NODE${nid}" "$S1_DIR/main.json" "$nid" "$S6_DIR/out_${nid}.json" "$S6_DIR/hw_${nid}.json"
 done
 assert_no_mpns_leaks "$S6_DIR"
-pass "parallel NODE worker isolation and parity"
+pass "parallel NODE worker isolation"
 
 # --------------------------------------------------------------------------- #
-# 7. Call-count verification (with-trunk: 3 parses; no-trunk: 2 parses;       #
+# 7. Call-count verification (2 parses either way;       #
 #    0 individual setters in both)                                            #
 # --------------------------------------------------------------------------- #
 S7_DIR="$TMP_ROOT/c7_counts"
@@ -675,16 +584,11 @@ for mode in trunk notrunk; do
     p_cnt=$(grep -c '^parse$' "$clog" || true)
     b_cnt=$(grep -c '^batch$' "$clog" || true)
     s_cnt=$(grep -cE '^set_(flag|sec)$' "$clog" || true)
-    if [ "$mode" = "trunk" ]; then
-        [ "$p_cnt" -eq 3 ] || fail "trunk mode expected 3 parses, got $p_cnt"
-        [ "$b_cnt" -eq 2 ] || fail "trunk mode expected 2 batches, got $b_cnt"
-    else
-        [ "$p_cnt" -eq 2 ] || fail "notrunk mode expected 2 parses, got $p_cnt"
-        [ "$b_cnt" -eq 1 ] || fail "notrunk mode expected 1 batch, got $b_cnt"
-    fi
+    [ "$p_cnt" -eq 2 ] || fail "$mode expected 2 parses, got $p_cnt"
+    [ "$b_cnt" -eq 1 ] || fail "$mode expected 1 batch, got $b_cnt"
     [ "$s_cnt" -eq 0 ] || fail "$mode expected 0 individual setters, got $s_cnt"
 done
-pass "call counts verified: trunk=3 parses/2 batches/0 setters; notrunk=2 parses/1 batch/0 setters"
+pass "call counts verified: 2 parses/1 batch/0 setters with or without MAIN trunks"
 
 if [ -n "$BASE_LIB" ]; then
     printf 'NODE_PROJECTION_BATCH_INTEGRATION_OK (%s)\n' "$PARITY_TAG"

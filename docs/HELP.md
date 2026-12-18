@@ -75,7 +75,7 @@ MerVLAN adds VLAN configuration to Asuswrt-Merlin APs and can manage one device 
 
 > **4 - Nodes Connected Directly to Main Unit** <kbd>EXPERIMENTAL</kbd>
 >
-> This is an experimental extension of topology 2 or 3. The main unit still connects upstream through its **WAN port**, but downstream APs are plugged directly into selected **LAN ports** on the main unit.  
+> This is an experimental extension of topology 2 or 3. The main unit connects upstream through its **WAN port**. Each downstream AP connects its **WAN port** directly to a selected **LAN port** on the main unit.
 > Those LAN ports must be configured as 802.1Q trunk ports in MerVLAN's LAN Setup.  
 > MerVLAN supports one trunk hop from the **MAIN** unit to a directly connected **NODE**.  
 > Trunking from one **NODE** to another **NODE** is not supported. Every downstream node using this topology must connect directly to the main unit.  

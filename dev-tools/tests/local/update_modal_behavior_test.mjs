@@ -740,3 +740,30 @@ console.log('PASS: clear-log boundaries, failed initial baseline recovery and pr
   assert.match(asp, /index\.html\?mvm_load=.*MVM_WEB_LOAD_NONCE/);
 }
 console.log('PASS: correlated inventory refusal, retry, guarded parent refresh and fresh iframe action submission');
+
+for (const [parentMethod, operation, action, payload] of [
+  ['MVM_createBackup', 'create', 'manualbackup_vlanmgr', 'tag1'],
+  ['MVM_deleteBackup', 'delete', 'deletebackup_vlanmgr', 'mervlan.manual.backup.20260101-120000.tag1.tar.gz'],
+  ['MVM_deleteAllBackups', 'delete-all', 'deleteallbackups_vlanmgr', null],
+  ['MVM_restoreBackup', 'restore', 'restorebackup_vlanmgr', 'mervlan.backup.20260101-120000.tar.gz'],
+  ['MVM_undoRestore', 'undo-restore', 'undorestore_vlanmgr', null],
+  ['MVM_undoUpdate', 'undo-update', 'undoupdate_vlanmgr', null]
+]) {
+  const b = browser();
+  const tokens = [];
+  b.sameTab.parent[parentMethod] = token => { tokens.push(token); return true; };
+  const busyMessage = 'Another action is already running; try again after it finishes.';
+  b.setRoute(path => {
+    if (path.endsWith('maintenance_result.json')) return response({ request_token: 'stale-previous-token', state: 'success' });
+    if (tokens[0] && path.endsWith('/' + tokens[0] + '.json')) {
+      return response({ request_token: tokens[0], action, status: 'busy', message: busyMessage });
+    }
+    return undefined;
+  });
+  const payloadArg = payload === null ? 'null' : JSON.stringify(payload);
+  assert.equal(b.run(`startMaintenanceOperation({ parentMethod: "${parentMethod}", payload: ${payloadArg}, operation: "${operation}" })`), true);
+  await settle();
+  assert.equal(b.run('maintenanceBusy'), false, `${operation} cleared maintenanceBusy on correlated busy ack`);
+  assert.deepEqual(b.info.status.at(-1), [busyMessage, 'warning'], `${operation} surfaced correlated busy warning`);
+}
+console.log('PASS: correlated busy refusals settle promptly for all maintenance actions');

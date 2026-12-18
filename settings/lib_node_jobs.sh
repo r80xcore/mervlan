@@ -1,4 +1,4 @@
-# File: lib_node_jobs.sh || version="0.72.8"
+# File: lib_node_jobs.sh || version="0.72.9"
 # Bounded POSIX/BusyBox node-job helper.  Parents own locks and aggregation;
 # workers own only their job directories and one atomic terminal result.
 [ -n "${LIB_NODE_JOBS_LOADED:-}" ] && return 0 2>/dev/null
@@ -687,6 +687,28 @@ mnj_prepare_node_settings() {
       return 1
     fi
   fi
+
+  # LAN trunks are MAIN-only. Clear both structured and legacy flat values,
+  # including files that carry both representations, in the identity batch.
+  _mpns_trunk_keys=$(LC_ALL=C grep -Eo '"((TAGGED_|UNTAGGED_)?TRUNK|trunk)[1-8]"[[:space:]]*:' "$_mpns_tmp" |
+    sed 's/^"//;s/".*$//' | sort -u)
+  if [ -n "$_mpns_trunk_keys" ]; then
+    _mpns_has_trunks=0
+    grep -Eq '"Trunks"[[:space:]]*:[[:space:]]*\{' "$_mpns_tmp" && _mpns_has_trunks=1
+    for _mpns_trunk_key in $_mpns_trunk_keys; do
+      case "$_mpns_trunk_key" in
+        TRUNK*|trunk*) _mpns_trunk_value=0 ;;
+        *) _mpns_trunk_value=none ;;
+      esac
+      if { [ "$_mpns_has_trunks" -eq 1 ] &&
+           ! json_batch_append "$_mpns_batch" scalar "VLAN" "Trunks" "$_mpns_trunk_key" "$_mpns_trunk_value"; } ||
+         ! json_batch_append "$_mpns_batch" scalar "" "" "$_mpns_trunk_key" "$_mpns_trunk_value"; then
+        rm -rf -- "$_mpns_work" 2>/dev/null
+        return 1
+      fi
+    done
+  fi
+
   if ! json_apply_batch "$_mpns_batch" "$_mpns_tmp"; then
     rm -rf -- "$_mpns_work" 2>/dev/null
     return 1
@@ -696,50 +718,6 @@ mnj_prepare_node_settings() {
   if [ -n "$_mpns_hw_src" ] && ! json_replace_hardware_section "$_mpns_hw_src" "$_mpns_tmp"; then
     rm -rf -- "$_mpns_work" 2>/dev/null
     return 1
-  fi
-
-  # 3. Apply trunk rules (unify trunk configuration for node backhaul)
-  _mpns_main_has_trunk="no"
-  _mpns_ti=1
-  while [ "$_mpns_ti" -le 8 ]; do
-    if [ "$(json_get_flag "TRUNK${_mpns_ti}" "0" "$_mpns_main")" = "1" ]; then
-      _mpns_main_has_trunk="yes"
-      break
-    fi
-    _mpns_ti=$((_mpns_ti + 1))
-  done
-
-  if ! json_reset_trunks_section "$_mpns_tmp"; then
-    rm -rf -- "$_mpns_work" 2>/dev/null
-    return 1
-  fi
-  if [ "$_mpns_main_has_trunk" = "yes" ]; then
-    _mpns_vlan_scan_max=$(json_get_section_value "Hardware" "MAX_SSIDS" "$_mpns_tmp" 2>/dev/null)
-    case "$_mpns_vlan_scan_max" in
-      ''|0|*[!0-9]*)
-        _mpns_vlan_scan_max=$(json_get_section_value "Limits" "MAX_SSID_CAP" "$_mpns_tmp" 2>/dev/null)
-        case "$_mpns_vlan_scan_max" in ''|0|*[!0-9]*) _mpns_vlan_scan_max=16 ;; esac
-        ;;
-    esac
-    _mpns_vlan_list=""
-    _mpns_vi=1
-    while [ "$_mpns_vi" -le "$_mpns_vlan_scan_max" ]; do
-      _mpns_vid="$(json_get_flag "VLAN_$(printf '%02d' "$_mpns_vi")" "" "$_mpns_tmp")"
-      case "$_mpns_vid" in
-        ""|none|*[!0-9]*) ;;
-        *) _mpns_vlan_list="${_mpns_vlan_list}${_mpns_vlan_list:+,}${_mpns_vid}" ;;
-      esac
-      _mpns_vi=$((_mpns_vi + 1))
-    done
-    if [ -n "$_mpns_vlan_list" ]; then
-      printf '' > "$_mpns_batch" || { rm -rf -- "$_mpns_work" 2>/dev/null; return 1; }
-      if ! json_batch_append "$_mpns_batch" scalar "" "" "TRUNK1" "1" ||
-         ! json_batch_append "$_mpns_batch" scalar "" "" "TAGGED_TRUNK1" "$_mpns_vlan_list" ||
-         ! json_apply_batch "$_mpns_batch" "$_mpns_tmp"; then
-        rm -rf -- "$_mpns_work" 2>/dev/null
-        return 1
-      fi
-    fi
   fi
 
   if ! json_validate_file "$_mpns_tmp" || [ -d "$_mpns_out" ] || ! mv "$_mpns_tmp" "$_mpns_out" 2>/dev/null; then

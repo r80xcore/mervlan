@@ -523,8 +523,8 @@ run_in_case '
     json_validate_file "'"$NODE1_SET"'" || exit 21
     [ "$(json_get_flag IS_NODE unknown "'"$NODE1_SET"'")" = 1 ] || exit 22
     [ "$(json_get_flag NODE_ID unknown "'"$NODE1_SET"'")" = 1 ] || exit 23
-    [ "$(json_get_flag TRUNK1 unknown "'"$NODE1_SET"'")" = 1 ] || exit 24
-    [ "$(json_get_flag TAGGED_TRUNK1 unknown "'"$NODE1_SET"'")" = "10,20" ] || exit 25
+    [ "$(json_get_flag TRUNK1 unknown "'"$NODE1_SET"'")" = 0 ] || exit 24
+    [ "$(json_get_flag TAGGED_TRUNK1 unknown "'"$NODE1_SET"'")" = "none" ] || exit 25
     [ "$(json_get_hw_value MODEL unknown "'"$NODE1_SET"'")" = "ZenWiFi_XT8_NODE1" ] || exit 26
     verify_node_completion 1 "'"$NODE1_ASUS"'" || exit 27
 ' || fail 'case 1 projected settings or completion verification failed'
@@ -712,7 +712,7 @@ run_in_case '
     json_validate_file "'"$NODE1_SET"'" || exit 1
     [ "$(json_get_hw_value MODEL unknown "'"$NODE1_SET"'")" = "XT8_COMMA_NODE1" ] || exit 2
     [ "$(json_get_hw_value MAX_SSIDS unknown "'"$NODE1_SET"'")" = "6" ] || exit 3
-    [ "$(json_get_flag TAGGED_TRUNK1 unknown "'"$NODE1_SET"'")" = "10,20" ] || exit 4
+    [ "$(json_get_flag TAGGED_TRUNK1 unknown "'"$NODE1_SET"'")" = "none" ] || exit 4
 ' || fail 'case 8c Hardware preservation failed'
 
 # 8d. Canonical malformed/truncated Hardware (original fail-closed cases where
@@ -775,7 +775,7 @@ run_in_case '
     [ "$(json_get_hw_value WAN_IF unknown "'"$NODE1_SET"'")" = "eth0" ] || exit 5
     [ "$(json_get_flag IS_NODE unknown "'"$NODE1_SET"'")" = "1" ] || exit 6
     [ "$(json_get_flag NODE_ID unknown "'"$NODE1_SET"'")" = "1" ] || exit 7
-    [ "$(json_get_flag TAGGED_TRUNK1 unknown "'"$NODE1_SET"'")" = "10,20" ] || exit 8
+    [ "$(json_get_flag TAGGED_TRUNK1 unknown "'"$NODE1_SET"'")" = "none" ] || exit 8
 ' || fail 'case 8e full production MerVLAN settings.json Hardware preservation mismatch'
 pass '8. Separate original Hardware acquisition preserves canonical/full Hardware and rejects canonical corruption'
 

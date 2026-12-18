@@ -15,10 +15,10 @@ TEST_ROOT="/tmp/mervlan_tmp/selftest.boot-watchdog.$$"
 umask 077
 mkdir -p "$TEST_ROOT" || exit 1
 
-_p_before=""; _p_during=""; _p_after=""; _p_normal=""; _p_kill=""; _p_issue48=""
+_p_before=""; _p_during=""; _p_uncertain=""; _p_after=""; _p_normal=""; _p_kill=""; _p_issue48=""
 _replace_writer_pid=""
 _cleanup() {
-  for _p in "$_p_before" "$_p_during" "$_p_after" "$_p_normal" "$_p_kill" "$_p_issue48"; do
+  for _p in "$_p_before" "$_p_during" "$_p_uncertain" "$_p_after" "$_p_normal" "$_p_kill" "$_p_issue48"; do
     [ -n "$_p" ] && kill "$_p" 2>/dev/null || :
   done
   # The replacement publisher can be waiting on the same transient lock when
@@ -224,6 +224,7 @@ _run_watchdog() {
   case "$_rw_name" in
     before) _p_before="$_rw_pid" ;;
     during) _p_during="$_rw_pid" ;;
+    uncertain) _p_uncertain="$_rw_pid" ;;
     after) _p_after="$_rw_pid" ;;
     normal) _p_normal="$_rw_pid" ;;
     kill) _p_kill="$_rw_pid" ;;
@@ -250,21 +251,42 @@ wait "$_before_pid" 2>/dev/null; _before_rc=$?
 _during_dir="$TEST_ROOT/during"
 _run_watchdog during during incomplete || fail watchdog-during-start
 _during_pid="$_rw_pid"
-_wait_for "$_during_dir/context" || fail watchdog-during-context
+_wait_for "$_during_dir/ready" || fail watchdog-during-ready
 kill -TERM "$_during_pid" 2>/dev/null || :
 wait "$_during_pid" 2>/dev/null; _during_rc=$?
 [ "$_during_rc" -eq 143 ] || fail "TERM-during-handoff exit rc=$_during_rc"
 [ -e "$_during_dir/abandoned" ] || fail watchdog-during-not-abandoned
 [ ! -e "$_during_dir/successor-preserved" ] || fail watchdog-during-successor-marker
 [ ! -e "$_during_dir/marker" ] || fail watchdog-during-marker-retained
-[ -e "$_during_dir/abandoned" ] && [ ! -e "$_during_dir/successor-preserved" ] && pass term-during-handoff
+[ ! -e "$_during_dir/context" ] || fail watchdog-during-context-retained
+[ ! -e "$_during_dir/ready" ] && [ ! -e "$_during_dir/pid" ] &&
+  [ ! -e "$_during_dir/pid.start" ] || fail watchdog-during-transients-retained
+[ -e "$_during_dir/abandoned" ] && [ ! -e "$_during_dir/successor-preserved" ] &&
+  [ ! -e "$_during_dir/context" ] && pass term-during-handoff
+
+# TERM during the published handoff with uncertain DHCP abort leaves durable
+# DHCP state intact while still cleaning up this watchdog's own transients.
+_uncertain_dir="$TEST_ROOT/uncertain"
+_run_watchdog uncertain uncertain uncertain || fail watchdog-uncertain-start
+_uncertain_pid="$_rw_pid"
+_wait_for "$_uncertain_dir/ready" || fail watchdog-uncertain-ready
+kill -TERM "$_uncertain_pid" 2>/dev/null || :
+wait "$_uncertain_pid" 2>/dev/null; _uncertain_rc=$?
+[ "$_uncertain_rc" -eq 143 ] || fail "TERM-during-uncertain-handoff exit rc=$_uncertain_rc"
+[ -e "$_uncertain_dir/owner.active" ] && [ -e "$_uncertain_dir/handoff.active" ] ||
+  fail watchdog-uncertain-durable-state-lost
+[ ! -e "$_uncertain_dir/marker" ] && [ ! -e "$_uncertain_dir/context" ] &&
+  [ ! -e "$_uncertain_dir/ready" ] && [ ! -e "$_uncertain_dir/pid" ] &&
+  [ ! -e "$_uncertain_dir/pid.start" ] || fail watchdog-uncertain-transients-retained
+[ -e "$_uncertain_dir/owner.active" ] && [ ! -e "$_uncertain_dir/context" ] &&
+  pass term-during-uncertain-handoff-cleans-own-transients
 
 # If the successor completes before TERM, cleanup retires only the parent and
 # never calls the generic abandon path that could remove successor ownership.
 _after_dir="$TEST_ROOT/after"
 _run_watchdog after after uncertain || fail watchdog-after-start
 _after_pid="$_rw_pid"
-_wait_for "$_after_dir/context" || fail watchdog-after-context
+_wait_for "$_after_dir/ready" || fail watchdog-after-ready
 printf '%s\n' complete > "$_after_dir/abort_mode"
 kill -TERM "$_after_pid" 2>/dev/null || :
 wait "$_after_pid" 2>/dev/null; _after_rc=$?
@@ -272,7 +294,9 @@ wait "$_after_pid" 2>/dev/null; _after_rc=$?
 [ -e "$_after_dir/successor-preserved" ] || fail watchdog-after-successor-not-preserved
 [ ! -e "$_after_dir/abandon" ] || fail watchdog-after-called-generic-abandon
 [ ! -e "$_after_dir/marker" ] || fail watchdog-after-marker-retained
-[ -e "$_after_dir/successor-preserved" ] && [ ! -e "$_after_dir/abandon" ] && pass term-after-verified-successor
+[ ! -e "$_after_dir/context" ] || fail watchdog-after-context-retained
+[ -e "$_after_dir/successor-preserved" ] && [ ! -e "$_after_dir/abandon" ] &&
+  [ ! -e "$_after_dir/context" ] && pass term-after-verified-successor
 
 # Normal completion uses the same terminal path and leaves no transient state.
 _normal_dir="$TEST_ROOT/normal"

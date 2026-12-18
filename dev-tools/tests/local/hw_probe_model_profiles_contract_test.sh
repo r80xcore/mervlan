@@ -29,4 +29,28 @@ awk '
   END { exit duplicate ? 1 : 0 }
 ' "$PROBE" >/dev/null || fail 'verification candidates duplicate a supported hardware profile'
 
+work=$(mktemp -d)
+trap 'rm -rf "$work"' 0
+mapper="$ROOT/functions/device_support_mapper.sh"
+sed -n '/^HEADER_LINE=/p; /^PLACEHOLDER_LINE=/p; /^patch_hw_probe() (/,/^)/p' "$mapper" > "$work/mapper.sh"
+. "$work/mapper.sh"
+say() { :; }
+patched="$work/hw_probe.sh"
+for mode in 755 750; do
+    cp "$PROBE" "$patched"
+    chmod "$mode" "$patched"
+    patch_hw_probe "$patched" FIXTURE 'FIXTURE) MODEL="fixture" ;;' || fail 'mapper patch failed'
+    [ "$(stat -c %a "$patched")" = "$mode" ] || fail 'mapper changed hw_probe.sh permissions'
+    patch_hw_probe "$patched" FIXTURE 'FIXTURE) MODEL="replacement" ;;' || fail 'mapper replacement failed'
+    grep -Fq 'FIXTURE) MODEL="replacement" ;;' "$patched" || fail 'mapper lost the replacement'
+    [ "$(grep -c '^FIXTURE)' "$patched")" -eq 1 ] || fail 'mapper duplicated the mapping'
+    [ "$(stat -c %a "$patched")" = "$mode" ] || fail 'mapper replacement changed permissions'
+done
+cp "$patched" "$work/before"
+if (mv() { return 1; }; patch_hw_probe "$patched" FIXTURE 'FIXTURE) MODEL="failed" ;;'); then
+    fail 'mapper reported success after failed publish'
+fi
+cmp -s "$work/before" "$patched" || fail 'failed mapper publish changed the original'
+if find "$work" -name '.hw-probe-patch.*' | grep -q .; then fail 'mapper leaked its staging directory'; fi
+
 printf 'HW_PROBE_MODEL_PROFILES_CONTRACT_OK\n'

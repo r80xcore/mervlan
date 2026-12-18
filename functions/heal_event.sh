@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.78"                     #
+#                  - File: heal_event.sh || version="0.80"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -179,7 +179,8 @@ if [ -z "${ETH_PORTS:-}" ]; then
 fi
 
 # Initialize SSID filter based on node identity (affects which VLAN slots we consider)
-MERV_NODE_ID="$(json_get_flag NODE_ID "" "$SETTINGS_FILE")"
+MERV_IS_NODE="$(json_get_scalar IS_NODE "$SETTINGS_FILE")"
+MERV_NODE_ID="$(json_get_scalar NODE_ID "$SETTINGS_FILE")"
 ssid_filter_init "$MERV_NODE_ID"
 # ============================================================================ #
 #                          INITIALIZATION & SETUP                              #
@@ -1238,7 +1239,8 @@ $vlan"
 
   # Trunk VLANs from VLAN.Trunks section (both tagged and untagged)
   idx=1
-  while [ $idx -le 8 ]; do
+  while [ "${MERV_IS_NODE:-0}" != "1" ] && [ "${_SSID_FILTER_TOKEN:-MAIN}" = "MAIN" ] &&
+        [ "$idx" -le 8 ]; do
     # First check if trunk is enabled (TRUNKx must be 1 or positive integer)
     trunk_enabled=$(json_get_section2_value "VLAN" "Trunks" "TRUNK${idx}" "$SETTINGS_FILE" 2>/dev/null)
     if [ -z "$trunk_enabled" ]; then
@@ -1540,7 +1542,8 @@ $vlan"
     done
 
     idx=1
-    while [ $idx -le 8 ]; do
+    while [ "${MERV_IS_NODE:-0}" != "1" ] && [ "${_SSID_FILTER_TOKEN:-MAIN}" = "MAIN" ] &&
+          [ "$idx" -le 8 ]; do
       # First check if trunk is enabled (TRUNKx must be 1 or positive integer)
       trunk_enabled=$(json_get_section2_value "VLAN" "Trunks" "TRUNK${idx}" "$SETTINGS_FILE" 2>/dev/null)
       if [ -z "$trunk_enabled" ]; then
@@ -1964,8 +1967,8 @@ if should_heal_event "$EVENT"; then
         fi
       elif type ebtables >/dev/null 2>&1; then
         _evt_rules=$(ebtables -t filter -L 2>/dev/null)
-        restore_merv_qt_shield "$_evt_rules"
-        merv_qt_ensure_expected_rules
+        # The strict restorer already verifies and repairs the quarantine.
+        restore_merv_qt_shield "$_evt_rules" || merv_qt_ensure_expected_rules
         type restore_merv_mac_shield >/dev/null 2>&1 && restore_merv_mac_shield "$_evt_rules"
       fi
       ;;

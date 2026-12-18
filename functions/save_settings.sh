@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: save_settings.sh || version="0.62"                     #
+#               - File: save_settings.sh || version="0.63"                     #
 # ============================================================================ #
 # - Purpose:    Save current vlanmgr_* settings from custom_settings.txt into  #
 #               settings.json (persistent storage) and public settings.json.   #
@@ -749,6 +749,7 @@ save_candidate_is_empty_object() {
 }
 
 seed_general_section_if_missing() {
+    local _sg_refresh
     if grep -q '"General"[[:space:]]*:' "${_save_candidate}" 2>/dev/null; then
         return 0
     fi
@@ -759,7 +760,7 @@ seed_general_section_if_missing() {
             '  "General": {' \
             '    "_description": "Global addon flags and behavior toggles",' \
             '    "AUTO_SYNC_SETTINGS": "1",' \
-            '    "HTML_CLIENT_REFRESH_MINUTES": "30",' \
+            '    "HTML_CLIENT_REFRESH_MINUTES": "0",' \
             '    "NODE_PARALLELISM": "2",' \
             '    "BOOT_RC_TIMEOUT": "45"' \
             '  }' \
@@ -770,7 +771,10 @@ seed_general_section_if_missing() {
         rm -f "${_sg_seed_tmp}" 2>/dev/null
         return 1
     fi
-    if awk '
+    # Keep a saved interval when migrating a legacy flat settings file.
+    _sg_refresh=$(json_get_scalar HTML_CLIENT_REFRESH_MINUTES "${_save_candidate}")
+    case "$_sg_refresh" in ''|*[!0-9]*) _sg_refresh=0 ;; esac
+    if awk -v refresh="$_sg_refresh" '
             BEGIN { seeded=0 }
             {
                 if (!seeded && $0 ~ /^[[:space:]]*[{][[:space:]]*[}][[:space:]]*$/) {
@@ -778,7 +782,7 @@ seed_general_section_if_missing() {
                     print "  \"General\": {"
                     print "    \"_description\": \"Global addon flags and behavior toggles\","
                     print "    \"AUTO_SYNC_SETTINGS\": \"1\","
-                    print "    \"HTML_CLIENT_REFRESH_MINUTES\": \"30\","
+                    print "    \"HTML_CLIENT_REFRESH_MINUTES\": \"" refresh "\","
                     print "    \"NODE_PARALLELISM\": \"2\","
                     print "    \"BOOT_RC_TIMEOUT\": \"45\""
                     print "  }"
@@ -791,7 +795,7 @@ seed_general_section_if_missing() {
                     print "  \"General\": {"
                     print "    \"_description\": \"Global addon flags and behavior toggles\","
                     print "    \"AUTO_SYNC_SETTINGS\": \"1\","
-                    print "    \"HTML_CLIENT_REFRESH_MINUTES\": \"30\","
+                    print "    \"HTML_CLIENT_REFRESH_MINUTES\": \"" refresh "\","
                     print "    \"NODE_PARALLELISM\": \"2\","
                     print "    \"BOOT_RC_TIMEOUT\": \"45\""
                     print "  },"
