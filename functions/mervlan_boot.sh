@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: mervlan_boot.sh || version="0.58"                     #
+#              - File: mervlan_boot.sh || version="0.72.12"                 #
 # ============================================================================ #
 # - Purpose:    Manage MerVLAN Manager auto-start, service-event helper, and   #
 #               SSH propagation to nodes for fully automated VLAN management.  #
@@ -22,15 +22,34 @@
 : "${MERV_BASE:=/jffs/addons/mervlan}"
 if { [ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -z "${LOG_SETTINGS_LOADED:-}" ]; } || \
    { [ -z "${VAR_SETTINGS_LOADED:-}" ] && [ -n "${LOG_SETTINGS_LOADED:-}" ]; }; then
-  unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_JSON_LOADED LIB_SSH_LOADED LIB_MERVQT_LOADED
+  unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_JSON_LOADED LIB_SSH_LOADED LIB_MERVQT_LOADED LIB_OWNER_LOCK_LOADED LIB_ACTION_ACK_LOADED
 fi
 [ -n "${VAR_SETTINGS_LOADED:-}" ] || . "$MERV_BASE/settings/var_settings.sh"
 [ -n "${LOG_SETTINGS_LOADED:-}" ] || . "$MERV_BASE/settings/log_settings.sh"
-[ -f "$TEMPLATE_LIB" ] || { error -c vlan,cli "Missing template library: $TEMPLATE_LIB"; exit 1; }
-. "$TEMPLATE_LIB"
+if [ -z "${MERV_TEMPLATE_LIB_LOADED:-}" ]; then
+  [ -f "$TEMPLATE_LIB" ] || { error -c vlan,cli "Missing template library: $TEMPLATE_LIB"; exit 1; }
+  . "$TEMPLATE_LIB"
+elif ! type tpl_path >/dev/null 2>&1; then
+  error -c vlan,cli "Preloaded template library is unavailable"
+  exit 1
+fi
 [ -n "${LIB_JSON_LOADED:-}" ] || . "$MERV_BASE/settings/lib_json.sh"
 [ -n "${LIB_SSH_LOADED:-}" ] || . "$MERV_BASE/settings/lib_ssh.sh"
-[ -n "${LIB_MERVQT_LOADED:-}" ] || . "$MERV_BASE/settings/lib_mervqt.sh" 2>/dev/null || true
+[ -n "${LIB_OWNER_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_owner_lock.sh" 2>/dev/null || {
+  error -c vlan,cli "Unable to load the owner-lock library; refusing boot action"
+  exit 1
+}
+[ -n "${LIB_MERVQT_LOADED:-}" ] || . "$MERV_BASE/settings/lib_mervqt.sh" 2>/dev/null || {
+  error -c vlan,cli "Unable to load the DHCP/L2 safety library; refusing boot action"
+  exit 1
+}
+if [ -z "${LIB_UPDATE_STATE_LOADED:-}" ] && [ -r "$MERV_BASE/settings/lib_update_state.sh" ]; then
+  . "$MERV_BASE/settings/lib_update_state.sh" 2>/dev/null || true
+fi
+[ -n "${LIB_NODE_RECONCILE_LOADED:-}" ] || . "$MERV_BASE/settings/lib_node_reconcile.sh" 2>/dev/null || true
+if [ -f "$MERV_BASE/settings/lib_action_ack.sh" ]; then
+  [ -n "${LIB_ACTION_ACK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_ack.sh"
+fi
 # =========================================== End of MerVLAN environment setup #
 SSH_NODE_USER=$(get_node_ssh_user)
 SSH_NODE_PORT=$(get_node_ssh_port)
@@ -40,6 +59,226 @@ SSH_NODE_PORT=$(get_node_ssh_port)
 
 # Action from command line ($1 parameter: enable/disable/setupenable/etc)
 ACTION="$1"
+ACTION_REQUEST_TOKEN="$2"
+
+# Status/report is also a safe reconciliation entry point for owners left by a
+# killed manager. Only the reconciliation needs admission, so release any
+# Action lock acquired here before collecting status or querying nodes.
+boot_status_reconcile() {
+  type merv_dhcp_hold_reconcile >/dev/null 2>&1 || return 0
+  if [ -z "${LIB_ACTION_LOCK_LOADED:-}" ]; then
+    [ -r "$MERV_BASE/settings/lib_action_lock.sh" ] &&
+      . "$MERV_BASE/settings/lib_action_lock.sh" 2>/dev/null || return 0
+  fi
+  type merv_action_lock_enter_mutation >/dev/null 2>&1 && merv_action_lock_enter_mutation || return 0
+  local mode="$MERV_ACTION_LOCK_MODE" path="${MERV_ACTION_LOCK_PATH_ACTIVE:-}"
+  local nonce="${MERV_ACTION_LOCK_NONCE:-}" start="${MERV_ACTION_LOCK_START:-}" rc=0
+  merv_dhcp_hold_reconcile status-start >/dev/null 2>&1 || rc=1
+  if [ "$mode" = self ]; then
+    merv_action_lock_leave "$path" "$nonce" "$start" "$mode" || rc=1
+    merv_action_lock_clear_child_context
+  fi
+  [ "$rc" -eq 0 ] || warn -c vlan,cli "DHCP hold reconciliation or Action release could not complete before status"
+}
+case "$ACTION" in
+  status|report) boot_status_reconcile ;;
+esac
+
+boot_action_name() {
+  case "$ACTION" in
+    enable) printf '%s' 'enableservice_vlanmgr' ;;
+    disable) printf '%s' 'disableservice_vlanmgr' ;;
+    *) printf '%s' "$ACTION" ;;
+  esac
+}
+
+boot_action_ack_error() {
+  type action_ack_error >/dev/null 2>&1 || return 0
+  local _ba_error_result='{}' _ba_error_code="${2:-}"
+  if [ "$#" -eq 3 ]; then
+    _ba_error_result="${2:-}"
+    [ -n "$_ba_error_result" ] || _ba_error_result='{}'
+    _ba_error_code="$3"
+  fi
+  action_ack_error "$ACTION_REQUEST_TOKEN" "$(boot_action_name)" "$_ba_error_result" "$1" '[]' "$_ba_error_code" || {
+    warn -c vlan,cli "Unable to publish boot-action error acknowledgement"
+    return 1
+  }
+}
+
+boot_action_ack_complete() {
+  _ba_status="$1"
+  _ba_boot="$2"
+  _ba_message="$3"
+  _ba_warnings="${4:-[]}"
+  _ba_result="{\"BOOT_ENABLED\":\"${_ba_boot}\"}"
+  case "$_ba_status" in
+    partial)
+      if type action_ack_partial >/dev/null 2>&1; then
+        action_ack_partial "$ACTION_REQUEST_TOKEN" "$(boot_action_name)" "$_ba_result" "$_ba_message" "$_ba_warnings" || {
+          warn -c vlan,cli "Unable to publish boot-action partial acknowledgement"
+          return 1
+        }
+      fi
+      ;;
+    *)
+      if type action_ack_ok >/dev/null 2>&1; then
+        action_ack_ok "$ACTION_REQUEST_TOKEN" "$(boot_action_name)" "$_ba_result" "$_ba_message" "$_ba_warnings" || {
+          warn -c vlan,cli "Unable to publish boot-action completion acknowledgement"
+          return 1
+        }
+      fi
+      ;;
+  esac
+}
+
+node_preflight_failure_is_transient() {
+  case "${MERV_SSH_LAST_REASON:-${MERV_SSH_TRUST_LAST_REASON:-}}" in
+    unreachable|timeout|refused|no-route) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+schedule_node_reconcile() {
+  _snr_action="$1"
+  _snr_now=$(date +%s 2>/dev/null || printf '0')
+  case "$_snr_now" in ''|*[!0-9]*) _snr_now=0 ;; esac
+  _snr_delay="${MERV_NODE_RECONCILE_DELAY_SEC:-300}"
+  case "$_snr_delay" in ''|*[!0-9]*) _snr_delay=300 ;; esac
+  _snr_next=$((_snr_now + _snr_delay))
+  _snr_detail=$(printf '%s' "${MERV_SSH_LAST_DETAIL:-node temporarily unavailable}" | tr ' ' '_' | tr -cd 'A-Za-z0-9._:/-')
+  _snr_digest=$(merv_node_list_digest 2>/dev/null) || return 1
+  [ -n "$_snr_digest" ] && [ "$_snr_digest" != unknown ] || return 1
+  if type merv_node_reconcile_write >/dev/null 2>&1 &&
+     merv_node_reconcile_write "$_snr_action" "${MERV_SSH_LAST_REASON:-unreachable}" \
+       "${_snr_detail:-node-unavailable}" 0 "$_snr_next" "$_snr_digest"; then
+    info -c vlan,cli "Node action '$_snr_action' deferred: a bounded retry is scheduled in ${_snr_delay}s"
+    return 0
+  fi
+  warn -c vlan,cli "Node action '$_snr_action' could not publish its bounded retry marker"
+  return 1
+}
+
+process_pending_node_reconcile() {
+  type merv_node_reconcile_active >/dev/null 2>&1 || return 1
+  merv_node_reconcile_active || return 0
+  if [ -L "$MERV_NODE_RECONCILE_FILE" ] || [ ! -f "$MERV_NODE_RECONCILE_FILE" ] ||
+     ! _pnr_record=$(awk -F= '
+       $1 == "format" || $1 == "action" || $1 == "next_epoch" || $1 == "node_digest" {
+         if (seen[$1]++ || NF != 2) bad = 1
+         value[$1] = $2
+       }
+       END {
+         if (bad || value["format"] != "1" ||
+             value["action"] !~ /^(enable|disable|setupenable|setupdisable|nodeenable|nodedisable)$/ ||
+             value["next_epoch"] !~ /^[0-9]+$/ ||
+             value["node_digest"] !~ /^[A-Za-z0-9.:_-]+$/) exit 1
+         print value["action"], value["next_epoch"], value["node_digest"]
+       }' "$MERV_NODE_RECONCILE_FILE" 2>/dev/null); then
+    warn -c vlan,cli "Could not read a valid deferred node retry marker"
+    return 1
+  fi
+  IFS=' ' read -r _pnr_action _pnr_next _pnr_digest <<EOF
+$_pnr_record
+EOF
+  _pnr_now=$(date +%s 2>/dev/null || printf '0')
+  case "$_pnr_now" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_pnr_next" -ge 0 ] 2>/dev/null || return 1
+  [ "$_pnr_now" -ge "$_pnr_next" ] || return 0
+  _pnr_current_digest=$(merv_node_list_digest 2>/dev/null) || return 1
+  if [ "$_pnr_digest" = unknown ] || [ "$_pnr_digest" != "$_pnr_current_digest" ]; then
+    warn -c vlan,cli "Deferred node action discarded: configured targets changed or could not be verified"
+    merv_node_reconcile_clear || warn -c vlan,cli "Could not retire the incompatible deferred node retry marker"
+    return 1
+  fi
+  merv_action_lock_export_child_context &&
+    (merv_action_lock_parent_owned "$MERV_ACTION_LOCK_PATH_ACTIVE") || return 75
+  info -c vlan,cli "Retrying deferred node action '$_pnr_action' after the bounded recovery delay"
+  MERV_NODE_RECONCILE_SUPPRESS_SCHEDULE=1 sh "$0" "$_pnr_action"
+  _pnr_rc=$?
+  if [ "$_pnr_rc" -eq 75 ]; then
+    info -c vlan,cli "Deferred node action '$_pnr_action' is still pending: action or maintenance admission unavailable"
+    return 75
+  fi
+  if [ "$_pnr_rc" -ne 0 ]; then
+    warn -c vlan,cli "Deferred node action '$_pnr_action' failed after its bounded retry (rc=$_pnr_rc)"
+  fi
+  merv_node_reconcile_clear || {
+    warn -c vlan,cli "Could not clear the completed deferred node retry marker"
+    return 1
+  }
+  return "$_pnr_rc"
+}
+
+  case "$ACTION" in
+    enable|disable|setupenable|setupdisable|nodeenable|nodedisable|cronenable|crondisable|reconcile-pending)
+      _boot_admission_rc=0
+      { [ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh"; } &&
+        merv_action_lock_enter_mutation || _boot_admission_rc=$?
+      if [ "$_boot_admission_rc" -ne 0 ]; then
+        boot_action_ack_error "Boot action blocked: action or maintenance admission unavailable" '{}' "UPDATE_MAINTENANCE_ACTIVE"
+        if [ "$ACTION:${MERV_BOOT_CRON_RETRY:-0}:$_boot_admission_rc:${MERV_ACTION_LOCK_LAST_FAILURE:-}" != \
+             "cronenable:1:3:action-lock-busy" ]; then
+          error -c vlan,cli "Boot action '$ACTION' refused: action or maintenance admission unavailable"
+        fi
+        exit 75
+      fi
+      if [ "$MERV_ACTION_LOCK_MODE" = self ]; then
+        _boot_action_path=$MERV_ACTION_LOCK_PATH_ACTIVE _boot_action_nonce=$MERV_ACTION_LOCK_NONCE
+        _boot_action_start=$MERV_ACTION_LOCK_START
+        trap '_boot_rc=$?; merv_action_lock_leave "$_boot_action_path" "$_boot_action_nonce" "$_boot_action_start" self || _boot_rc=1; exit "$_boot_rc"' 0
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+      fi
+      if [ "$ACTION" = reconcile-pending ] && [ "$MERV_ACTION_LOCK_MODE" = none ]; then
+        exit 75
+      fi
+      ;;
+  esac
+
+boot_settings_flag_count() {
+  awk -v key="$1" '
+    { contents = contents " " $0 }
+    END { print gsub("\"" key "\"[[:space:]]*:", "", contents) }
+  ' "$SETTINGS_FILE"
+}
+
+persist_boot_enabled_state() {
+  local _pbes_value="$1" _pbes_count=0 _pbes_current=""
+  if [ -s "$SETTINGS_FILE" ]; then
+    _pbes_count=$(boot_settings_flag_count BOOT_ENABLED) || return 1
+    [ "$_pbes_count" -le 1 ] || return 1
+    _pbes_current=$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null) || return 1
+  fi
+  if [ "$_pbes_current" != "$_pbes_value" ]; then
+    json_set_flag BOOT_ENABLED "$_pbes_value" "$SETTINGS_FILE" >/dev/null 2>&1 || return 1
+  else
+    json_validate_file "$SETTINGS_FILE" || return 1
+  fi
+
+  # Current installs expose SETTINGS_FILE through a public symlink. Preserve
+  # compatibility with older installs where the public path is a regular copy,
+  # otherwise the Settings modal keeps reading a stale BOOT_ENABLED value.
+  if [ -f "${PUBLIC_SETTINGS_FILE:-}" ] && [ ! -L "$PUBLIC_SETTINGS_FILE" ] && \
+     ! cmp -s "$SETTINGS_FILE" "$PUBLIC_SETTINGS_FILE" 2>/dev/null; then
+    if ! (
+      _pbes_work="${PUBLIC_SETTINGS_FILE%/*}/.boot-settings.$$"
+      (umask 077; mkdir "$_pbes_work") || exit 1
+      trap 'rm -rf "$_pbes_work"' 0
+      trap 'exit 1' HUP INT TERM
+      # Keep the regular copy's own metadata while staging the canonical bytes.
+      cp -p "$PUBLIC_SETTINGS_FILE" "$_pbes_work/settings" &&
+        cat "$SETTINGS_FILE" > "$_pbes_work/settings" &&
+        cmp -s "$SETTINGS_FILE" "$_pbes_work/settings" &&
+        [ -f "$PUBLIC_SETTINGS_FILE" ] && [ ! -L "$PUBLIC_SETTINGS_FILE" ] &&
+        mv -f "$_pbes_work/settings" "$PUBLIC_SETTINGS_FILE"
+    ) 2>/dev/null; then
+      warn -c vlan,cli "Failed to refresh the public settings copy after changing BOOT_ENABLED"
+    fi
+  fi
+  return 0
+}
 # Marker format and lock helper
 MARKER_PREFIX="### >>> MERVLAN START:"
 MARKER_SUFFIX="### <<< MERVLAN END:"
@@ -103,7 +342,10 @@ inject_template() {
   tpl=$(tpl_path "$name" "$resolved" "$dest") || return 1
   copy_inject "$tpl" "$dest"
   rc=$?
-  rm -f "$tpl" 2>/dev/null || :
+  if ! rm -f "$tpl" 2>/dev/null; then
+    warn -c vlan,cli "Could not remove temporary rendered template $tpl"
+    [ "$rc" -eq 0 ] && rc=1
+  fi
   return $rc
 }
 
@@ -113,8 +355,27 @@ remove_template_block() {
   tpl=$(tpl_path "$name" "$resolved" "$dest") || return 1
   remove_inject "$tpl" "$dest"
   rc=$?
-  rm -f "$tpl" 2>/dev/null || :
+  if ! rm -f "$tpl" 2>/dev/null; then
+    warn -c vlan,cli "Could not remove temporary rendered template $tpl"
+    [ "$rc" -eq 0 ] && rc=1
+  fi
   return $rc
+}
+
+reconcile_legacy_boot_file_locks() {
+  _rbl_dest=""
+  _rbl_lock=""
+  for _rbl_dest in "$SERVICE_EVENT_WRAPPER" "$SERVICES_START"; do
+    _rbl_lock="$LOCKDIR/${_rbl_dest##*/}.lock"
+    [ -e "$_rbl_lock" ] || [ -L "$_rbl_lock" ] || continue
+    [ -d "$_rbl_lock" ] && continue
+    [ ! -L "$_rbl_lock" ] || {
+      error -c vlan,cli "Refusing legacy boot-file lock symlink $_rbl_lock"
+      return 1
+    }
+    merv_lock_quarantine_legacy_file "$_rbl_lock" "boot-file" || return 1
+  done
+  return 0
 }
 
 is_node() {
@@ -145,6 +406,19 @@ marker_present() {
   LC_ALL=C grep -qF "$start_base" "$dest" 2>/dev/null
 }
 
+cleanup_boot_temp_files() {
+  _boot_cleanup_failed=0
+  for _boot_cleanup_path in "$@"; do
+    [ -n "$_boot_cleanup_path" ] || continue
+    [ -e "$_boot_cleanup_path" ] || continue
+    if ! rm -f "$_boot_cleanup_path" 2>/dev/null; then
+      warn -c vlan,cli "Could not remove temporary boot-injection file $_boot_cleanup_path"
+      _boot_cleanup_failed=1
+    fi
+  done
+  [ "$_boot_cleanup_failed" -eq 0 ]
+}
+
 # copy_inject — Marker-bounded injection that preserves surrounding content
 # Args: $1=rendered_template_path, $2=dest_file
 # Returns: 0 on success (injected or updated), 1 on failure
@@ -154,7 +428,9 @@ copy_inject() {
 
   local block_file md5 tplid destid start_tag end_tag start_base end_base shebang_line tmp_sb first_line
 
-  block_file="$(mktemp "${TMPDIR:-/tmp}/merv_inj_block.XXXXXX" 2>/dev/null || printf '%s/merv_inj_block.%s' "${TMPDIR:-/tmp}" "$$")"
+  block_file="${TMPDIR:-/tmp}/merv_inj_block.$$"
+  [ ! -e "$block_file" ] || { error -c vlan,cli "Temporary injection path already exists"; return 1; }
+  ( umask 077; : > "$block_file" ) 2>/dev/null || return 1
 
   md5="$(_content_md5 "$tmpl")"
   tplid="$(_template_id "$tmpl")"
@@ -180,8 +456,14 @@ copy_inject() {
     printf '%s\n' "$end_tag"
   } > "$block_file"
 
-  mkdir -p "$(dirname "$dest")" 2>/dev/null || { rm -f "$block_file" 2>/dev/null || :; return 1; }
-  [ -f "$dest" ] || : > "$dest"
+  if ! mkdir -p "$(dirname "$dest")" 2>/dev/null; then
+    cleanup_boot_temp_files "$block_file"
+    return 1
+  fi
+  if [ ! -f "$dest" ] && ! : > "$dest" 2>/dev/null; then
+    cleanup_boot_temp_files "$block_file"
+    return 1
+  fi
 
   case "$dest" in
     /jffs/scripts/*)
@@ -193,20 +475,26 @@ copy_inject() {
     if [ -s "$dest" ]; then
       if ! head -n 1 "$dest" 2>/dev/null | grep -q '^#!'; then
         tmp_sb="${dest}.shebang.$$"
-        {
+        if ! {
           printf '%s\n' "$shebang_line"
           cat "$dest"
-        } > "$tmp_sb" 2>/dev/null && mv -f "$tmp_sb" "$dest" 2>/dev/null || rm -f "$tmp_sb" 2>/dev/null || :
+        } > "$tmp_sb" 2>/dev/null || ! mv -f "$tmp_sb" "$dest" 2>/dev/null; then
+          cleanup_boot_temp_files "$tmp_sb"
+          return 1
+        fi
       fi
     else
-      printf '%s\n' "$shebang_line" > "$dest" 2>/dev/null || :
+      if ! printf '%s\n' "$shebang_line" > "$dest" 2>/dev/null; then
+        cleanup_boot_temp_files "$block_file"
+        return 1
+      fi
     fi
   fi
 
   if LC_ALL=C grep -Fq "$start_base" "$dest"; then
     if ! LC_ALL=C grep -Fq "$end_base" "$dest"; then
       error -c vlan,cli "Cowardly refusing to modify $dest: found START marker without matching END. Please fix markers manually."
-      rm -f "$block_file" 2>/dev/null || :
+      cleanup_boot_temp_files "$block_file" "$tmp_sb"
       return 1
     fi
   fi
@@ -241,7 +529,10 @@ copy_inject() {
     if LC_ALL=C grep -qF "$start_base" "$dest"; then
       mv -f "$tmp_new" "$dest" || return 1
     else
-      rm -f "$tmp_new" 2>/dev/null || :
+      if ! rm -f "$tmp_new" 2>/dev/null; then
+        warn -c vlan,cli "Could not remove unused injection staging file $tmp_new"
+        return 1
+      fi
       if [ -s "$dest" ]; then
         last_char=$(tail -c 1 "$dest" 2>/dev/null | tr '\n' '_')
         [ "$last_char" = "_" ] || printf '\n' >> "$dest"
@@ -266,31 +557,50 @@ copy_inject() {
             skipping = 0
           }
         }
-      ' "$dest" > "$dedupe_tmp" || { rm -f "$dedupe_tmp" 2>/dev/null || :; break; }
-      mv -f "$dedupe_tmp" "$dest" || { rm -f "$dedupe_tmp" 2>/dev/null || :; break; }
+      ' "$dest" > "$dedupe_tmp" || {
+        if ! rm -f "$dedupe_tmp" 2>/dev/null; then
+          warn -c vlan,cli "Could not remove duplicate-injection staging file $dedupe_tmp"
+        fi
+        return 1
+      }
+      if ! mv -f "$dedupe_tmp" "$dest"; then
+        if ! rm -f "$dedupe_tmp" 2>/dev/null; then
+          warn -c vlan,cli "Could not remove duplicate-injection staging file $dedupe_tmp"
+        fi
+        return 1
+      fi
     done
 
     return 0
   }
 
-  if [ "$MERV_DISABLE_LOCKS" = "1" ] || ! merv_has flock; then
-    inject_block || { rm -f "$block_file" "$tmp_new" 2>/dev/null || :; return 1; }
+  if [ "$MERV_DISABLE_LOCKS" = "1" ]; then
+    if ! inject_block; then
+      cleanup_boot_temp_files "$block_file" "$tmp_new"
+      return 1
+    fi
   else
-    mkdir -p "$LOCKDIR" 2>/dev/null || :
-    if ! (
-      flock -x 200 || exit 1
-      inject_block
-    ) 200>"$LOCKDIR/$(basename "$dest").lock"; then
-      rm -f "$block_file" "$tmp_new" 2>/dev/null || :
+    _boot_file_lock="$LOCKDIR/$(basename "$dest").lock"
+    merv_owner_lock_acquire "$_boot_file_lock" 0 0 boot-file || {
+      cleanup_boot_temp_files "$block_file" "$tmp_new"
+      return 1
+    }
+    _boot_lock_nonce="$MERV_LOCK_NONCE"; _boot_lock_start="$MERV_LOCK_START"
+    if inject_block; then _boot_inject_rc=0; else _boot_inject_rc=$?; fi
+    if ! merv_owner_lock_release "$_boot_file_lock" "$_boot_lock_nonce" >/dev/null 2>&1; then _boot_inject_rc=1; fi
+    if [ "$_boot_inject_rc" -ne 0 ]; then
+      cleanup_boot_temp_files "$block_file" "$tmp_new"
       return 1
     fi
   fi
 
   if [ ! -x "$dest" ] && head -n 1 "$dest" 2>/dev/null | grep -q '^#!'; then
-    chmod 755 "$dest" 2>/dev/null || warn -c vlan,cli "Could not set chmod on $dest"
+    chmod 755 "$dest" 2>/dev/null || {
+      warn -c vlan,cli "Could not set chmod on $dest"
+    }
   fi
 
-  rm -f "$block_file" 2>/dev/null || :
+  cleanup_boot_temp_files "$block_file" "$tmp_new" || return 1
   return 0
 }
 
@@ -342,19 +652,27 @@ remove_inject() {
     mv -f "$tmp_new" "$dest"
   }
 
-  if [ "$MERV_DISABLE_LOCKS" = "1" ] || ! merv_has flock; then
-    remove_block || { rm -f "$tmp_new" 2>/dev/null || :; return 1; }
+  if [ "$MERV_DISABLE_LOCKS" = "1" ]; then
+    if ! remove_block; then
+      cleanup_boot_temp_files "$tmp_new"
+      return 1
+    fi
   else
-    mkdir -p "$LOCKDIR" 2>/dev/null || :
-    if ! (
-      flock -x 200 || exit 1
-      remove_block
-    ) 200>"$LOCKDIR/$(basename "$dest").lock"; then
-      rm -f "$tmp_new" 2>/dev/null || :
+    _boot_file_lock="$LOCKDIR/$(basename "$dest").lock"
+    merv_owner_lock_acquire "$_boot_file_lock" 0 0 boot-file || {
+      cleanup_boot_temp_files "$tmp_new"
+      return 1
+    }
+    _boot_lock_nonce="$MERV_LOCK_NONCE"; _boot_lock_start="$MERV_LOCK_START"
+    if remove_block; then _boot_remove_rc=0; else _boot_remove_rc=$?; fi
+    if ! merv_owner_lock_release "$_boot_file_lock" "$_boot_lock_nonce" >/dev/null 2>&1; then _boot_remove_rc=1; fi
+    if [ "$_boot_remove_rc" -ne 0 ]; then
+      cleanup_boot_temp_files "$tmp_new"
       return 1
     fi
   fi
 
+  cleanup_boot_temp_files "$tmp_new" || return 1
   return 0
 }
 
@@ -394,7 +712,7 @@ run_ssh_command() {
 
     info -c cli,vlan "Running '$cmd' on NODE${node_id} ($node_ip) via SSH..."
     # Execute command on node with MERV_NODE_CONTEXT=1 (forces local node execution)
-    remote="cd '$MERV_BASE/functions' && MERV_NODE_CONTEXT=1 ./mervlan_boot.sh '$cmd'"
+    remote="cd '$MERV_BASE/functions' && MERV_NODE_CONTEXT=1 sh ./mervlan_boot.sh '$cmd'"
 
   if merv_ssh_exec "$node_id" "$node_ip" "$remote" >/dev/null 2>&1; then
         info -c cli,vlan "✓ Command '$cmd' succeeded on NODE${node_id} ($node_ip)"
@@ -446,8 +764,10 @@ EOF
 
   if [ "$overall_success" = "true" ]; then
     info -c cli,vlan "✓ All nodes processed successfully for '$cmd'"
+    return 0
   else
     warn -c cli,vlan "⚠️  Some nodes failed for '$cmd'"
+    return 1
   fi
 }
 
@@ -469,7 +789,7 @@ collect_node_status() {
     while read -r node_id node_ip; do
       [ -n "$node_ip" ] || continue
       # Single SSH invocation per node; grab the last line from remote's report
-      ns=$(merv_ssh_exec "$node_id" "$node_ip" "cd '$MERV_BASE/functions' && ./mervlan_boot.sh report" 2>/dev/null | tail -1)
+      ns=$(merv_ssh_exec "$node_id" "$node_ip" "cd '$MERV_BASE/functions' && sh ./mervlan_boot.sh report" 2>/dev/null | tail -1)
       if [ -n "$ns" ]; then
         # Normalize empty reply
         [ -n "$ns" ] || ns="REPORT error=empty"
@@ -490,11 +810,27 @@ EOF
 check_mac_shield_state() {
   mac_shield_state="off"
   if type ebtables >/dev/null 2>&1; then
-    _ms_rules=$(ebtables -t filter -L MERV_MAC 2>/dev/null | grep -c "^-s " 2>/dev/null || echo 0)
+    _ms_rules=$(ebtables -t filter -L MERV_MAC 2>/dev/null | grep -c "^-s " 2>/dev/null || :)
     if [ "${_ms_rules:-0}" -gt 0 ]; then
       mac_shield_state="on(${_ms_rules})"
     fi
   fi
+}
+
+boot_delete_cron() {
+  "$CRU_BIN" d "$CRON_NAME" 2>/dev/null || :
+}
+
+boot_cron_entry_present() {
+  printf '%s\n' "$1" | awk -v job="$CRON_NAME" \
+    -v entry="*/5 * * * * $INJ_BASE/functions/heal_event.sh cron" '
+    $0 == entry { found = 1 }
+    index($0, entry) == 1 {
+      tag = substr($0, length(entry) + 1)
+      sub(/^[[:space:]]+/, "", tag)
+      if (tag == "#" job "#" || tag == "#" job) found = 1
+    }
+    END { exit !found }'
 }
 
 enable_cron_now() {
@@ -503,8 +839,15 @@ enable_cron_now() {
     return 0
   fi
 
+  if [ "${MERV_BOOT_CRON_RETRY:-0}" = 1 ]; then
+    local _ecn_list
+    if _ecn_list=$("$CRU_BIN" l 2>/dev/null) && boot_cron_entry_present "$_ecn_list"; then
+      return 0
+    fi
+  fi
+
   info -c vlan,cli "Enabling cron: $CRON_NAME (*/5) -> $INJ_BASE/functions/heal_event.sh cron"
-  "$CRU_BIN" d "$CRON_NAME" 2>/dev/null
+  boot_delete_cron || return 1
 
   if "$CRU_BIN" a "$CRON_NAME" "*/5 * * * * $INJ_BASE/functions/heal_event.sh cron"; then
     info -c vlan,cli "Cron job $CRON_NAME added"
@@ -513,7 +856,13 @@ enable_cron_now() {
     return 1
   fi
 
-  if "$CRU_BIN" l 2>/dev/null | grep -q "$INJ_BASE/functions/heal_event.sh cron"; then
+  if [ "${MERV_BOOT_CRON_RETRY:-0}" = 1 ]; then
+    if ! _ecn_list=$("$CRU_BIN" l 2>/dev/null) || ! boot_cron_entry_present "$_ecn_list"; then
+      warn -c vlan,cli "Cron verification failed: $CRON_NAME not listed"
+      return 1
+    fi
+    info -c vlan,cli "Cron confirmed for $CRON_NAME"
+  elif "$CRU_BIN" l 2>/dev/null | grep -q "$INJ_BASE/functions/heal_event.sh cron"; then
     info -c vlan,cli "Cron confirmed for $CRON_NAME"
   else
     warn -c vlan,cli "Cron verification failed: $CRON_NAME not listed"
@@ -523,77 +872,198 @@ enable_cron_now() {
 disable_cron_now() {
   if [ -z "$CRU_BIN" ]; then
     warn -c vlan,cli "Cron disable skipped: cru command not available"
-    return 0
+    return 1
   fi
 
-  "$CRU_BIN" d "$CRON_NAME" 2>/dev/null
+  boot_delete_cron || return 1
 
-  if "$CRU_BIN" l 2>/dev/null | grep -q "$INJ_BASE/functions/heal_event.sh cron"; then
+  _dcn_cron_list=$("$CRU_BIN" l 2>/dev/null)
+  _dcn_cron_list_rc=$?
+  if [ "$_dcn_cron_list_rc" -ne 0 ]; then
+    warn -c vlan,cli "Cron disable verification failed; could not list cron entries"
+    return 1
+  fi
+
+  if printf '%s\n' "$_dcn_cron_list" | grep -q "$INJ_BASE/functions/heal_event.sh cron"; then
     warn -c vlan,cli "Cron disable verification failed; entry still present"
+    return 1
   else
     info -c vlan,cli "Cron disabled: $CRON_NAME"
   fi
+  return 0
 }
 
 # =============================================================================== #
 # MAIN ACTION DISPATCH — Entry point for all actions (enable/disable/status/etc)  #
 # =============================================================================== #
 
+# Node-propagating boot actions must prove the complete configured node set
+# before touching local hooks, cron, ebtables, or boot state.  Internal node
+# invocations and explicitly quiesced update/recovery flows already own their
+# separate preflight. A directly invoked NODE also has no fleet to preflight.
+# Require an unambiguous persisted role for this additional local path.
 case "$ACTION" in
+  enable|disable|setupenable|setupdisable|nodeenable|nodedisable)
+    _boot_local_scope=0
+    case "$ACTION:${2:-}" in
+      nodeenable:--local|nodeenable:-l|nodeenable:local|nodedisable:--local|nodedisable:-l|nodedisable:local)
+        _boot_local_scope=1 ;;
+      nodeenable:*|nodedisable:*) _boot_local_scope="${MERV_FORCE_LOCAL:-0}" ;;
+    esac
+    if [ "$_boot_local_scope" != 1 ] &&
+       [ "${MERV_NODE_CONTEXT:-0}" != "1" ] && [ "${MERV_SKIP_NODE_SYNC:-0}" != "1" ] &&
+       ! { [ "$(json_get_flag IS_NODE "" "$SETTINGS_FILE" 2>/dev/null)" = "1" ] &&
+           json_validate_file "$SETTINGS_FILE" && [ "$(boot_settings_flag_count IS_NODE)" = "1" ]; }; then
+      _boot_records_intent=0
+      if [ "${MERV_NODE_RECONCILE_SUPPRESS_SCHEDULE:-0}" != 1 ] &&
+         [ "$MERV_ACTION_LOCK_MODE" != none ]; then
+        _boot_records_intent=1
+      fi
+      if ! merv_ssh_preflight_configured_nodes; then
+        if node_preflight_failure_is_transient; then
+          if [ "$_boot_records_intent" = 1 ]; then
+            if ! schedule_node_reconcile "$ACTION"; then
+              boot_action_ack_error "Boot action failed to record its new retry intent" "BOOT_INTENT_WRITE_FAILED"
+              exit 1
+            fi
+            boot_action_ack_error "Boot action deferred: configured node is temporarily unreachable; retry is scheduled" \
+              '{"reason":"node-unreachable"}' "NODE_UNREACHABLE"
+          fi
+          error -c vlan,cli "Boot action '$ACTION' deferred before local mutation: ${MERV_SSH_LAST_DETAIL:-node temporarily unreachable}"
+        else
+          boot_action_ack_error "Boot action blocked: complete SSH trust preflight failed" \
+            '{"reason":"ssh-trust-required"}' "SSH_TRUST_REQUIRED"
+          error -c vlan,cli "Boot action '$ACTION' refused before local mutation: ${MERV_SSH_LAST_DETAIL:-SSH trust preflight failed}"
+        fi
+        exit 1
+      fi
+      if [ "$_boot_records_intent" = 1 ] &&
+         ! { type merv_node_reconcile_clear >/dev/null 2>&1 && merv_node_reconcile_clear; }; then
+        boot_action_ack_error "Boot action refused: could not retire the preceding retry intent" "BOOT_INTENT_CLEAR_FAILED"
+        error -c vlan,cli "Could not retire the preceding deferred boot intent"
+        exit 1
+      fi
+    fi
+    ;;
+esac
+
+case "$ACTION" in
+  reconcile-pending)
+    process_pending_node_reconcile
+    exit $?
+    ;;
   # =========================================================================== #
   # enable — Boot MerVLAN at router startup; enable mervlan.asp auto-load       #
   # =========================================================================== #
   enable)
+    _boot_partial=0
+    _boot_warnings='[]'
     # Ensure /jffs/scripts directory exists for system startup scripts
-    mkdir -p "$SCRIPTS_DIR"
+    mkdir -p "$SCRIPTS_DIR" || {
+      boot_action_ack_error "Failed to create scripts directory" "SCRIPTS_DIR_CREATE_FAILED"
+      exit 1
+    }
 
     # Inject services-start code to auto-load mervlan.asp at system boot
-    inject_template "$TEMPLATE_SERVICES" "$SERVICES_START" || { error -c vlan,cli "Failed to install services-start"; exit 1; }
+    inject_template "$TEMPLATE_SERVICES" "$SERVICES_START" || {
+      error -c vlan,cli "Failed to install services-start"
+      boot_action_ack_error "Failed to install services-start" "SERVICES_START_INSTALL_FAILED"
+      exit 1
+    }
     info -c vlan,cli "Installed services-start with MERV_BASE=$MERV_BASE (service-event managed at setup)"
 
     # Persist boot enabled state to settings.json
-    if ! json_set_flag "BOOT_ENABLED" "1" "$SETTINGS_FILE" >/dev/null 2>&1; then
+    if ! persist_boot_enabled_state "1"; then
       warn -c vlan,cli "Failed to persist BOOT_ENABLED=1"
+      _boot_partial=1
+      _boot_warnings='["BOOT_ENABLED could not be persisted"]'
     fi
     # Enable cron job for periodic VLAN health checks (main + nodes)
-    enable_cron_now
+    if ! enable_cron_now; then
+      _boot_partial=1
+      _boot_warnings='["One or more secondary enable operations failed"]'
+    fi
 
-    # Arm MERV_MAC secondary shield from best available db (JFFS checkpoint or active)
-    type ebt_mac_shield_init_and_apply >/dev/null 2>&1 && {
-      ebt_mac_shield_init_and_apply "$(merv_mac_best_db 2>/dev/null || true)"
-      info -c vlan,cli "MERV_MAC: secondary shield armed"
-    }
+    # Required local enforcement precedes propagation; a failed reload is an
+    # explicit partial recovery state, never a completed boot enable action.
+    _boot_mac_enforced=1
+    if type ebt_mac_shield_init_and_apply >/dev/null 2>&1; then
+      if ebt_mac_shield_init_and_apply "$(merv_mac_best_db 2>/dev/null || true)"; then
+        info -c vlan,cli "MERV_MAC: secondary shield armed"
+      else
+        _boot_mac_enforced=0
+        _boot_partial=1
+        _boot_warnings='["Boot enable is incomplete: local MAC Shield enforcement failed; recovery is required"]'
+        error -c vlan,cli "MERV_MAC: local shield enforcement failed; node boot enable propagation suppressed"
+      fi
+    else
+      _boot_mac_enforced=0
+      _boot_partial=1
+      _boot_warnings='["Boot enable is incomplete: MAC Shield enforcement is unavailable; recovery is required"]'
+      error -c vlan,cli "MERV_MAC: shield enforcement is unavailable; node boot enable propagation suppressed"
+    fi
 
     # Propagate enable action to all configured nodes via SSH
-    handle_nodes_via_ssh "enable"
+    if [ "$_boot_mac_enforced" = "1" ] && ! handle_nodes_via_ssh "enable"; then
+      _boot_partial=1
+      _boot_warnings='["Boot enable succeeded locally; one or more nodes could not be reached"]'
+    fi
+    if [ "$_boot_partial" = "1" ]; then
+      boot_action_ack_complete partial 1 "Boot service enabled with warnings" "$_boot_warnings"
+    else
+      boot_action_ack_complete ok 1 "Boot service enabled"
+    fi
     ;;
 
   # =============================================================================== #
   # disable — Disable boot; remove services-start injection but keep service-event  #
   # =============================================================================== #
   disable)
+    _boot_partial=0
+    _boot_warnings='[]'
     # Remove injected services-start code (idempotent; no-op if not found)
     if [ -f "$SERVICES_START" ]; then
-      remove_template_block "$TEMPLATE_SERVICES" "$SERVICES_START" || warn -c vlan,cli "Failed to remove injected services-start content"
+      if ! remove_template_block "$TEMPLATE_SERVICES" "$SERVICES_START"; then
+        error -c vlan,cli "Failed to remove injected services-start content"
+        boot_action_ack_error "Failed to remove services-start content" "SERVICES_START_REMOVE_FAILED"
+        exit 1
+      fi
     fi
     # Persist boot disabled state to settings.json
-    if ! json_set_flag "BOOT_ENABLED" "0" "$SETTINGS_FILE" >/dev/null 2>&1; then
+    if ! persist_boot_enabled_state "0"; then
       warn -c vlan,cli "Failed to persist BOOT_ENABLED=0"
+      _boot_partial=1
+      _boot_warnings='["BOOT_ENABLED could not be persisted"]'
     fi
 
     info -c vlan,cli "Removed services-start injection (service-event unchanged)"
 
     # Disable cron job (main + nodes)
-    disable_cron_now
+    if ! disable_cron_now; then
+      _boot_partial=1
+      _boot_warnings='["One or more secondary disable operations failed"]'
+    fi
 
     # Tear down MERV_MAC secondary shield (db files retained for re-enable)
-    type ebt_mac_shield_teardown >/dev/null 2>&1 && {
-      ebt_mac_shield_teardown
-      info -c vlan,cli "MERV_MAC: secondary shield torn down (db files retained)"
-    }
+    if type ebt_mac_shield_teardown >/dev/null 2>&1; then
+      if ebt_mac_shield_teardown; then
+        info -c vlan,cli "MERV_MAC: secondary shield torn down (db files retained)"
+      else
+        warn -c vlan,cli "MERV_MAC: secondary shield teardown reported an error"
+        _boot_partial=1
+      fi
+    fi
 
     # Propagate disable action to all configured nodes via SSH
-    handle_nodes_via_ssh "disable"
+    if ! handle_nodes_via_ssh "disable"; then
+      _boot_partial=1
+      _boot_warnings='["Boot disable succeeded locally; one or more nodes could not be reached"]'
+    fi
+    if [ "$_boot_partial" = "1" ]; then
+      boot_action_ack_complete partial 0 "Boot service disabled with warnings" "$_boot_warnings"
+    else
+      boot_action_ack_complete ok 0 "Boot service disabled"
+    fi
     ;;
 
   # ========================================================================== #
@@ -601,6 +1071,19 @@ case "$ACTION" in
   # ========================================================================== #
 
   cronenable)
+    if [ "${MERV_BOOT_CRON_RETRY:-0}" = 1 ]; then
+      [ "$MERV_ACTION_LOCK_MODE" != none ] || exit 75
+      if ! json_validate_file "$SETTINGS_FILE" ||
+         [ "$(boot_settings_flag_count BOOT_ENABLED)" != 1 ]; then
+        error -c vlan,cli "Startup cron refused: BOOT_ENABLED is unverifiable"
+        exit 1
+      fi
+      case "$(json_get_scalar BOOT_ENABLED "$SETTINGS_FILE" 2>/dev/null)" in
+        0) info -c vlan,cli "Startup cron skipped: boot is disabled"; exit 0 ;;
+        1) ;;
+        *) error -c vlan,cli "Startup cron refused: BOOT_ENABLED is unverifiable"; exit 1 ;;
+      esac
+    fi
     if enable_cron_now; then
       info -c vlan,cli "cronenable action completed"
       exit 0
@@ -622,12 +1105,18 @@ case "$ACTION" in
   # setupenable — Setup-only: install service-event wrapper on main router     #
   # ========================================================================== #
   setupenable)
+    if ! reconcile_legacy_boot_file_locks; then
+      error -c vlan,cli "Refusing setupenable while legacy boot-file lock state is ambiguous"
+      exit 1
+    fi
     # Ensure /jffs/scripts directory exists
-    mkdir -p "$SCRIPTS_DIR"
+    mkdir -p "$SCRIPTS_DIR" || { error -c vlan,cli "Failed to create $SCRIPTS_DIR"; exit 1; }
     # Inject service-event wrapper into system rc_service handler
-  inject_template "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" || { error -c vlan,cli "Failed to install service-event"; exit 1; }
+    inject_template "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" || { error -c vlan,cli "Failed to install service-event"; exit 1; }
+    marker_present "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" || { error -c vlan,cli "Service-event injection verification failed"; exit 1; }
     # Inject addon boot entry into services-start (for addon install.sh auto-load)
-  inject_template "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || { error -c vlan,cli "Failed to install addon boot entry"; exit 1; }
+    inject_template "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || { error -c vlan,cli "Failed to install addon boot entry"; exit 1; }
+    marker_present "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || { error -c vlan,cli "services-start injection verification failed"; exit 1; }
     info -c vlan,cli "Installed service-event with MERV_BASE=$MERV_BASE (setup-only)"
     # Propagate setupenable to all configured nodes via SSH
     handle_nodes_via_ssh "setupenable"
@@ -637,33 +1126,61 @@ case "$ACTION" in
   # setupdisable — Setup-only: remove service-event wrapper and addon entry    #
   # ========================================================================== #
   setupdisable)
+    if ! reconcile_legacy_boot_file_locks; then
+      error -c vlan,cli "Refusing setupdisable while legacy boot-file lock state is ambiguous"
+      exit 1
+    fi
+    _setupdisable_failed=0
     # Remove injected service-event wrapper content (idempotent)
     if [ -f "$SERVICE_EVENT_WRAPPER" ]; then
-  remove_template_block "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" || warn -c vlan,cli "Failed to remove injected service-event content"
-      info -c vlan,cli "Removed service-event injection (setup-only disable)"
+      if ! remove_template_block "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER"; then
+        error -c vlan,cli "Failed to remove injected service-event content"
+        _setupdisable_failed=1
+      elif marker_present "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER"; then
+        error -c vlan,cli "Service-event injection remains after setupdisable"
+        _setupdisable_failed=1
+      else
+        info -c vlan,cli "Removed service-event injection (setup-only disable)"
+      fi
     else
       info -c vlan,cli "service-event not present; nothing to disable"
     fi
     # Remove injected addon boot entry from services-start (idempotent)
     if [ -f "$SERVICES_START" ]; then
-  remove_template_block "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || warn -c vlan,cli "Failed to remove addon boot entry"
+      if ! remove_template_block "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START"; then
+        error -c vlan,cli "Failed to remove addon boot entry"
+        _setupdisable_failed=1
+      elif marker_present "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START"; then
+        error -c vlan,cli "Addon boot entry remains after setupdisable"
+        _setupdisable_failed=1
+      fi
     fi
     # Tear down MERV_QT quarantine chain: flush rules, remove FORWARD/INPUT
     # jumps, then delete chain. Strict ebtables order: -F before -D, -D before
     # -X. No restart_wireless needed — rules vanish silently in milliseconds.
     if type ebtables >/dev/null 2>&1; then
-      ebtables -t filter -F MERV_QT 2>/dev/null || true
-      ebtables -t filter -D FORWARD -j MERV_QT 2>/dev/null || true
-      ebtables -t filter -D INPUT   -j MERV_QT 2>/dev/null || true
-      ebtables -t filter -X MERV_QT 2>/dev/null || true
+      if ! merv_qt_teardown; then
+        error -c vlan,cli "MERV_QT: quarantine chain teardown failed"
+        exit 1
+      fi
       info -c vlan,cli "MERV_QT: quarantine chain torn down"
     fi
     # Tear down MERV_MAC secondary shield and remove persistent db files
-    ebt_mac_shield_teardown
+    if ! ebt_mac_shield_teardown; then
+      error -c vlan,cli "MERV_MAC: secondary shield teardown failed"
+      exit 1
+    fi
     info -c vlan,cli "MERV_MAC: secondary shield torn down"
-    rm -f "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS" 2>/dev/null || true
-    # Propagate setupdisable to all configured nodes via SSH
-    handle_nodes_via_ssh "setupdisable"
+    if ! rm -f "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS" 2>/dev/null; then
+      error -c vlan,cli "MERV_MAC: could not remove persistent shield database files"
+      exit 1
+    fi
+    # Propagate setupdisable to all configured nodes via SSH. Preserve any
+    # local hook-removal failure even if node propagation itself succeeds.
+    if ! handle_nodes_via_ssh "setupdisable"; then
+      _setupdisable_failed=1
+    fi
+    [ "$_setupdisable_failed" -eq 0 ] || exit 1
     ;;
   
   # ========================================================================== #
@@ -690,6 +1207,28 @@ case "$ACTION" in
         error -c vlan,cli "Ensure IS_NODE is 1 in settings.json or run via SSH with MERV_NODE_CONTEXT=1"
         exit 1
       fi
+      # Explicit local calls establish the baseline for staged activation.
+      # Direct setup (including ordinary Install's SSH call) also provisions
+      # the next-boot manager hook from the node's saved boot preference.
+      case "$scope" in
+        --local|-l|local) _node_boot=baseline ;;
+        *)
+          _node_boot=""
+          if [ -f "$SETTINGS_FILE" ] && [ -r "$SETTINGS_FILE" ] &&
+             json_validate_file "$SETTINGS_FILE" &&
+             [ "$(boot_settings_flag_count BOOT_ENABLED)" = "1" ]; then
+            _node_boot=$(json_get_flag BOOT_ENABLED "" "$SETTINGS_FILE" 2>/dev/null)
+          fi
+          case "$_node_boot" in
+            0|1) ;;
+            *) error -c vlan,cli "Unknown NODE BOOT_ENABLED; preserving boot hooks"; exit 1 ;;
+          esac
+          ;;
+      esac
+      if ! reconcile_legacy_boot_file_locks; then
+        error -c vlan,cli "Refusing nodeenable while legacy boot-file lock state is ambiguous"
+        exit 1
+      fi
       mkdir -p "$SCRIPTS_DIR"
       # Shared handler now lives under functions/ and is synced from main
       if [ -n "${SERVICE_EVENT_HANDLER:-}" ] && [ -f "$SERVICE_EVENT_HANDLER" ]; then
@@ -699,15 +1238,37 @@ case "$ACTION" in
         warn -c vlan,cli "service-event-handler missing at $SERVICE_EVENT_HANDLER"
       fi
 
-      # Install node service-event wrapper (shared template)
+      # Install the configured-node baseline from the currently active target
+      # templates.
       inject_template "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" || { error -c vlan,cli "Failed to install node service-event"; exit 1; }
+      inject_template "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START" || { error -c vlan,cli "Failed to install node addon boot entry"; exit 1; }
+
+      # The explicit enable/disable actions own immediate cron and shield state.
+      case "$_node_boot" in
+        1)
+          inject_template "$TEMPLATE_SERVICES" "$SERVICES_START" || { error -c vlan,cli "Failed to install node services-start"; exit 1; }
+          ;;
+        0)
+          if marker_present "$TEMPLATE_SERVICES" "$SERVICES_START"; then
+            remove_template_block "$TEMPLATE_SERVICES" "$SERVICES_START" ||
+              { error -c vlan,cli "Failed to remove inactive node services-start"; exit 1; }
+          fi
+          ;;
+      esac
+      if [ "$_node_boot" != baseline ]; then
+        _node_manager_count=$(LC_ALL=C grep -cF "$MARKER_PREFIX $(_dest_id "$SERVICES_START") [tpl=$TEMPLATE_SERVICES.v" "$SERVICES_START") ||
+          [ "$?" -eq 1 ] || exit 1
+        [ "$_node_manager_count" = "$_node_boot" ] ||
+          { error -c vlan,cli "Node services-start marker count does not match BOOT_ENABLED"; exit 1; }
+      fi
+
       chmod 755 "$SERVICE_EVENT_WRAPPER" 2>/dev/null || \
         warn -c vlan,cli "Could not chmod 755 $SERVICE_EVENT_WRAPPER"
       if [ -n "$BOOT_SCRIPT" ]; then
         chmod 755 "$BOOT_SCRIPT" 2>/dev/null || warn -c vlan,cli "Could not chmod 755 $BOOT_SCRIPT"
       fi
 
-      info -c vlan,cli "Installed node service-event wrapper with shared handler (MERV_BASE=$MERV_BASE)"
+      info -c vlan,cli "Installed node service-event and addon boot templates (MERV_BASE=$MERV_BASE)"
       exit 0
     fi
 
@@ -723,7 +1284,7 @@ case "$ACTION" in
     info -c vlan,cli "Propagating nodeenable to nodes: $NODE_LIST"
     # Propagate to all nodes via SSH
     handle_nodes_via_ssh "nodeenable"
-    exit 0
+    exit $?
     ;;
 
   # ============================================================================ #
@@ -749,6 +1310,10 @@ case "$ACTION" in
         info -c vlan,cli "Not flagged as node; skipping nodedisable"
         exit 0
       fi
+      if ! disable_cron_now; then
+        error -c vlan,cli "Could not disable MerVLAN health cron on node"
+        exit 1
+      fi
       # Remove node service-event wrapper injection if present
       if [ -f "$SERVICE_EVENT_WRAPPER" ]; then
         remove_template_block "$TEMPLATE_SERVICE_EVENT" "$SERVICE_EVENT_WRAPPER" \
@@ -756,23 +1321,45 @@ case "$ACTION" in
       else
         info -c vlan,cli "service-event not present on node; nothing to disable"
       fi
-      # Remove addon boot entry from services-start if present
+      # Remove both node-owned services-start blocks.  disable normally removes
+      # the active manager block first, but nodedisable is deliberately complete
+      # and idempotent when called on its own during recovery/uninstall.
+      _nodedisable_failed=0
       if [ -f "$SERVICES_START" ]; then
-        remove_template_block "$TEMPLATE_SERVICES" "$SERVICES_START" \
-          || warn -c vlan,cli "Failed to remove services-start block"
+        if ! remove_template_block "$TEMPLATE_SERVICES" "$SERVICES_START"; then
+          error -c vlan,cli "Failed to remove services-start block"
+          _nodedisable_failed=1
+        elif marker_present "$TEMPLATE_SERVICES" "$SERVICES_START"; then
+          error -c vlan,cli "Manager services-start block remains after nodedisable"
+          _nodedisable_failed=1
+        fi
+        if ! remove_template_block "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START"; then
+          error -c vlan,cli "Failed to remove addon boot block"
+          _nodedisable_failed=1
+        elif marker_present "$TEMPLATE_SERVICES_ADDON" "$SERVICES_START"; then
+          error -c vlan,cli "Addon boot block remains after nodedisable"
+          _nodedisable_failed=1
+        fi
       fi
       # Tear down MERV_QT quarantine chain on this node
       if type ebtables >/dev/null 2>&1; then
-        ebtables -t filter -F MERV_QT 2>/dev/null || true
-        ebtables -t filter -D FORWARD -j MERV_QT 2>/dev/null || true
-        ebtables -t filter -D INPUT   -j MERV_QT 2>/dev/null || true
-        ebtables -t filter -X MERV_QT 2>/dev/null || true
+        if ! merv_qt_teardown; then
+          error -c vlan,cli "MERV_QT: quarantine chain teardown failed"
+          exit 1
+        fi
         info -c vlan,cli "MERV_QT: quarantine chain torn down"
       fi
       # Tear down MERV_MAC secondary shield and remove persistent db files
-      ebt_mac_shield_teardown
+      if ! ebt_mac_shield_teardown; then
+        error -c vlan,cli "MERV_MAC: secondary shield teardown failed"
+        exit 1
+      fi
       info -c vlan,cli "MERV_MAC: secondary shield torn down"
-      rm -f "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS" 2>/dev/null || true
+      if ! rm -f "$MERV_MAC_DB_ACTIVE" "$MERV_MAC_DB_JFFS" 2>/dev/null; then
+        error -c vlan,cli "MERV_MAC: could not remove persistent shield database files"
+        exit 1
+      fi
+      [ "$_nodedisable_failed" -eq 0 ] || exit 1
       exit 0
     fi
 
@@ -849,7 +1436,7 @@ case "$ACTION" in
     fi
 
     # Local hardware label (main router) and node flag
-    local hw_label
+    hw_label=""
     hw_label="$(json_get_flag "PRODUCTID" "Unknown" "$HW_SETTINGS_FILE" 2>/dev/null)"
     if is_node; then
       is_node_state=yes
@@ -912,6 +1499,71 @@ case "$ACTION" in
       info -c vlan,cli "Status:"
       info -c vlan,cli "<--- Main Unit --->"
       info -c vlan,cli "${hw_label} boot=${boot_state} addon=${addon_state} service-event=${event_state} cron=${cron_state} is_node=${is_node_state} mac_shield=${mac_shield_state}"
+    fi
+
+    if type merv_dhcp_hold_status >/dev/null 2>&1; then
+      info -c vlan,cli "<--- DHCP Hold State --->"
+      merv_dhcp_hold_status 2>&1 | while IFS= read -r _dhcp_status_line; do
+        [ -n "$_dhcp_status_line" ] && info -c vlan,cli "$_dhcp_status_line"
+      done
+    fi
+    if [ -x "$MERV_BASE/functions/post_apply_worker.sh" ]; then
+      info -c vlan,cli "<--- Observation State --->"
+      sh "$MERV_BASE/functions/post_apply_worker.sh" status 2>&1 |
+        while IFS= read -r _observation_status_line; do
+          [ -n "$_observation_status_line" ] && info -c vlan,cli "$_observation_status_line"
+        done
+    fi
+
+    # ── Write service_status.json for the Settings modal ──────────────────
+    # Lives in /tmp (tmpfs) so it never persists across reboots.
+    # Populated only when the user presses the refresh button in the modal.
+    _sj_dir="${PUBLIC_MERV_BASE:-/www/user/mervlan}/tmp/results"
+    if ! mkdir -p "$_sj_dir" 2>/dev/null; then
+      error -c vlan,cli "Could not prepare the service-status result directory"
+      return 1
+    fi
+    _sj_ts="$(date '+%H:%M:%S' 2>/dev/null)"
+    # Minimal inline JSON string escaping (backslash then quote)
+    _json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+    # Build the nodes array inside a captured subshell so _sep stays local
+    _sj_nodes="$(
+      printf '%s\n' "$NODE_STATUS_OUTPUT" | sed 's/^[[:space:]]*//; /^$/d' | {
+        _sep=""
+        while IFS= read -r _e; do
+          _nip="${_e%%:*}"; _nr="${_e#*:}"
+          [ -n "$_nip" ] || continue
+          _nh="Unknown"; _nb="?"; _na="?"; _nev="?"; _nc="?"; _nm="off"
+          for _kv in $_nr; do
+            case "$_kv" in
+              hw=*)         _nh="${_kv#hw=}" ;;
+              boot=*)       _nb="${_kv#boot=}" ;;
+              addon=*)      _na="${_kv#addon=}" ;;
+              event=*)      _nev="${_kv#event=}" ;;
+              cron=*)       _nc="${_kv#cron=}" ;;
+              mac_shield=*) _nm="${_kv#mac_shield=}" ;;
+            esac
+          done
+          case "$_nb" in 1) _nb="enabled";; 0) _nb="disabled";; esac
+          printf '%s{"ip":"%s","hw":"%s","boot":"%s","addon":"%s","event":"%s","cron":"%s","mac":"%s"}' \
+            "$_sep" "$_nip" "$(_json_str "$_nh")" "$_nb" "$_na" "$_nev" "$_nc" "$_nm"
+          _sep=","
+        done
+      }
+    )"
+
+    if ! printf '{"ts":"%s","main":{"hw":"%s","boot":"%s","addon":"%s","event":"%s","cron":"%s","mac":"%s"},"nodes":[%s]}\n' \
+      "$_sj_ts" "$(_json_str "$hw_label")" \
+      "$boot_state" "$addon_state" "$event_state" "$cron_state" "$mac_shield_state" \
+      "$_sj_nodes" \
+      > "${_sj_dir}/service_status.json" 2>/dev/null; then
+      error -c vlan,cli "Could not publish service-status JSON"
+      return 1
+    fi
+    if ! chmod 644 "${_sj_dir}/service_status.json" 2>/dev/null; then
+      error -c vlan,cli "Could not secure service-status JSON permissions"
+      return 1
     fi
     ;;
 

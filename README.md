@@ -1,4 +1,11 @@
-# MerVLAN
+<p align="center">
+  <img src="docs/images/mervlan_manager.png" alt="MerVLAN Welcome" />
+</p>
+
+#
+
+> [!IMPORTANT]
+> To update an older or incompatible installation to v0.53.29 or above, use [standalone Emergency Repair followed by ordinary Update](docs/HELP.md#emergency-repair-followed-by-ordinary-update) on MAIN with `main` as the target. Older WebUI updaters may be incompatible with this release.
 
 MerVLAN is an addon for Asuswrt‑Merlin that adds a **graphical VLAN manager directly inside the stock Asus/Merlin web UI**.
 
@@ -31,7 +38,7 @@ The addon installs under the normal Merlin web interface (LAN section) and handl
 5. [Limitations](#limitations)
 6. [Install](#install)
 7. [Uninstall](#uninstall)
-8. [Update](#update)
+8. [Update and Restore](#update)
 9. [Logs & Debugging](#logs-debugging)
 10. [Development / Testing Notes](#development-testing-notes)
 11. [Changelog](#changelog)
@@ -42,79 +49,48 @@ The addon installs under the normal Merlin web interface (LAN section) and handl
 
 ---
 
-<h2 id="status-beta-notes">Status / Beta Notes</h2>
+<h2 id="status-beta-notes">Status / Beta Notes <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-- **[View the complete list of supported devices](docs/HELP.md#8-device-support)**
+- **[View the complete list of supported devices](docs/HELP.md#10-device-support)**
 - **Status:** Public beta – expect bugs and breaking changes.
 - **Mode:** **AP‑mode only** (main and nodes must be running as APs, not routers).
 - For setup questions and general discussion, use [Discord](https://discord.com/invite/8c3C8q54hn) or [snbforums.com](https://www.snbforums.com/threads/mervlan-v0-52-1-dev-0-52-7-simple-and-powerful-vlan-management-beta.95936/).
-- If you hit issues, reproducible bugs or broken features, open a GitHub Issue and include the relevant logs:
-  - CLI output:
-    - `/tmp/mervlan_tmp/logs/cli_output.log` (also visible via the UI)
-  - Main log:
-    - `/tmp/mervlan_tmp/logs/vlan_manager.log` (also visible via the UI)
+- For reproducible bugs or broken features, open a [GitHub Issue](https://github.com/r80xcore/mervlan/issues) and include the complete retained **VLAN Manager** log from <kbd>INFO</kbd> → <kbd>View Logs</kbd>.
 
 ---
 
 <h2 id="what-mervlan-actually-does">What MerVLAN Actually Does <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-High level:
+MerVLAN configures Linux bridges and 802.1Q interfaces on supported Asuswrt-Merlin APs. Use the web UI to move selected SSIDs and LAN ports from the default LAN into VLANs.
 
-- Adds a **VLAN configuration UI** into Asuswrt‑Merlin so you don’t need to maintain custom scripts by hand.
-- Converts your choices into the right mix of **SSID ↔ interface mapping, bridges, and VLAN interfaces** for your device.
-- Keeps configuration **persistent across reboots** and **repairs it if something breaks**.
+### How It Works
 
-Under the hood (simplified):
+* **Kernel-Level Bridge Isolation**  
+  When you assign a VLAN ID to a Guest SSID or physical LAN port, MerVLAN creates a dedicated Linux bridge for that VLAN (e.g. `br20`), moves the corresponding wireless virtual interfaces (`wl0.1`, `wl1.1`) and Ethernet ports out of `br0`, and binds them to the new bridge. MerVLAN uses `ebtables`, DHCP Hold, and MAC Shield to reduce fallback to the default LAN during interface changes. A MAC Shield override exempts the selected MAC address from Shield blocking. The upstream network still controls inter-VLAN access.
 
-- Detects hardware capabilities (SSIDs, LAN ports, guest slots, etc.) via `functions/hw_probe.sh` and stores them in `settings/settings.json`.
-- Maps each SSID and LAN port to VLANs based on your UI selections and writes a canonical JSON config.
-- Applies VLAN tagging/bridging via `functions/mervlan_manager.sh` and friends.
-- Hooks into `services-start` and `service-event` using templates in `templates/mervlan_templates.sh` so VLANs re‑apply automatically on boot and certain system events.
-- Uses a health‑check/cron‑style script (`functions/heal_event.sh`) to detect if VLAN bridges go missing and re‑apply them.
+* **802.1Q Uplink Trunking & WAN Native**  
+  MerVLAN attaches each VLAN bridge to an 802.1Q tagged sub-interface on the uplink port (such as `eth0.20`), seamlessly trunking client traffic over your Ethernet backhaul to your upstream managed switch or router/firewall (like OPNsense, pfSense, UniFi, or MikroTik). You can also wrap the AP's own `br0` management interface onto a tagged **WAN Native VLAN** to isolate router administration onto its own network.
+  A WAN Native VID is reserved on that device: do not reuse it for a managed SSID, LAN access port, or trunk. AiMesh nodes follow MAIN's effective native mode and each need their own DHCP reservation when it is tagged; standalone APs retain an independent mode.
 
-This gives you a repeatable, UI‑driven way to deploy and maintain VLANs on Asuswrt‑Merlin APs.
+* **Multi-Node Sync & Event-Driven Auto-Healing**  
+  MAIN coordinates device-specific settings over authenticated SSH. With **Automatically sync settings to nodes** enabled, MAIN tracks settings-only synchronization after eligible saves, even if the browser closes. Use **Sync Nodes** to provision NODE runtime files. With **Apply on Boot** enabled, MerVLAN reapplies VLANs after reboot and runs event-driven and periodic health checks.
+
+> [!NOTE]
+> MerVLAN operates strictly at **Layer 2 (bridging and tagging)** on the access point. IP routing, DHCP server assignments, and inter-VLAN firewall rules remain entirely the responsibility of your upstream gateway.
 
 ---
 
 <h2 id="key-features">Key Features <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-**UI‑driven VLAN management**
-
-- Per‑SSID VLAN tagging (up to the number of SSIDs supported by your device).
-- Per‑LAN‑port VLAN tagging for access ports.
-- **Experimental MAIN → NODE trunk support** for nodes connected directly to selected LAN ports on the main unit.
-- Built‑in “Clients Overview” panel to see which VLAN clients are active on each node.
-
-**Multi‑AP / Multi‑node aware**
-
-- Syncs configuration and scripts to other Asuswrt‑Merlin APs/nodes over SSH using `functions/sync_nodes.sh`.
-- Supports mixed models as long as they run Asuswrt‑Merlin (or compatible) with addon support.
-- Optional modes to run VLAN manager locally, on nodes only, or on both.
-
-**Self‑healing behavior**
-
-- `functions/heal_event.sh` and service hooks monitor VLAN bridges.
-- If VLAN bridges disappear (e.g., you changed LAN/Wi‑Fi settings and Merlin wiped them), MerVLAN re‑applies the expected configuration.
-- Health check runs on a short interval (worst‑case downtime roughly a few minutes); in testing, stable setups run for weeks without observed VLAN drops.
-
-**Safe integration with Merlin**
-
-- Uses templates in `templates/mervlan_templates.sh` instead of blindly overwriting `services-start`/`service-event`.
-- Hooks are injected in a variant‑aware way and can be removed cleanly by the uninstall script.
-
-**Logging and debugging**
-
-- Structured logs in `/tmp/mervlan_tmp/logs/`:
-  - `vlan_manager.log` – core apply pipeline
-  - `cli_output.log` – what the UI shows in the command output panel
-  - Additional logs for node sync, hardware probe, etc.
-- Logs are also exposed via the UI under `/www/user/mervlan/tmp/logs`.
-
-**Install/Update lifecycle**
-
-- First‑install script lays out directories, installs hooks, and provisions the UI.
-- Update script (`functions/update_mervlan.sh`) can refresh the addon in‑place while preserving `settings/settings.json` and SSH keys.
-- A public copy of settings is kept under `/www/user/mervlan/settings/settings.json` for the SPA to read.
+- **[SSID Configuration](docs/HELP.md#2-ssid-configuration)** – Map wireless guest networks to dedicated VLAN IDs with optional AP isolation.
+- **[LAN Port Configuration](docs/HELP.md#3-lan-port-configuration)** – Assign individual physical ports to VLANs or configure trunk ports for connected devices.
+- **[WAN Native VLAN](docs/HELP.md#4-wan-native-vlan)** – Encapsulate router and node management (`br0`) onto a tagged uplink VLAN.
+- **[Apply Modes & Multi-Node](docs/HELP.md#5-applying-your-configuration)** – Apply to local router only, nodes only, or synchronized router + nodes over SSH.
+- **[SSH Key Management](docs/HELP.md#6-ssh-key-install)** – Automated ED25519 key generation and guided setup for AiMesh and standalone APs.
+- **[Active Clients & MAC Shield](docs/HELP.md#7-logs--monitoring)** – Refreshed VLAN client inventory, MAC Shield controls, and runtime logs.
+- **[Settings & Dry Run](docs/HELP.md#settings-modal)** – Safe configuration simulation with Dry Run mode, STP, Pause Event Reactions, and Native SSID (ENS) controls.
+- **[Boot Persistence & Auto-Heal](docs/HELP.md#5-applying-your-configuration)** – Automatic configuration re-apply on boot, event-driven healing, and a configurable periodic Heal interval that defaults to five minutes.
+- **[Update, Backup & Restore](docs/HELP.md#8-updating-or-restoring-mervlan)** – One-click updates across release channels, automatic pre-update backups, user-state restore, and undo tools.
 
 ---
 
@@ -123,36 +99,27 @@ This gives you a repeatable, UI‑driven way to deploy and maintain VLANs on Asu
 - **Asuswrt‑Merlin firmware** with addon support on every device that will tag VLANs.
 - **AP‑mode only** on all participating routers/APs.
 - **JFFS enabled** for persistent storage.
-- **SSH enabled** on the main AP and any standalone APs/nodes (AiMesh nodes share SSH keys).
-- **Ethernet backhaul only** between the main unit, upstream switch and nodes:
-  - Wi-Fi backhaul cannot preserve VLAN tags on Asus hardware or driver stacks.
-  - **MAIN → NODE trunking is supported experimentally:** a downstream node may connect directly to a selected LAN port on the main unit when that port is configured as an 802.1Q trunk.
-  - **NODE → NODE trunking is not supported:** a node cannot provide a MerVLAN trunk to another downstream node. Each directly connected node must connect to the main unit.
-- **VLAN‑aware upstream device** (mandatory):
-  - Managed switch and VLAN‑aware router/firewall (e.g., OPNsense, pfSense, Asus Pro, etc.).
-  - MerVLAN does **not** provide routing, firewalling, or DHCP; those must be handled upstream.
+- **SSH enabled** on the main AP and nodes. AiMesh nodes receive authorized keys through the firmware after reboot.
+- **Ethernet backhaul** between the main unit, upstream switch, and nodes. Wi-Fi backhaul cannot preserve the required VLAN tags.
+- **VLAN-aware upstream network** for routing, DHCP, and firewall policy.
 
 Multi‑AP notes:
 
 - Each node must either connect to a VLAN-aware switch or directly to a trunk-enabled LAN port on the main unit using the experimental MAIN → NODE topology.
-- LAN port VLAN tagging is currently **global** – the same per‑port mapping is applied to all synced APs.
-  - Per‑device LAN port settings are planned but not yet available; for now, any per‑device tweaks must be applied manually via SSH.
+- LAN-port VLAN assignments can be configured separately for the main AP and each node.
+- AiMesh and standalone APs use different SSH-key setup steps. See [SSH Key Install](docs/HELP.md#6-ssh-key-install).
 
-SSH key behavior:
-
-- On typical AiMesh setups, the **main AP’s SSH key** (installed via MerVLAN’s “SSH Key Install” flow) is shared with AiMesh nodes by the firmware.
-- For **standalone APs used as nodes** (non‑AiMesh), you must **manually install the same public key** on each unit, just as you did on the main AP, before MerVLAN can sync and execute remotely on them.
+See [Getting Started](docs/HELP.md#1-getting-started-with-mervlan) for supported topology details.
 
 ---
 
 <h2 id="limitations">Limitations <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-- The number of wireless VLAN assignments is bounded by the number of usable SSID slots supported by the device. For example, a device with five usable SSID slots can have up to five active wireless VLAN assignments. Additional wired-only VLANs may be assigned to physical LAN ports, although the number of assignable ports varies by device.
+- Wireless VLAN assignments are limited by the usable SSID slots supported by each device. Wired-only VLANs can also be assigned to available LAN ports.
 - Mesh behavior is constrained by Asus firmware:
   - Some models support more guest SSIDs than they can actually mesh; non‑mesh SSIDs will only broadcast from the main node.
   - Devices on VLANs use standard band steering; per‑VLAN steering is not supported.
-- Wi‑Fi backhaul cannot carry VLAN tags; only Ethernet backhaul is supported for VLAN‑aware nodes.
-- MerVLAN does not: route traffic, run DHCP, or replace a firewall.
+- Experimental MAIN → NODE trunking supports one direct hop. NODE → NODE trunking is not supported.
 
 ---
 
@@ -160,134 +127,137 @@ SSH key behavior:
 
 Only install if you are comfortable with **beta software** and have a way to recover (including factory reset) if something goes wrong.
 
-SSH into the AP and run this command. The addon will be placed under **LAN → MerVLAN** in the GUI:
-
 Before installing, skim the [MerVLAN Help Guide](docs/HELP.md), especially the topology and requirements sections.
 
+SSH into the AP and run this command. The addon will be placed under **LAN → MerVLAN** in the GUI:
+
 ```sh
-mkdir -p /jffs/addons/mervlan && /usr/sbin/curl -fsL --retry 3 "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/main/install.sh" -o "/jffs/addons/mervlan/install.sh" && chmod 0755 /jffs/addons/mervlan/install.sh && /jffs/addons/mervlan/install.sh full
+(
+BRANCH=main
+BASE=/jffs/addons/mervlan
+
+mkdir -p "$BASE" &&
+/usr/sbin/curl -fsL --retry 3 --connect-timeout 15 \
+    "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/$BRANCH/install.sh" \
+    -o "$BASE/install.sh" &&
+chmod 0755 "$BASE/install.sh" &&
+/bin/sh "$BASE/install.sh" full
+)
 ```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
+
+```sh
+(
+BRANCH=dev
+BASE=/jffs/addons/mervlan
+
+mkdir -p "$BASE" &&
+/usr/sbin/curl -fsL --retry 3 --connect-timeout 15 \
+    "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/$BRANCH/install.sh" \
+    -o "$BASE/install.sh" &&
+chmod 0755 "$BASE/install.sh" &&
+/bin/sh "$BASE/install.sh" full
+)
+```
+
+</details>
+
+Need an offline or locally staged installation archive instead? Follow the
+[local-tarball installation flow](docs/HELP.md#install-from-a-local-tarball).
+For an already-installed addon, use the separate
+[local-tarball update flow](docs/HELP.md#update-from-a-local-tarball), not the
+installer.
+
+The guided installer lets you:
+
+- Choose a package source. Leave **Latest stable release** selected (the default) for this release, or select **Development branch** to test `dev`. The command's `BRANCH` selects where to download the installer script, and the wizard independently selects the package to install.
+- Review the SSH username and port used for nodes.
+- Preserve an existing MerVLAN configuration or perform a clean installation.
+
+For directed pre-release testing, change `BRANCH=main` in the installation command to the requested branch name. Select **Custom branch (advanced)** in the installer and enter the same branch name when prompted. Custom branches must contain a compatible MerVLAN installer and support files.
+
+For installer test mode and other manual installation options, see [Install, Reinstall, and Uninstall Commands](docs/HELP.md#install-reinstall-and-uninstall-commands).
 
 ### Development install
 
-Use this if you want to test the latest development build. It may contain unfinished changes and can be less stable than the `main` branch, but may include support for additional devices, security improvements, and newer implementations.
+Development builds may include fixes and features ahead of the stable channel. They can change between releases.
 
-```sh
-mkdir -p /jffs/addons/mervlan && /usr/sbin/curl -fsL --retry 3 "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/dev/install.sh" -o "/jffs/addons/mervlan/install.sh" && chmod 0755 /jffs/addons/mervlan/install.sh && /jffs/addons/mervlan/install.sh full dev
-```
+Development and test branches also contain the `dev-tools/` workspace. It
+holds local tests, router-capable test drivers, safety helpers, evidence, and
+development notes. Development `Sync Nodes` copies only the executable
+router-capable tools to configured nodes; the production `main` branch does
+not include this workspace.
 
-This will:
-
-- Create `/jffs/addons/mervlan` and required subdirectories.
-- Install the core scripts under `functions/` and configs under `settings/`.
-- Install the web UI under `/www/user/mervlan`.
-- Inject the required `services-start` / `service-event` hooks.
-
-If the web UI ever looks out of sync or partially broken after manual file changes, you can use a quick uninstall + reinstall as a **manual flush/refresh** of the public UI and addon files:
-
-```sh
-/jffs/addons/mervlan/uninstall.sh && /jffs/addons/mervlan/install.sh
-```
+If the web UI looks out of sync after manual file changes, use the log-preserving refresh described under [Install, Reinstall, and Uninstall Commands](docs/HELP.md#install-reinstall-and-uninstall-commands). Do not use a normal uninstall and install as a UI refresh because it can change service state.
 
 ---
 
 <h2 id="uninstall">Uninstall <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-From `/jffs/addons/mervlan` on the AP:
-
-- **Standard uninstall** (leave addon data directories in place):
-
-  ```sh
-  ./uninstall.sh
-  ```
-
-- **Full uninstall** (also removes addon directories and temp workspace):
-
-  ```sh
-  ./uninstall.sh full
-  ```
-
-  This will remove `/jffs/addons/mervlan` and `/tmp/mervlan_tmp` and attempt to clean up the service hooks.
-
----
-
-<h2 id="update">Update <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
-
-> [!NOTE]
-> Updates preserve your settings, SSH keys, MAC Shield databases, and local backups whenever possible. After updating, MerVLAN refreshes the public web UI files and reapplies the required service hooks. Refresh your browser after the update to load the latest web interface.
-
-MerVLAN can be updated in place without losing its existing configuration or SSH keys.
-
-The recommended method is through the web UI. Click the version button in the bottom-right corner, select the branch you want to use, check for updates, and install the available version.
-
-- **`main`** is the recommended public beta and release branch.
-- **`dev`** is the active development branch and may contain less-tested changes.
-
-The web UI supports switching between `main` and `dev` when the selected branch contains a newer version. Downgrading through the web UI is not currently supported, but can be done manually over SSH.
-
-### Manual Update Commands
+Standard uninstall removes the web UI and service hooks while preserving MerVLAN files and stored data. For Full Uninstall, SSH into MAIN and run `cd /` before using one of the absolute-path commands below. The addon directory is removed during cleanup. Before removal begins, every configured NODE must be reachable over SSH and pass trust verification. If any NODE fails preflight, Full Uninstall stops before removing the addon.
 
 | Command | What it does |
 | --- | --- |
-| `sh functions/update_mervlan.sh` | Update to the latest version from the `main` public beta channel. |
-| `sh functions/update_mervlan.sh dev` | Update to the latest version from the `dev` development channel. |
-| `sh functions/update_mervlan.sh restore` | Open the restore menu and restore a previously created local MerVLAN backup. |
+| `sh /jffs/addons/mervlan/uninstall.sh full` | Confirm removal interactively by typing `UNINSTALL`, then answer a separate prompt about deleting retained backups. |
+| `sh /jffs/addons/mervlan/uninstall.sh full --yes` | Fully uninstall MerVLAN non-interactively and keep retained backups. |
+| `sh /jffs/addons/mervlan/uninstall.sh full --yes --delete-backups` | Fully uninstall MerVLAN non-interactively and permanently delete retained backups. |
 
-The manual updater supports switching between the `main` and `dev` branches. If an update does not behave as expected, or the configuration becomes corrupted, the built-in restore function can return MerVLAN to one of its locally stored backups.
+After Full Uninstall completes successfully, reboot MAIN and all previously configured NODEs to complete removal. Existing VLAN configurations may remain active until reboot.
 
-The updater will:
+> [!CAUTION]
+> Full Uninstall keeps retained backups by default in `/jffs/addons/mervlan_backups`. Choosing backup deletion removes that directory and its contents.
 
-- Download and validate the selected version from GitHub.
-- Stage the new files and perform an atomic replacement.
-- Preserve `settings/settings.json`, SSH keys, MAC Shield databases, and local backups whenever possible.
-- Re-run the hardware probe.
-- Refresh the public web UI files and reinstall the required service hooks.
-- Synchronize configured remote nodes when SSH is enabled and the nodes are reachable.
+For standard uninstall and UI refresh commands, see [Install, Reinstall, and Uninstall Commands](docs/HELP.md#install-reinstall-and-uninstall-commands).
 
-> [!TIP]
-> For custom branches, manual downgrades, restore instructions, and additional update commands, see [Updating MerVLAN in the Help Guide](docs/HELP.md#updating-mervlan).
+If Full Uninstall fails or a MerVLAN operation is stuck, follow [Emergency Full Cleanup](docs/HELP.md#emergency-full-cleanup) separately on MAIN and each affected NODE. The standalone cleaner asks for local cleanup confirmation, keeps completed backups by default, and prompts to reboot. Reboot each cleaned device before reinstalling.
+
+---
+
+<h2 id="update">Update and Restore <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
+
+MerVLAN includes built-in update, backup, restore, and temporary undo tools. Open them by clicking the version button in the bottom-right corner of the web UI.
+
+### Update
+
+The **Update** tab can install a tagged release, the current `main` or `dev` version, or a custom test branch. It compares the selected version with your current installation, warns before a downgrade, and shows the changelog when one is available.
+
+Choose **Stable (releases)** or **Stable (latest only)** for `main`, or **Development (dev)** to test `dev`. **OFF** runs ordinary Update and is the default Repair mode. **Adaptive** first replaces missing or mismatched files in the Repair manifest. **Full** replaces the entire manifest set. Integrated Repair + Update requires compatible installed components and uses the same validated source snapshot for both stages.
+
+Update preserves settings, SSH keys, stored data, and manual backups. It keeps existing logs by default and creates an automatic backup before activation. MAIN is updated and verified first, then configured NODEs are synchronized. NODE failures are reported separately after MAIN succeeds.
+
+For older or incompatible installations, use [standalone Emergency Repair followed by ordinary Update](docs/HELP.md#emergency-repair-followed-by-ordinary-update). Repair restores the files needed to run Update. These are two operations that resolve their source separately.
+
+For an offline update, stage a complete `main` (or `dev`) archive and follow the [local-tarball update procedure](docs/HELP.md#update-from-a-local-tarball).
+
+### Backup and Restore
+
+MerVLAN keeps the three newest automatic update backups and up to three named manual backups. You can create, restore, or delete backups directly from the web UI.
+
+Normal Restore keeps the current MerVLAN code and version and overlays validated user state from the selected backup. It merges archived settings into the current schema, restores archived MAC Shield and client-name databases where present, and restores the SSH identity and applicable durable NODE trust state. MerVLAN validates the archive and keeps the pre-restore installation available for rollback if activation fails.
+
+**Undo Restore** and **Undo Update** return to the full installation from before the corresponding operation, including its code and version, while the temporary undo option is available. After integrated Repair + Update, Undo Update returns to the repaired pre-update installation. For interrupted or unresolved maintenance, use the recovery instructions for [Repair](docs/HELP.md#recover-an-interrupted-repair) or [Update and Restore](docs/HELP.md#emergency-recovery-for-an-interrupted-update-or-restore). The independent Update and Restore helper runs outside the active installation and can recover MAIN from a validated full backup.
+
+For step-by-step instructions, see [Updating or Restoring MerVLAN](docs/HELP.md#8-updating-or-restoring-mervlan). For manual commands, see [Update, Backup, and Restore Commands](docs/HELP.md#update-backup-and-restore-commands). The same Help Guide is available from <kbd>INFO</kbd> &rarr; <kbd>Help</kbd> in the MerVLAN UI.
 
 ---
 
 <h2 id="logs-debugging">Logs & Debugging <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-Primary log directory:
+Open <kbd>INFO</kbd> for live command output, then select <kbd>View Logs</kbd> to access the VLAN Manager, CLI Output, Boot & Startup, and NODE worker logs.
 
-- `/tmp/mervlan_tmp/logs`
+On MAIN, open **Node worker logs** to select an individual worker log. Select a NODE and click <kbd>Pull Node Logs</kbd> to fetch its VLAN Manager and Boot & Startup logs over authenticated SSH after network changes settle. MAIN keeps a cached snapshot. Use <kbd>Download Log</kbd> to save the displayed log as text.
 
-Common logs:
-
-- `vlan_manager.log` – VLAN apply pipeline and health checks.
-- `cli_output.log` – mirrored output of commands run from the UI.
-- Additional logs for node sync, hardware probe, and other helpers.
-
-You can tail these over SSH, for example:
-
-```sh
-tail -f /tmp/mervlan_tmp/logs/cli_output.log
-tail -f /tmp/mervlan_tmp/logs/vlan_manager.log
-```
-
-These same logs are exposed via the web UI using symlinks under:
-
-- `/www/user/mervlan/tmp/logs`
-
-Log formatting, colors, and syslog tagging are configurable in:
-
-- `settings/log_settings.sh`
+Runtime logs and cached NODE snapshots are stored in RAM and cleared on reboot. Save the **VLAN Manager** log before rebooting if you need it for a report. See [Logs & Monitoring](docs/HELP.md#7-logs--monitoring) for details.
 
 ---
 
 <h2 id="development-testing-notes">Development / Testing Notes <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-- Developed on an **ASUS XT8** mesh system in AP‑mode.
-- Intended to work with most newer Asuswrt‑Merlin / Gnuton‑supported routers and mesh AP systems when used as APs.
-- Experimental MAIN → NODE trunk support is under active testing and can be configured through the trunk options in the UI.
+MerVLAN is beta software developed primarily on ASUS AP-mode systems. Hardware and firmware behavior varies, so development builds and experimental trunk features need broader testing.
 
-For structured beta testing and discussion, see the SNBForums thread and Discord (links below)
-
-- **MerVLAN on Discord:** <https://discord.gg/8c3C8q54hn>
-- **MerVLAN on SNBForums:** <https://www.snbforums.com/threads/mervlan-v0-50-simple-and-powerful-vlan-management-beta.95936/#post-972292>
+See [Branches, Releases and Contributions](#branches-releases-and-contributions) for development channels and [Get Help & Support](docs/HELP.md#11-get-help--support) for testing and discussion links. Developers working from `dev` should start with `dev-tools/README.md`.
 
 ---
 
@@ -299,105 +269,28 @@ See the **[`changelog.txt`](changelog.txt)** in this repository for detailed ver
 
 <h2 id="help-wanted">Help wanted: LAN/ETH port mapping (device support) <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-To add official support for more routers, we need accurate LAN port mapping (LAN1 → LANX → ethX). The helper script below walks you through mapping and creates everything needed for upstream support.
-
-For the current supported-device list, see [Device Support in HELP.md](docs/HELP.md#8-device-support).
-
-### What the mapper does
-
-- Detects the WAN/uplink interface.
-- Guides you through mapping each physical LAN port.
-- Generates a ready‑to‑use `hw_probe.sh` case snippet.
-- Writes a full report to `/tmp/mervlan_tmp/results`.
-- Provides a pre‑filled GitHub issue link for submission.
-- Optionally patches a local MerVLAN install for temporary support.
-
-### Run the mapper (one‑liner)
-
-```sh
-mkdir -p /tmp/mervlan_tmp && /usr/sbin/curl -fsL --retry 3 "https://raw.githubusercontent.com/r80xcore/mervlan/dev/functions/device_support_mapper.sh" -o "/tmp/mervlan_tmp/device_support_mapper.sh" && chmod 0755 /tmp/mervlan_tmp/device_support_mapper.sh && sh /tmp/mervlan_tmp/device_support_mapper.sh
-```
-
-### How to use it
-
-1. **Start with only the WAN cable connected.**
-2. **Unplug all LAN cables** before running the script.
-3. **WAN detection (Step 1/2):** the script detects the WAN/uplink interface.
-4. **LAN mapping (Step 2/2):**
-   - Enter the number of physical LAN ports (excluding WAN).
-   - For each LAN port (LAN1 → LANX):
-     - Unplug the cable when prompted.
-     - Plug into the requested LAN port.
-     - Press Enter and confirm the detected interface.
-   - You can retry, skip, or quit at any step.
-5. **Report generation:** submit the pre‑filled GitHub issue link (add extra notes if needed).
-
-### Important notes
-
-- MerVLAN does **not** need to be installed to run the mapper.
-- `/tmp` is cleared on reboot—save the report or submit the issue.
-- Local patching is a stopgap; please submit the report for official support.
-- Primary testing target is AP mode, but router‑mode validation is helpful too.
-
-
-### Manual template (if you already know the mapping)
-
-Use the template below (text in brackets is informational):
-
-```sh
-RT-AX86U) MODEL="RT-AX86U"; ETH_PORTS="eth4 eth3 eth2 eth1 eth5"; LAN_PORT_LABELS="LAN1 LAN2 LAN3 LAN4 LAN5"; MAX_ETH_PORTS=5; WAN_IF="eth0" ;;
-[nvramname]     [ model  ]            [        interface       ]                  [        LAN ports       ] [ Max LAN ports ]    [wan port]
-```
-
-Example with a different nvram name than the commonly used name:
-
-```sh
-RT-AX95Q) MODEL="XT8"; ETH_PORTS="eth1 eth2 eth3"; LAN_PORT_LABELS="LAN1 LAN2 LAN3"; MAX_ETH_PORTS=3; WAN_IF="eth0" ;;
-```
-
-Example where WAN is not `eth0`:
-
-```sh
-RT-AX58U) MODEL="RT-AX58U"; ETH_PORTS="eth3 eth2 eth1 eth0"; LAN_PORT_LABELS="LAN1 LAN2 LAN3 LAN4"; MAX_ETH_PORTS=4; WAN_IF="eth4" ;;
-```
-
-Find your nvramname with:
-
-```sh
-nvram get productid
-```
-
-`MODEL` can use the same value as the NVRAM product ID or a different display name if the device is commonly known by another model name, as shown by the XT8 example.
+Accurate LAN-to-interface mappings are required to add official support for new routers. If your router runs Asuswrt-Merlin and is not yet in our supported device list, we would love your help mapping its ports! MerVLAN already supports 25+ models, and an interactive mapper script is available to guide you through the test, generate a report, and prepare a GitHub issue automatically.
+See [Device Support and mapper instructions](docs/HELP.md#10-device-support) for the full supported-device table and step-by-step procedure.
 
 ### Models requiring testing
+> [!TIP]
+> This list is continuously updated, but unlisted older or newly released models running Asuswrt-Merlin are always welcome for testing!
 
-WiFi 7 / BE Series:
+**Wi-Fi 7 / BE series:**
 
-- RT‑BE58 Go
-- RT‑BE86U
-- RT‑BE88U
-- RT‑BE96U
-- GT‑BE98 Pro
-- GT‑BE19000AI
+- RT-BE58 Go
+- RT-BE96U
+- GT-BE98 Pro *(Note: base GT-BE98 is supported, but GT-BE98 Pro has a different port layout and is unverified)*
+- GT-BE19000AI
 
-ROG & high‑performance series:
+**TUF Gaming series:**
+- TUF-AX3000 v1 *(Note: TUF-AX3000_V2 is supported, but v1 remains unverified)*
+- TUF-AX5400 v1
 
-- GT‑AX11000
-- GT‑AXE11000
-- GT‑AXE16000
+**Standard RT-AX series:**
+- DSL-AX5400 *(Note: standard RT-AX5400 is supported, but DSL-AX5400 remains unverified)*
 
-TUF Gaming series:
-
-- TUF‑AX3000 v1
-- TUF‑AX5400 v1
-
-Standard RT‑AX series:
-
-- RT‑AX68U
-- DSL‑AX82U
-- DSL‑AX5400
-
-Models added to the support table are excluded from this list. Any help testing is appreciated.
+Models added to the support table are excluded from this list. Any help with testing is greatly appreciated.
 
 ---
 
@@ -406,20 +299,17 @@ Models added to the support table are excluded from this list. Any help testing 
 MerVLAN uses two primary branches:
 
 - **`main`** is the recommended public beta and release branch.
-  - Normal installations and updates use this branch.
+  - **Stable (latest only)** updates install the current `main` branch version.
   - Tagged GitHub pre-releases are created from commits on `main`.
-  - Development changes reach `main` through controlled merges from `dev`.
+  - The Stable releases channel installs the selected tag archive rather than a GitHub release asset.
 
 - **`dev`** is the active development and integration branch.
-  - It may contain unfinished, experimental, or less-tested changes.
-  - It remains available directly through GitHub but does not receive tagged releases.
-  - Development installations may use this branch to test upcoming changes.
+  - It may include newer fixes and features, but changes may be less tested, reworked, or removed before release.
+  - It can be installed directly for testing but does not receive tagged releases.
 
-For development and testing, temporary branches may also be created from `dev`. These are normally named using the `dev-test<number>` format, such as `dev-test1` or `dev-test2`.
+Temporary test branches may also be created from `dev`, normally using names such as `dev-test1` or `dev-test2`. They are used for targeted development and testing and may change without notice.
 
-These branches are temporary and are only intended for active development and targeted testing. Unless you are directly involved in testing a specific branch, using one is strongly discouraged unless requested by the maintainer. They may contain incomplete, experimental, or untested code and should not be considered release versions.
-
-MerVLAN can be manually updated to one of these branches through SSH. See the [MerVLAN Help Guide, CLI Usage](docs/HELP.md#7-cli-usage) for instructions.
+Use **Custom branch (dev only)** when working with the maintainer on a specific change. See [Updating MerVLAN](docs/HELP.md#8-updating-or-restoring-mervlan) or the [CLI Usage](docs/HELP.md#9-cli-usage) reference for instructions.
 
 ### Contributing
 
@@ -429,27 +319,41 @@ Contributors should normally:
 2. Submit pull requests back into `dev`.
 3. Avoid targeting `main` directly unless requested by the maintainer.
 4. Ensure that emergency fixes made against `main` are also merged or cherry-picked back into `dev`.
+5. For complex or higher-risk work that needs isolated testing, request a temporary custom branch from the maintainer.
 
-When a development version is considered ready, `dev` is merged into `main` and a new tagged GitHub pre-release is published.
+For how the addon works, start with `dev-tools/docs/README.md` on the `dev`
+branch. If you are using an AI coding agent, tell it to read and start from
+`dev-tools/RULES.md` (on `dev`). That is the portable entry point for project
+rules, developer guidance, testing, and deployment constraints.
+
+When a development version is ready for public beta, `dev` is merged into `main` and published as a tagged GitHub pre-release.
+
+### Hardware Donations for Development
+
+Expanding MerVLAN's device compatibility requires hands-on hardware to analyze kernel drivers and switch mappings. If you have upgraded away from ASUS and have retired routers that would otherwise gather dust in a closet or head for electronics recycling, donating them gives them a second life and directly supports ongoing development:
+
+- **Especially useful:** Models with shared internal switch architectures (where multiple physical LAN ports are multiplexed behind a single kernel interface, such as the RT-AX88U or RT-BE92U), multi-gigabit units, or newer Wi-Fi 6/7 hardware.
+- **Location & shipping:** As development is based in Sweden (EU), donations from within Europe are preferred to keep shipping practical and avoid prohibitive international freight costs and customs fees.
+- **Get in touch:** If you have surplus gear you'd be happy to pass along to the test lab, feel free to connect via [Discord](https://discord.com/invite/8c3C8q54hn) or send a PM on [SNB Forums](https://www.snbforums.com/threads/mervlan-v0-52-1-dev-0-52-7-simple-and-powerful-vlan-management-beta.95936/).
 
 ---
 
 <h2 id="community-contributors">Community Contributors ⭐ <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-MerVLAN wouldn't support as many devices as it does today without the community members who took the time to run the hardware mapper on their own routers and submit their device mappings. Every submission helps expand compatibility, improve detection, and make MerVLAN available to more users. Thank you to everyone who contributed!
+Thanks to everyone who ran the hardware mapper and submitted a device profile. These reports directly expand MerVLAN's hardware support.
 
 **Model collection from GitHub:**
 
-bieniu, pxdl, davittoncat, RikshaDriver, Mudcrab353, franzatkiermeyereu, mdraco11, tooty-1135, getBoolean, piratak, kashif789us, bigadron, MathNerd28
+bieniu, pxdl, davittoncat, RikshaDriver, Mudcrab353, franzatkiermeyereu, mdraco11, tooty-1135, getBoolean, piratak, kashif789us, bigadron, MathNerd28, peternovakovster, MrKlausz, jameshavel-0805, AtlasVector, Alacard
+
 
 **Model collection from SNBForums:**
 
 mistermoonlight1, kstamand, commodoro, amplatfus, jksmurf, brzd, ika
 
----
+### Special thanks
 
-**Extra Special Thanks** to **agnithin** and **inventor7777**. Thank you for jumping in, contributing code, sharing ideas, and helping improve MerVLAN for everyone. Open-source projects thrive because people like you choose to spend your time helping others, and I genuinely appreciate everything you've done for this project.
-
+Special thanks to **agnithin** and **inventor7777** for contributing code, ideas, and continued project support.
 
 ---
 

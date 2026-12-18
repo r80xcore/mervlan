@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mervlan_manager.sh || version="0.70.3"                   #
+#             - File: mervlan_manager.sh || version="0.72.15"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -23,17 +23,39 @@
 : "${MERV_BASE:=/jffs/addons/mervlan}"
 if { [ -n "${VAR_SETTINGS_LOADED:-}" ] && [ -z "${LOG_SETTINGS_LOADED:-}" ]; } || \
    { [ -z "${VAR_SETTINGS_LOADED:-}" ] && [ -n "${LOG_SETTINGS_LOADED:-}" ]; }; then
-  unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_JSON_LOADED LIB_SSID_FILTER_LOADED LIB_STP_LOADED LIB_MERVQT_LOADED LIB_MAC_SHIELD_SNAPSHOT_LOADED
+  unset VAR_SETTINGS_LOADED LOG_SETTINGS_LOADED LIB_JSON_LOADED LIB_SSID_FILTER_LOADED LIB_STP_LOADED LIB_MERVQT_LOADED LIB_OWNER_LOCK_LOADED LIB_ACTION_LOCK_LOADED LIB_MAC_SHIELD_SNAPSHOT_LOADED
 fi
 [ -n "${VAR_SETTINGS_LOADED:-}" ] || . "$MERV_BASE/settings/var_settings.sh"
 [ -n "${LOG_SETTINGS_LOADED:-}" ] || . "$MERV_BASE/settings/log_settings.sh"
 [ -n "${LIB_JSON_LOADED:-}" ] || . "$MERV_BASE/settings/lib_json.sh"
 [ -n "${LIB_SSID_FILTER_LOADED:-}" ] || . "$MERV_BASE/settings/lib_ssid_filter.sh"
 [ -n "${LIB_STP_LOADED:-}" ] || . "$MERV_BASE/settings/lib_stp.sh"
+[ -n "${LIB_OWNER_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_owner_lock.sh"
+[ -n "${LIB_ACTION_LOCK_LOADED:-}" ] || . "$MERV_BASE/settings/lib_action_lock.sh" || exit 1
 [ -n "${LIB_MERVQT_LOADED:-}" ] || . "$MERV_BASE/settings/lib_mervqt.sh"
+[ -n "${LIB_UPDATE_STATE_LOADED:-}" ] || . "$MERV_BASE/settings/lib_update_state.sh" 2>/dev/null || true
 [ -n "${LIB_MAC_SHIELD_SNAPSHOT_LOADED:-}" ] || . "$MERV_BASE/settings/mac_shield_snapshot.sh"
 [ -n "${LIB_BR0_GUARD_LOADED:-}" ] || . "$MERV_BASE/settings/lib_br0_guard.sh" 2>/dev/null || true
 [ -n "${LIB_RADIO_LOADED:-}" ] || . "$MERV_BASE/settings/lib_radio.sh"
+# Optional web progress publication. Progress is best-effort and must never
+# change the VLAN manager result when the helper or token is unavailable.
+merv_action_progress_init() { :; }
+merv_action_progress_update() { :; }
+merv_action_progress_complete() { :; }
+merv_action_progress_fail() { :; }
+if [ -f "$MERV_BASE/settings/lib_action_progress.sh" ]; then
+  . "$MERV_BASE/settings/lib_action_progress.sh" 2>/dev/null || :
+fi
+# Selected milestones also go to the logs when no UI token is present.
+apply_log_milestone() {
+  info -c cli,vlan "$5"
+  merv_action_progress_update "$@"
+}
+# Runtime marker used by the HTML to block redundant client refreshes during
+# applies that started from boot or a service event and have no UI token.
+if [ -f "$MERV_BASE/settings/lib_action_runtime.sh" ]; then
+  . "$MERV_BASE/settings/lib_action_runtime.sh" 2>/dev/null || :
+fi
 # Optional CLI overrides:
 #   boot                 → boot mode (enables SSID readiness gate)
 #   dryrun|--dry-run|-n  → forces dry-run regardless of settings.json
@@ -41,6 +63,8 @@ fi
 MERV_MANAGER_MODE="normal"
 CLI_DRY_RUN="no"
 SKIP_COLLECT="no"
+MANAGER_PARENT_RUN_ID=""
+MANAGER_HANDOFF_ID=""
 for arg in "$@"; do
   case "$arg" in
     boot)
@@ -52,8 +76,24 @@ for arg in "$@"; do
     --no-collect)
       SKIP_COLLECT="yes"
       ;;
+    --parent-run-id=*)
+      MANAGER_PARENT_RUN_ID=${arg#--parent-run-id=}
+      ;;
+    --handoff-id=*)
+      MANAGER_HANDOFF_ID=${arg#--handoff-id=}
+      ;;
   esac
 done
+
+merv_action_progress_init "${MERV_PROGRESS_TOKEN:-}" "apply_vlanmgr" "Apply VLAN" \
+  "Preparing VLAN apply..."
+
+if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
+   merv_update_mutation_blocked; then
+  info -c cli,vlan "Manager refused: maintenance active or classifier unavailable"
+  merv_action_progress_fail "Apply refused: maintenance unavailable or active"
+  exit 75
+fi
 
 # Boot mode: ensure log directories and files exist before any logging
 # This is critical because install.sh may not have run yet on first boot
@@ -73,16 +113,12 @@ fi
 # NODE DETECTION — Check if running on a node (satellite) vs main router      #
 # ============================================================================ #
 # Read IS_NODE and NODE_ID from settings.json (set by execute_nodes.sh)
-MERV_IS_NODE="$(json_get_flag IS_NODE 0 "$SETTINGS_FILE")"
-MERV_NODE_ID="$(json_get_flag NODE_ID "" "$SETTINGS_FILE")"
+MERV_IS_NODE="$(json_get_scalar IS_NODE "$SETTINGS_FILE")"
+MERV_NODE_ID="$(json_get_scalar NODE_ID "$SETTINGS_FILE")"
 
 # Initialize SSID filter based on node identity (affects which SSIDs we manage)
 ssid_filter_init "$MERV_NODE_ID"
 info -c vlan "SSID filter: identity=${_SSID_FILTER_TOKEN} node_id=${MERV_NODE_ID:-none}"
-
-# Completion marker directory and file (used by main router to verify node execution)
-MERV_COMPLETION_DIR="/tmp/mervlan_tmp/results/node_complete"
-MERV_COMPLETION_MARKER="$MERV_COMPLETION_DIR/node_${MERV_NODE_ID}.marker"
 
 # ========================================================================== #
 # JSON HELPERS — BusyBox-safe parsing for settings and hardware JSON files    #
@@ -153,6 +189,7 @@ read_json_array() {
 
 detect_trunks_configured() {
   local idx val
+  [ "${MERV_IS_NODE:-0}" != "1" ] && [ "${NODE_ID:-none}" = "none" ] || return 1
   idx=1
   while [ $idx -le 8 ]; do
     val=$(read_json_number "TRUNK${idx}" "$SETTINGS_FILE")
@@ -163,6 +200,18 @@ detect_trunks_configured() {
     idx=$((idx + 1))
   done
   return 1
+}
+
+run_wan_native() {
+  _rwn_mode="${1:-apply}"
+
+  if [ ! -x "$FUNCDIR/mervlan_wan.sh" ]; then
+    error -c cli,vlan "WAN Native: required helper $FUNCDIR/mervlan_wan.sh is missing or not executable"
+    return 1
+  fi
+
+  DRY_RUN="$DRY_RUN" UPLINK_PORT="$UPLINK_PORT" DEFAULT_BRIDGE="$DEFAULT_BRIDGE" NODE_ID="$NODE_ID" \
+    sh "$FUNCDIR/mervlan_wan.sh" "$_rwn_mode"
 }
 
 run_trunk_if_configured() {
@@ -176,12 +225,12 @@ run_trunk_if_configured() {
   info -c cli,vlan "Trunk config detected. Running trunk script..."
 
   if [ ! -x "$FUNCDIR/mervlan_trunk.sh" ]; then
-    info -c cli,vlan "Node/remote AP: trunk script not present; skipping trunk config"
+    info -c cli,vlan "Trunk script not present; skipping trunk config"
     return 0
   fi
 
   if DRY_RUN="$DRY_RUN" UPLINK_PORT="$UPLINK_PORT" DEFAULT_BRIDGE="$DEFAULT_BRIDGE" MAX_TRUNKS=8 \
-      "$FUNCDIR/mervlan_trunk.sh"; then
+      sh "$FUNCDIR/mervlan_trunk.sh"; then
     TRUNK_APPLIED=1
     return 0
   fi
@@ -195,9 +244,17 @@ run_trunk_if_configured() {
 # ========================================================================== #
 
 normalize_basic() {
-  val="$1"
-  val=$(printf '%s' "$val" | tr -d '\r\357\273\277\342\200\213\342\200\214\342\200\215')
-  printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+  local val="$1"
+  case "$val" in
+    "") return 0 ;;
+    " "*|*" "|*[!A-Za-z0-9_.:/" "-]*)
+      val=$(printf '%s' "$val" | tr -d '\r\357\273\277\342\200\213\342\200\214\342\200\215')
+      printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+      ;;
+    *)
+      printf '%s' "$val"
+      ;;
+  esac
 }
 
 normalize_iface() {
@@ -205,20 +262,73 @@ normalize_iface() {
 }
 
 normalize_ssid() {
-  val=$(normalize_basic "$1")
-  printf '%s' "$val" | sed \
-    -e 's/—/-/g' -e 's/–/-/g' \
-    -e "s/[‘’]/'/g" -e 's/[“”]/"/g'
+  local val="$1"
+  case "$val" in
+    "") return 0 ;;
+    " "*|*" "|*[!A-Za-z0-9_.:/" "-]*)
+      val=$(normalize_basic "$val")
+      printf '%s' "$val" | sed \
+        -e 's/—/-/g' -e 's/–/-/g' \
+        -e "s/[‘’]/'/g" -e 's/[“”]/"/g'
+      ;;
+    *)
+      printf '%s' "$val"
+      ;;
+  esac
 }
 
 to_lower() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+  case "$1" in
+    *[A-Z]*) printf '%s' "$1" | tr 'A-Z' 'a-z' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# merv_manager_inventory_file_is_current — accept only the inventory file that
+# the validated reader most recently published for this process.  Manager
+# phases pass this path through command substitutions, so never trust an
+# arbitrary caller-supplied path merely because it is readable.
+# Args: $1=optional inventory path
+# Returns: 0 when the path is the current validated regular file, 1 otherwise
+merv_manager_inventory_file_is_current() {
+  local _candidate="${1:-}" _published="${MERV_NVRAM_INVENTORY_FILE:-}"
+  [ -n "$_candidate" ] || return 1
+  [ -n "$_published" ] || return 1
+  [ "$_candidate" = "$_published" ] || return 1
+  [ "${MERV_NVRAM_INVENTORY_STATUS:-}" = valid ] || return 1
+  [ "${MERV_NVRAM_INVENTORY_REASON:-}" = ok ] || return 1
+  [ "${MERV_NVRAM_INVENTORY_RC:-}" = 0 ] || return 1
+  [ -f "$_candidate" ] && [ ! -L "$_candidate" ]
+}
+
+# merv_manager_inventory_prepare — validate once for a manager phase, or
+# reuse the already-published inventory when the caller supplies that exact
+# safe path.  A rejected optional path falls back to the authoritative reader;
+# no caller can bypass its fail-closed result with an unrelated file.
+# Args: $1=optional previously validated inventory path
+# Returns: 0 and leaves MERV_NVRAM_INVENTORY_FILE usable, or reader failure
+merv_manager_inventory_prepare() {
+  local _candidate="${1:-}" _inventory_rc
+
+  if [ -n "$_candidate" ] &&
+     merv_manager_inventory_file_is_current "$_candidate"; then
+    return 0
+  fi
+
+  if merv_nvram_inventory_read; then
+    :
+  else
+    _inventory_rc=$?
+    return "$_inventory_rc"
+  fi
+
+  merv_manager_inventory_file_is_current "${MERV_NVRAM_INVENTORY_FILE:-}" || return 2
+  return 0
 }
 
 BOUND_IFACES=""
 WATCH_IFACES=""
 TRUNK_APPLIED=0
-WATCHDOG_HOLD_OWNED=0
 
 # ========================================================================== #
 # INITIALIZATION & HARDWARE DETECTION — Load configs and validate setup       #
@@ -267,6 +377,22 @@ DRY_RUN=$(read_json_raw DRY_RUN "$SETTINGS_FILE")
 ENABLE_STP=$(read_json_raw ENABLE_STP "$SETTINGS_FILE")
 # Extract the override for tagging native SSIDs (wl0/wl1 directly to VLAN)
 ENABLE_NATIVE_SSID=$(read_json_raw ENABLE_NATIVE_SSID "$SETTINGS_FILE")
+# This is deliberately section-aware: BOOT_RC_TIMEOUT is General policy, not
+# a legacy root-level setting.  Keep the normalization local to boot admission
+# so manually edited or pre-migration files cannot weaken the gate.
+BOOT_RC_TIMEOUT=$(json_get_section_value "General" "BOOT_RC_TIMEOUT" "$SETTINGS_FILE" 2>/dev/null || printf '')
+BOOT_RC_QUIET_SECONDS=5
+
+boot_rc_timeout_normalize() {
+  _brtn_value="${1:-}"
+  case "$_brtn_value" in
+    0) printf '%s\n' 0 ;;
+    5|6|7|8|9|[1-9][0-9]|1[01][0-9]|120) printf '%s\n' "$_brtn_value" ;;
+    *) printf '%s\n' 45 ;;
+  esac
+}
+
+BOOT_RC_TIMEOUT=$(boot_rc_timeout_normalize "$BOOT_RC_TIMEOUT")
 
 # Extract NODE_ID early (before node-aware read_json wrapper is defined)
 NODE_ID=$(read_json_raw NODE_ID "$SETTINGS_FILE")
@@ -337,10 +463,13 @@ read_json() {
           ETH[1-8]_VLAN)
             idx="${key#ETH}"      # "1_VLAN"
             idx="${idx%_VLAN}"    # "1"
+            if type merv_effective_eth_vlan >/dev/null 2>&1; then
+              merv_effective_eth_vlan "$idx" "$file" "$NODE_ID"
+              return $?
+            fi
             okey="NODE${NODE_ID}_ETH${idx}_VLAN"
-
             val="$(read_json_raw "$okey" "$file")"
-            [ -z "$val" ] && val="none"   # strict modular: no fallback to main
+            [ -z "$val" ] && val="none"
             printf '%s' "$val"
             return 0
             ;;
@@ -376,26 +505,78 @@ else
 fi
 
 LOCK_ACQUIRED=0
+ACTION_LOCK_ACQUIRED=0
+ACTION_LOCK_MODE="none"
+ACTION_LOCK_NONCE=""
+ACTION_LOCK_START=""
+MANAGER_DHCP_TOKEN=""
+MANAGER_RUN_ID=""
+MANAGER_EXIT_REASON="process-exit"
+MANAGER_RUNTIME_OWNED=0
 
+# BEGIN MERVLAN_MANAGER_LOCK_ADMISSION_CONTRACT
 acquire_script_lock() {
-  # Prevent concurrent runs from stomping on bridges/interfaces. The lock
-  # primitive (mkdir + pid + created stamp + kill -0 liveness + stale reclaim)
-  # lives in lib_mervqt.sh so heal, MERV_MAC refresh and this manager all share
-  # one proven implementation. Without it, a crashed/killed manager would leave
-  # a directory that blocks every future heal forever.
+  # Prevent concurrent runs from stomping on bridges/interfaces. The owner-aware
+  # identity/nonce primitive lives in lib_owner_lock.sh so heal, MAC Shield refresh,
+  # and this manager share one contract. Live owners are never reclaimed by age;
+  # unknown metadata fails closed.
   [ "$DRY_RUN" = "yes" ] && return 0
   [ -n "$LOCK_PATH" ] || return 0
+
+  ACTION_LOCK_PATH="${MERV_ACTION_LOCK_PATH:-$LOCKDIR/mervlan_action.lock}"
+  local _action_rc=0 _action_elapsed=0 _action_logged=0 _action_max=0 _action_poll=1
+  if [ "${MERV_MANAGER_MODE:-normal}" = "boot" ]; then
+    _action_max="${MERV_BOOT_ACTION_WAIT_SEC:-30}"
+    _action_poll="${MERV_BOOT_ACTION_POLL_SEC:-1}"
+    case "$_action_max" in ''|*[!0-9]*|0[0-9]*) _action_max=30 ;; esac
+    case "$_action_poll" in ''|*[!0-9]*|0*) _action_poll=1 ;; esac
+  fi
+  while :; do
+    _action_rc=0
+    merv_action_lock_enter "$ACTION_LOCK_PATH" || _action_rc=$?
+    [ "$_action_rc" -eq 0 ] && break
+    if [ "${MERV_MANAGER_MODE:-normal}" = "boot" ] &&
+       [ "$_action_rc" -eq 3 ] &&
+       [ "${MERV_ACTION_LOCK_LAST_FAILURE:-}" = "action-lock-busy" ] &&
+       [ "$_action_elapsed" -lt "$_action_max" ]; then
+      if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
+         merv_update_mutation_blocked; then
+        error -c cli,vlan "Manager refused during action admission wait: maintenance active or unverifiable"
+        exit 75
+      fi
+      if [ "$_action_logged" -eq 0 ]; then
+        info -c cli,vlan "Boot manager waiting for global action lock (timeout=${_action_max}s)"
+        _action_logged=1
+      fi
+      sleep "$_action_poll" || exit 75
+      _action_elapsed=$((_action_elapsed + _action_poll))
+      if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
+         merv_update_mutation_blocked; then
+        error -c cli,vlan "Manager refused during action admission wait: maintenance active or unverifiable"
+        exit 75
+      fi
+      continue
+    fi
+    error -c cli,vlan "Could not acquire global action lock; aborting"
+    exit 75
+  done
+  ACTION_LOCK_MODE="${MERV_ACTION_LOCK_MODE:-none}"
+  [ "$ACTION_LOCK_MODE" = self ] && ACTION_LOCK_ACQUIRED=1
+  ACTION_LOCK_NONCE="$MERV_ACTION_LOCK_NONCE"
+  ACTION_LOCK_START="$MERV_ACTION_LOCK_START"
+  merv_action_lock_export_child_context || {
+    error -c cli,vlan "Could not export authenticated action ownership; aborting"
+    exit 75
+  }
 
   # Courtesy yield to an in-flight heal: heal is non-blocking and short-lived,
   # so a single brief wait lets it finish reading interface state before we
   # start mutating bridges. This is a BEST-EFFORT yield only — we NEVER abort
-  # or reclaim heal's lock here. A crashed heal that left vlan_event.lock behind
-  # must not delay or block the manager beyond this one short sleep, so we do
-  # not loop, do not honour 'stale', and do not exit. This deliberately keeps
-  # the manager's escape surface unchanged: the manager always proceeds.
-  if type merv_lock_state >/dev/null 2>&1; then
-    case "$(merv_lock_state "$LOCKDIR/vlan_event.lock")" in
-      active|unknown_recent)
+  # or reclaim heal's lock here. The final owner-aware acquisition below is
+  # authoritative: active or unknown ownership is never bypassed by this wait.
+  if type merv_owner_lock_state >/dev/null 2>&1; then
+    case "$(merv_owner_lock_state "$LOCKDIR/vlan_event.lock")" in
+      live|unknown)
         info -c cli,vlan "Manager: heal in flight — yielding briefly before apply"
         sleep 3
         ;;
@@ -404,8 +585,22 @@ acquire_script_lock() {
 
   local stale
   stale="${MERV_MANAGER_LOCK_STALE_SEC:-420}"
-  if merv_lock_acquire "$LOCK_PATH" "$stale" 30 "mervlan_manager"; then
+  if merv_owner_lock_acquire "$LOCK_PATH" "$stale" 30 "mervlan_manager"; then
     LOCK_ACQUIRED=1
+    MANAGER_LOCK_NONCE="${MERV_LOCK_NONCE:-}"
+    # Recheck after obtaining mervlan_manager.lock, before bridge/VLAN mutation.
+    # cleanup_on_exit releases the existing runtime lock on refusal.
+    if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
+       merv_update_mutation_blocked; then
+      error -c cli,vlan "Manager refused after runtime-lock admission: maintenance active or unverifiable"
+      exit 75
+    fi
+    if [ "${MERV_ACTION_RUNTIME_OWNER:-0}" != "1" ] &&
+       type merv_action_runtime_start >/dev/null 2>&1 &&
+       merv_action_runtime_start "apply_vlanmgr" "Apply VLAN" \
+         "Applying VLAN configuration..."; then
+      MANAGER_RUNTIME_OWNED=1
+    fi
   else
     error -c cli,vlan "Could not acquire mervlan_manager lock; aborting"
     exit 1
@@ -415,17 +610,139 @@ acquire_script_lock() {
 release_script_lock() {
   # No-op in dry-run
   [ "$DRY_RUN" = "yes" ] && return 0
-  [ "$LOCK_ACQUIRED" -eq 1 ] || return
-  merv_lock_release "$LOCK_PATH"
-  LOCK_ACQUIRED=0
+  _rsl_failed=0
+  if [ "$LOCK_ACQUIRED" -eq 1 ]; then
+    if merv_owner_lock_release "$LOCK_PATH" "$MANAGER_LOCK_NONCE"; then
+      LOCK_ACQUIRED=0
+    else
+      _rsl_failed=1
+      error -c cli,vlan "Could not release mervlan_manager owner lock; recovery is required"
+    fi
+  fi
+  if [ "$ACTION_LOCK_ACQUIRED" -eq 1 ]; then
+    if merv_action_lock_leave "${ACTION_LOCK_PATH:-$MERV_ACTION_LOCK_PATH}" "$ACTION_LOCK_NONCE" "$ACTION_LOCK_START" "$ACTION_LOCK_MODE"; then
+      ACTION_LOCK_ACQUIRED=0
+      merv_action_lock_clear_child_context
+    else
+      _rsl_failed=1
+      error -c cli,vlan "Could not release global action lock; recovery is required"
+    fi
+  fi
+  [ "$_rsl_failed" -eq 0 ]
+}
+# END MERVLAN_MANAGER_LOCK_ADMISSION_CONTRACT
+
+# MAIN Apply advisory and memory evidence are intentionally best-effort. They
+# must never change a verified VLAN mutation result: the browser advisory
+# reduces accidental back-to-back wireless rebuilds, while the small durable
+# snapshot remains available if an ASUS kernel memory failure clears tmpfs
+# action progress before a terminal result can be published.
+merv_main_apply_memory_snapshot() {
+  _mmas_stage="$1"
+  case "${MERV_IS_NODE:-0}:${DRY_RUN:-yes}:${MERV_MANAGER_MODE:-normal}" in
+    1:*|*:yes:*|*:boot) return 0 ;;
+  esac
+  case "$_mmas_stage" in preflight|verified) ;; *) return 0 ;; esac
+  # Keep both sides of an Apply.  A successful verification must not overwrite
+  # the preflight sample needed to compare memory before and after the work.
+  _mmas_base="${MERV_MAIN_APPLY_MEMORY_FILE:-${MERV_STATE_ROOT:-/jffs/addons/mervlan_state}/main_apply_memory.json}"
+  case "$_mmas_base" in
+    *.json) _mmas_file="${_mmas_base%.json}.${_mmas_stage}.json" ;;
+    *) _mmas_file="${_mmas_base}.${_mmas_stage}.json" ;;
+  esac
+  _mmas_dir=${_mmas_file%/*}
+  [ -n "$_mmas_dir" ] || return 0
+  _mmas_now=$(date +%s 2>/dev/null || printf '0')
+  case "$_mmas_now" in ''|*[!0-9]*) return 0 ;; esac
+  _mmas_values=$(awk '
+    /^(MemAvailable|MemFree|Slab|SReclaimable|SUnreclaim):/ {
+      key=$1; sub(":", "", key); value[key]=$2
+    }
+    END {
+      printf "%s %s %s %s %s", value["MemAvailable"]+0, value["MemFree"]+0,
+        value["Slab"]+0, value["SReclaimable"]+0, value["SUnreclaim"]+0
+    }
+  ' /proc/meminfo 2>/dev/null)
+  set -- $_mmas_values
+  [ "$#" -eq 5 ] || return 0
+  _mmas_tmp="${_mmas_file}.tmp.$$"
+  mkdir -p "$_mmas_dir" 2>/dev/null || return 0
+  ( umask 077
+    printf '{"format_version":1,"scope":"main-apply-memory","stage":"%s","timestamp":%s,"mem_available_kb":%s,"mem_free_kb":%s,"slab_kb":%s,"sreclaimable_kb":%s,"sunreclaim_kb":%s}\n' \
+      "$_mmas_stage" "$_mmas_now" "$1" "$2" "$3" "$4" "$5" > "$_mmas_tmp"
+  ) 2>/dev/null || { rm -f "$_mmas_tmp" 2>/dev/null || :; return 0; }
+  chmod 600 "$_mmas_tmp" 2>/dev/null || { rm -f "$_mmas_tmp" 2>/dev/null || :; return 0; }
+  mv -f "$_mmas_tmp" "$_mmas_file" 2>/dev/null || { rm -f "$_mmas_tmp" 2>/dev/null || :; return 0; }
+  return 0
 }
 
-cleanup_on_exit() {
-    # Remove per-execution change log file
-    [ -f "$CHANGE_LOG" ] && rm -f "$CHANGE_LOG"
-    release_script_lock
+merv_main_apply_advisory_record() {
+  case "${MERV_IS_NODE:-0}:${DRY_RUN:-yes}:${MERV_MANAGER_MODE:-normal}" in
+    1:*|*:yes:*|*:boot) return 0 ;;
+  esac
+  _mmaa_file="${MERV_MAIN_APPLY_ADVISORY_FILE:-${PUBLIC_MERV_BASE:-/www/user/mervlan}/tmp/results/main_apply_advisory.json}"
+  _mmaa_cooldown="${MERV_MAIN_APPLY_ADVISORY_COOLDOWN_SEC:-300}"
+  case "$_mmaa_cooldown" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_mmaa_cooldown" -gt 0 ] 2>/dev/null && [ "$_mmaa_cooldown" -le 900 ] 2>/dev/null || return 0
+  _mmaa_dir=${_mmaa_file%/*}
+  [ -n "$_mmaa_dir" ] || return 0
+  _mmaa_now=$(date +%s 2>/dev/null || printf '0')
+  case "$_mmaa_now" in ''|*[!0-9]*) return 0 ;; esac
+  _mmaa_expires=$((_mmaa_now + _mmaa_cooldown))
+  _mmaa_tmp="${_mmaa_file}.tmp.$$"
+  mkdir -p "$_mmaa_dir" 2>/dev/null || return 0
+  ( umask 022
+    printf '{"format_version":1,"scope":"main-apply","completed_at":%s,"cooldown_sec":%s,"expires_at":%s}\n' \
+      "$_mmaa_now" "$_mmaa_cooldown" "$_mmaa_expires" > "$_mmaa_tmp"
+  ) 2>/dev/null || { rm -f "$_mmaa_tmp" 2>/dev/null || :; return 0; }
+  chmod 644 "$_mmaa_tmp" 2>/dev/null || { rm -f "$_mmaa_tmp" 2>/dev/null || :; return 0; }
+  mv -f "$_mmaa_tmp" "$_mmaa_file" 2>/dev/null || { rm -f "$_mmaa_tmp" 2>/dev/null || :; return 0; }
+  info -c cli,vlan "MAIN Apply advisory recorded: wait ${_mmaa_cooldown}s before another MAIN wireless rebuild when possible"
+  return 0
 }
-trap cleanup_on_exit EXIT INT TERM
+
+# BEGIN MERVLAN_MANAGER_EXIT_CLEANUP_CONTRACT
+cleanup_on_exit() {
+    _cleanup_rc=$?
+    _cleanup_failed=0
+    if [ -n "${MANAGER_DHCP_TOKEN:-}" ]; then
+      _cleanup_reason="${MANAGER_EXIT_REASON:-exit}-${_cleanup_rc}"
+      if merv_dhcp_hold_abandon "$MANAGER_DHCP_TOKEN" "$_cleanup_reason"; then
+        MANAGER_DHCP_TOKEN=""
+      else
+        error -c cli,vlan "Manager cleanup could not resolve its DHCP lease; reconciliation queued"
+      fi
+    fi
+    if [ "${MANAGER_RUNTIME_OWNED:-0}" -eq 1 ] && ! merv_action_runtime_finish 2>/dev/null; then
+      _cleanup_failed=1
+      error -c cli,vlan "Manager cleanup could not release the action-runtime marker"
+    fi
+    if type merv_iface_vid_cache_disable >/dev/null 2>&1; then
+      merv_iface_vid_cache_disable >/dev/null 2>&1 || :
+    elif type merv_nvram_inventory_invalidate >/dev/null 2>&1; then
+      merv_nvram_inventory_invalidate >/dev/null 2>&1 || :
+    fi
+    # Remove per-execution change log file
+    if [ -f "$CHANGE_LOG" ] && ! rm -f "$CHANGE_LOG" 2>/dev/null; then
+      _cleanup_failed=1
+      error -c cli,vlan "Manager cleanup could not remove its change log"
+    fi
+    release_script_lock || _cleanup_failed=1
+    [ "$_cleanup_failed" -eq 0 ] || _cleanup_rc=1
+    if [ "${MERV_ACTION_PROGRESS_ENABLED:-0}" -eq 1 ] &&
+       [ "${MERV_ACTION_PROGRESS_FINAL:-0}" -eq 0 ]; then
+      if [ "$_cleanup_rc" -eq 0 ]; then
+        merv_action_progress_complete "Apply complete"
+      else
+        merv_action_progress_fail "Apply failed; see the VLAN log for details"
+      fi
+    fi
+    return "$_cleanup_rc"
+}
+# END MERVLAN_MANAGER_EXIT_CLEANUP_CONTRACT
+trap 'MANAGER_EXIT_REASON=signal-int; exit 130' INT
+trap 'MANAGER_EXIT_REASON=signal-term; exit 143' TERM
+trap cleanup_on_exit EXIT
 
 # track_change — Log configuration changes with timestamp for audit trail
 # Args: $1=change_description (string)
@@ -473,7 +790,7 @@ wait_for_interface() {
     # waiting for a slow interface. One unified guard tick restores QT + MAC +
     # DHCP hold from a single ebtables read, each path fast-pathing to a no-op
     # when its chain and jumps are intact (no expensive rebuild per attempt).
-    merv_guard_tick
+    merv_guard_tick || return 1
 
     # Exponential backoff: 1<<attempt seconds (BusyBox-safe)
     sleep $((1 << attempt))
@@ -498,14 +815,26 @@ iface_exists() { [ -d "/sys/class/net/$1" ]; }
 # Returns: 0 if integer, 1 otherwise
 is_number()    { expr "$1" + 0 >/dev/null 2>&1; }
 
-# ssid_configured_for_iface — true if nvram has a non-empty SSID for this wl iface
+# ssid_configured_for_iface — true if validated inventory has a non-empty SSID
 # Args: $1=iface_name like wl0.1
-# Returns: 0 if configured, 1 otherwise
+# Returns: 0 if configured, 1 if valid inventory says not configured,
+#          2 if inventory could not be read/validated
 ssid_configured_for_iface() {
-  local ifn ssid
+  local ifn ssid inv_rc inventory_file
   ifn="$1"
 
-  ssid="$(nvram get "${ifn}_ssid" 2>/dev/null)"
+  inventory_file="${2:-}"
+  if merv_manager_inventory_prepare "$inventory_file"; then
+    :
+  else
+    inv_rc=$?
+    # Keep operational failure distinct from a valid inventory with a missing
+    # SSID.  Callers must stop before topology mutation instead of treating an
+    # unavailable inventory as a configured/external interface.
+    warn -c cli,vlan "VAP classification: NVRAM inventory unavailable for '$ifn' (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$inv_rc})"
+    return 2
+  fi
+  ssid="$(merv_nvram_inventory_value "${ifn}_ssid" 2>/dev/null)"
   ssid="$(printf '%s' "$ssid" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^"//; s/"$//')"
 
   [ -n "$ssid" ] || return 1
@@ -520,8 +849,9 @@ ssid_configured_for_iface() {
 # Rule: wlX.Y is internal only if nvram key wlX.Y_ssid is missing/empty.
 # Never block wlX base radios or eth*.
 is_internal_vap() {
-  local ifn
+  local ifn _ssid_rc inventory_file
   ifn="$1"
+  inventory_file="${2:-}"
 
   [ -n "$ifn" ] || return 1
 
@@ -534,7 +864,14 @@ is_internal_vap() {
 
   # Strict VAP check: slot portion must be a pure unsigned integer
   if merv_is_wl_vap_iface "$ifn"; then
-    ssid_configured_for_iface "$ifn" && return 1
+    if ssid_configured_for_iface "$ifn" "$inventory_file"; then
+      return 1
+    else
+      _ssid_rc=$?
+      # Propagate inventory failure distinctly.  A failed read is not the
+      # same state as a valid inventory with an empty/missing SSID.
+      [ "$_ssid_rc" -eq 2 ] && return 2
+    fi
     return 0
   fi
 
@@ -589,7 +926,7 @@ validate_vlan_id() {
 # Args: $1=interface_name
 # Returns: none (best-effort, ignores errors)
 remove_from_all_bridges() {
-  local iface br
+  local iface br path found out
   iface="$1"
 
   [ "$DRY_RUN" = "yes" ] && {
@@ -597,10 +934,35 @@ remove_from_all_bridges() {
     return 0
   }
 
-  brctl show 2>/dev/null \
-    | awk 'NR>1 && $1!="" {print $1}' \
-    | sort -u \
-    | while read -r br; do
+  found=0
+  for path in /sys/class/net/*/brif; do
+    [ -d "$path" ] || continue
+    [ -e "$path/$iface" ] || continue
+    br="${path%/brif}"
+    br="${br##*/}"
+    brctl delif "$br" "$iface" 2>/dev/null
+    found=1
+  done
+  [ "$found" -eq 1 ] && return 0
+
+  out="$(brctl show 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 0
+  printf '%s\n' "$out" \
+    | awk -v IF="$iface" '
+        NR > 1 {
+          gsub(/\r$/, "", $0)
+          if ($0 !~ /^[[:space:]]/) {
+            br = $1
+            if (br != "") {
+              for (i = 2; i <= NF; i++) if ($i == IF && !seen[br]++) print br
+            }
+          } else if (br != "") {
+            for (i = 1; i <= NF; i++) if ($i == IF && !seen[br]++) print br
+          }
+        }
+      ' \
+    | while IFS= read -r br; do
+        [ -n "$br" ] || continue
         brctl delif "$br" "$iface" 2>/dev/null
       done
 }
@@ -706,21 +1068,21 @@ ensure_vlan_bridge() {
 }
 
 member_of_bridge_brctl_fallback() {
-  br="$1"
-  iface="$2"
+  local br="$1" iface="$2" out
   [ -n "$br" ] && [ -n "$iface" ] || return 1
-  brctl show 2>/dev/null | awk -v BR="$br" -v IF="$iface" '
+  out="$(brctl show 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | awk -v BR="$br" -v IF="$iface" '
     NR==1 { next }
     {
-      if ($1 != "") cur=$1
-      for (i=1; i<=NF; i++) {
-        gsub(/\r/, "", $i)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)
-      }
-      if (cur==BR) {
-        for (i=1; i<=NF; i++) {
-          if ($i == IF) { found=1; exit }
+      gsub(/\r$/, "", $0)
+      if ($0 !~ /^[[:space:]]/) {
+        cur=($1 == BR ? BR : "")
+        if (cur == BR) {
+          for (i=2; i<=NF; i++) if ($i == IF) { found=1; exit }
         }
+      } else if (cur == BR) {
+        for (i=1; i<=NF; i++) if ($i == IF) { found=1; exit }
       }
     }
     END { exit(found?0:1) }
@@ -728,27 +1090,25 @@ member_of_bridge_brctl_fallback() {
 }
 
 member_of_bridge_sysfs() {
-  br="$1"
-  iface="$2"
+  local br="$1" iface="$2"
   [ -n "$br" ] && [ -n "$iface" ] || return 1
   [ -d "/sys/class/net/$br" ] || return 1
   [ -e "/sys/class/net/$br/brif/$iface" ]
 }
 
 member_of_bridge() {
-  br="$1"
-  iface="$2"
+  local br="$1" iface="$2"
   member_of_bridge_sysfs "$br" "$iface" && return 0
   member_of_bridge_brctl_fallback "$br" "$iface"
 }
 
 verify_interface_binding() {
-  iface="$1"
-  vid="$2"
+  local iface="$1" vid="$2"
   case "$vid" in
     none|trunk) return 0 ;;
   esac
-  member_of_bridge "br${vid}" "$iface"
+  type merv_exact_bridge_membership >/dev/null 2>&1 || return 1
+  merv_exact_bridge_membership "$iface" "$vid"
 }
 
 # attach_to_bridge — Attach interface to appropriate bridge based on VLAN config
@@ -756,17 +1116,31 @@ verify_interface_binding() {
 # Returns: none (logs errors, continues on non-critical failures)
 # Explanation: Validates VLAN, filters internal VAPs, ensures bridge exists, adds interface
 attach_to_bridge() {
+  local _internal_rc _inventory_file
   IF="$1"
   VID="$2"
   LABEL="$3"
+  _inventory_file="${4:-}"
 
   # Validate VLAN ID before attempting attachment
-  validate_vlan_id "$VID" || { warn -c cli,vlan "Invalid VLAN $VID for $LABEL, skipping"; return; }
+  validate_vlan_id "$VID" || { warn -c cli,vlan "Invalid VLAN $VID for $LABEL, skipping"; return 1; }
 
-  # Skip VAPs flagged as internal (those without a configured SSID)
-  is_internal_vap "$IF" && { warn -c cli,vlan "$LABEL ($IF) looks internal; skipping"; return; }
+  # Skip VAPs flagged as internal (those without a configured SSID).  An
+  # inventory failure is an operational error: fail closed before any bridge
+  # or interface mutation rather than treating it as an internal/not-found
+  # result.
+  if is_internal_vap "$IF" "$_inventory_file"; then
+    warn -c cli,vlan "$LABEL ($IF) looks internal; skipping"
+    return 1
+  else
+    _internal_rc=$?
+    if [ "$_internal_rc" -eq 2 ]; then
+      error -c cli,vlan "$LABEL ($IF): NVRAM inventory unavailable; refusing attachment"
+      return 1
+    fi
+  fi
   # Verify interface exists in kernel before attachment
-  iface_exists "$IF" || { warn -c cli,vlan "$LABEL ($IF) - not present, skipping"; return; }
+  iface_exists "$IF" || { warn -c cli,vlan "$LABEL ($IF) - not present, skipping"; return 1; }
 
   # Idempotency guard for br0 attachments: if the interface is already in
   # br0 and the target is also br0 (VID=none), skip remove+reattach.
@@ -842,8 +1216,14 @@ attach_to_bridge() {
         track_change "Attached $IF to br${VID} (VLAN $VID)"
         if ! verify_interface_binding "$IF" "$VID"; then
           sleep 2
-          brctl addif "br${VID}" "$IF" 2>/dev/null || true
-          verify_interface_binding "$IF" "$VID" >/dev/null 2>&1 || :
+          brctl addif "br${VID}" "$IF" 2>/dev/null || {
+            error -c cli,vlan "Failed to reattach $IF to br${VID} after exact-placement verification"
+            return 1
+          }
+          if ! verify_interface_binding "$IF" "$VID"; then
+            error -c cli,vlan "Failed exact placement verification for $IF in br${VID}"
+            return 1
+          fi
         fi
         note_bound_iface "$IF"
         queue_watch "$IF,$VID"
@@ -900,20 +1280,33 @@ iface_bound() {
 # Explanation: Resolves from nvram first, then callers wait for the interface
 #   to appear. This avoids dropping later-starting bands during boot/restart.
 find_if_by_ssid() {
+  local BAND TARGET TARGET_NORM TARGET_LOWER FALLBACK_IFACE FALLBACK_LABEL
+  local FALLBACK_COUNT inventory_rc SSID_BASE IF_BASE SSID_NORM IFN SSID slot
+  local inventory_file
   BAND="$1"
   TARGET="$2"
+  inventory_file="${3:-}"
 
   TARGET_NORM=$(normalize_ssid "$TARGET")
   [ -z "$TARGET_NORM" ] && return 1
   [ "$TARGET_NORM" = "unused-placeholder" ] && return 1
   TARGET_LOWER=$(to_lower "$TARGET_NORM")
 
+  case "$BAND" in ''|*[!0-9]*) return 1 ;; esac
+  if merv_manager_inventory_prepare "$inventory_file"; then
+    :
+  else
+    inventory_rc=$?
+    warn -c cli,vlan "Band SSID lookup: NVRAM inventory unavailable (band=$BAND, reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$inventory_rc})"
+    return 2
+  fi
+
   FALLBACK_IFACE=""
   FALLBACK_LABEL=""
   FALLBACK_COUNT=0
 
-  SSID_BASE="$(nvram get wl${BAND}_ssid 2>/dev/null)"
-  IF_BASE="$(nvram get wl${BAND}_ifname 2>/dev/null)"
+  SSID_BASE="$(merv_nvram_inventory_value "wl${BAND}_ssid" 2>/dev/null)"
+  IF_BASE="$(merv_nvram_inventory_value "wl${BAND}_ifname" 2>/dev/null)"
   IF_BASE=$(normalize_iface "$IF_BASE")
   if [ -n "$IF_BASE" ]; then
     BASE_NORM=$(normalize_ssid "$SSID_BASE")
@@ -929,8 +1322,8 @@ find_if_by_ssid() {
   fi
 
   for slot in 1 2 3 4 5 6 7 8 9; do
-    SSID="$(nvram get wl${BAND}.${slot}_ssid 2>/dev/null)"
-    IFN="$(nvram get wl${BAND}.${slot}_ifname 2>/dev/null)"
+    SSID="$(merv_nvram_inventory_value "wl${BAND}.${slot}_ssid" 2>/dev/null)"
+    IFN="$(merv_nvram_inventory_value "wl${BAND}.${slot}_ifname" 2>/dev/null)"
     IFN=$(normalize_iface "$IFN")
     [ -n "$IFN" ] || continue
     SSID_NORM=$(normalize_ssid "$SSID")
@@ -971,11 +1364,31 @@ find_if_by_ssid() {
 #   first radio that happens to be up.
 # Use case: Fallback when band/slot unknown, or user moves SSID between bands
 find_if_by_ssid_any() {
+  local ssid TARGET_NORM TARGET_LOWER EXACT_MATCHES EXACT_COUNT FALLBACK_IFACE
+  local FALLBACK_LABELS FALLBACK_COUNT inventory_file entry key raw base iface
+  local inv_rc internal_rc _match_kind
   ssid="$1"
+  inventory_file="${2:-}"
   TARGET_NORM=$(normalize_ssid "$ssid")
   [ -z "$TARGET_NORM" ] && return 1
   [ "$TARGET_NORM" = "unused-placeholder" ] && return 1
   TARGET_LOWER=$(to_lower "$TARGET_NORM")
+
+  # Resolve every candidate from one bounded, validated inventory.  A failed
+  # inventory read is distinct from a valid inventory with no matching SSID;
+  # callers use status 2 to fail closed before topology mutation.
+  if merv_manager_inventory_prepare "$inventory_file"; then
+    :
+  else
+    inv_rc=$?
+    warn -c cli,vlan "SSID lookup: NVRAM inventory unavailable (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$inv_rc})"
+    return 2
+  fi
+  inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+  if [ -z "$inventory_file" ] || [ ! -f "$inventory_file" ] || [ -L "$inventory_file" ]; then
+    warn -c cli,vlan "SSID lookup: validated NVRAM inventory file is unavailable"
+    return 2
+  fi
 
   EXACT_MATCHES=""
   EXACT_COUNT=0
@@ -995,19 +1408,49 @@ find_if_by_ssid_any() {
           *) continue ;;
         esac
 
-        iface=$(nvram get "${base}_ifname" 2>/dev/null)
+        # Normalize and compare the SSID before resolving its ifname or
+        # classifying the interface.  Large inventories contain many
+        # unrelated wl* records; they must not pay those lookups or invoke
+        # VAP classification when they cannot match this target.
+        [ -n "$raw" ] || continue
+        case "$raw" in
+          " "*|*" "|*[!A-Za-z0-9_.:/" "-]*) ssid_norm=$(normalize_ssid "$raw") ;;
+          *) ssid_norm="$raw" ;;
+        esac
+        if [ "$ssid_norm" = "$TARGET_NORM" ]; then
+          _match_kind=exact
+        else
+          [ -n "$ssid_norm" ] || continue
+          case "$ssid_norm" in
+            *[!A-Za-z0-9_.:/" "-]*) ;;
+            *) [ "${#ssid_norm}" -eq "${#TARGET_NORM}" ] || continue ;;
+          esac
+          if [ "$(to_lower "$ssid_norm")" = "$TARGET_LOWER" ]; then
+            _match_kind=case
+          else
+            continue
+          fi
+        fi
+
+        iface=$(merv_nvram_inventory_value "${base}_ifname" 2>/dev/null)
         iface=$(normalize_iface "$iface")
         [ -n "$iface" ] || continue
-        is_internal_vap "$iface" && continue
+        if is_internal_vap "$iface" "$inventory_file"; then
+          continue
+        else
+          internal_rc=$?
+          if [ "$internal_rc" -eq 2 ]; then
+            warn -c cli,vlan "SSID lookup: cannot classify '$iface' because NVRAM inventory became unavailable"
+            return 2
+          fi
+        fi
 
-        ssid_norm=$(normalize_ssid "$raw")
-
-        if [ "$ssid_norm" = "$TARGET_NORM" ]; then
+        if [ "$_match_kind" = exact ]; then
           # Collect exact match (don't return early — there may be more bands)
           EXACT_MATCHES="${EXACT_MATCHES}${EXACT_MATCHES:+
 }${iface}"
           EXACT_COUNT=$((EXACT_COUNT + 1))
-        elif [ -n "$ssid_norm" ] && [ "$(to_lower "$ssid_norm")" = "$TARGET_LOWER" ]; then
+        else
           if [ "$FALLBACK_COUNT" -eq 0 ]; then
             FALLBACK_IFACE="$iface"
             FALLBACK_LABELS="$ssid_norm -> $iface"
@@ -1018,9 +1461,7 @@ find_if_by_ssid_any() {
         fi
         ;;
     esac
-  done <<EOF
-$(nvram show 2>/dev/null | grep -E '^wl[0-9][0-9]*(\.[0-9]+)?_ssid=')
-EOF
+  done < "$inventory_file"
 
   # Return all exact matches (one per line) if any were found
   if [ "$EXACT_COUNT" -ge 1 ]; then
@@ -1045,25 +1486,59 @@ EOF
 # BOOT SSID READINESS GATE — Wait for configured SSIDs during boot mode      #
 # ========================================================================== #
 
-# ssid_in_nvram — Check if an SSID exists anywhere in nvram
+# Boot readiness timing must not depend on wall-clock correction during early
+# startup. /proc/uptime is boot-relative and gives the coarse seconds needed
+# by the fixed quiet/readiness intervals.
+boot_monotonic_now() {
+  local _bmn_up _bmn_rest
+  IFS=' ' read -r _bmn_up _bmn_rest < /proc/uptime || return 1
+  _bmn_up=${_bmn_up%%.*}
+  case "$_bmn_up" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$_bmn_up"
+}
+
+# ssid_in_nvram — Check if an SSID exists anywhere in the validated inventory
 # Args: $1=ssid_name
-# Returns: 0 if found, 1 if not found
+# Returns: 0 if found, 1 if not found, 2 if inventory is unavailable
 ssid_in_nvram() {
+  local _needle _inventory_file _entry _key _raw _value _inv_rc
   _needle="$1"
+  _inventory_file="${2:-}"
   [ -n "$_needle" ] || return 1
-  # Cache nvram output for efficiency (only fetch once)
-  [ -n "${_NVRAM_SSID_CACHE:-}" ] || _NVRAM_SSID_CACHE="$(nvram show 2>/dev/null | grep '_ssid=')"
-  printf '%s\n' "$_NVRAM_SSID_CACHE" | grep -Fq "_ssid=$_needle"
+  if merv_manager_inventory_prepare "$_inventory_file"; then
+    :
+  else
+    _inv_rc=$?
+    warn -c cli,vlan "SSID readiness: NVRAM inventory unavailable (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$_inv_rc})"
+    return 2
+  fi
+  _inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+  if [ -z "$_inventory_file" ] || [ ! -f "$_inventory_file" ] || [ -L "$_inventory_file" ]; then
+    warn -c cli,vlan "SSID readiness: validated NVRAM inventory file is unavailable"
+    return 2
+  fi
+  while IFS='=' read -r _key _raw; do
+    case "$_key" in
+      wl[0-9]*_ssid) ;;
+      *) continue ;;
+    esac
+    _value=$(printf '%s' "$_raw" \
+      | sed 's/^[[:space:]]*[\"]//;s/[\"][[:space:]]*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ "$_value" = "$_needle" ] && return 0
+  done < "$_inventory_file"
+  return 1
 }
 
 # boot_wait_for_configured_ssids — Block until configured SSIDs are ready (boot mode only)
 # Args: $1=timeout_seconds (default 30)
-# Returns: 0 always (logs warnings on timeout/missing SSIDs, continues anyway)
+# Returns: 0 when all resolved interfaces are ready, 1 on an untrusted
+# inventory/resolver result or readiness timeout.
 # Purpose: Reduce boot race conditions by waiting for WLAN interfaces to appear
 boot_wait_for_configured_ssids() {
   [ "$MERV_MANAGER_MODE" = "boot" ] || return 0
 
   timeout="${1:-30}"
+  _boot_inventory_file="${2:-}"
   case "$timeout" in ''|*[!0-9]*) timeout=30 ;; esac
 
   # Build list of configured SSIDs from settings.json (filtered by node assignment)
@@ -1092,15 +1567,60 @@ $i|$ssid"
 
   info -c cli,vlan "Boot SSID wait: validating configured SSIDs vs nvram, then waiting up to ${timeout}s for interfaces..."
 
-  # Partition SSIDs: in nvram (wait for interface) vs missing (likely typo)
+  # Validate once for the phase.  All readiness and resolver lookups below
+  # reuse only this published, safe inventory path.
+  if merv_manager_inventory_prepare "$_boot_inventory_file"; then
+    _boot_inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+  else
+    _sin_rc=$?
+    error -c cli,vlan "Boot SSID wait: cannot validate configured SSIDs because NVRAM inventory is unavailable; aborting before topology mutation (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$_sin_rc})"
+    return 1
+  fi
+
+  # Partition SSIDs: in nvram (resolve once) vs missing (likely typo).  A
+  # missing configured SSID remains a warning for compatibility; the initial
+  # boot RC gate materially reduces an early inventory sample causing it.
   missing_nvram=""
-  waitlist=""
+  expected=""
   while IFS='|' read -r idx ssid; do
     [ -n "$idx" ] || continue
-    if ssid_in_nvram "$ssid"; then
-      waitlist="${waitlist}
-$idx|$ssid"
+    if ssid_in_nvram "$ssid" "$_boot_inventory_file"; then
+      # Preserve the established all-radio resolver.  It can intentionally
+      # return several VAPs for one shared SSID; every one must appear.
+      _resolved="$(find_if_by_ssid_any "$ssid" "$_boot_inventory_file")"
+      _find_rc=$?
+      if [ "$_find_rc" -eq 2 ]; then
+        error -c cli,vlan "Boot SSID wait: NVRAM inventory became unavailable while resolving '$ssid'; aborting before topology mutation"
+        return 1
+      fi
+      if [ -z "$_resolved" ]; then
+        error -c cli,vlan "Boot SSID wait: no usable interface mapping for SSID_$(printf '%02d' "$idx")='$ssid'; aborting before topology mutation"
+        return 1
+      fi
+      while IFS= read -r _boot_ifn; do
+        [ -n "$_boot_ifn" ] || continue
+        merv_nvram_guest_lookup disabled-iface "$_boot_ifn" && continue
+        _duplicate=0
+        while IFS='|' read -r _old_idx _old_ssid _old_ifn; do
+          [ -n "$_old_idx" ] || continue
+          if [ "$_old_idx" = "$idx" ] && [ "$_old_ssid" = "$ssid" ] && [ "$_old_ifn" = "$_boot_ifn" ]; then
+            _duplicate=1
+            break
+          fi
+        done <<_BWAIT_DEDUP_
+$expected
+_BWAIT_DEDUP_
+        [ "$_duplicate" = "1" ] || expected="${expected}
+$idx|$ssid|$_boot_ifn"
+      done <<_BWAIT_RESOLVED_
+$_resolved
+_BWAIT_RESOLVED_
     else
+      _sin_rc=$?
+      if [ "$_sin_rc" -eq 2 ]; then
+        error -c cli,vlan "Boot SSID wait: cannot validate configured SSIDs because NVRAM inventory is unavailable; aborting before topology mutation"
+        return 1
+      fi
       missing_nvram="${missing_nvram}
 SSID_$(printf '%02d' "$idx")='$ssid'"
     fi
@@ -1115,62 +1635,54 @@ EOF
     done
   fi
 
-  waitlist="$(printf '%s\n' "$waitlist" | sed '/^$/d')"
-  [ -n "$waitlist" ] || return 0
+  expected="$(printf '%s\n' "$expected" | sed '/^$/d')"
+  [ -n "$expected" ] || return 0
 
-  start="$(date +%s 2>/dev/null || echo 0)"
-  case "$start" in ''|*[!0-9]*) start=1 ;; esac
+  start="$(boot_monotonic_now)" || {
+    error -c cli,vlan "Boot SSID wait: unable to acquire timestamp; aborting boot apply"
+    return 1
+  }
+  case "$start" in ''|*[!0-9]*)
+    error -c cli,vlan "Boot SSID wait: unable to acquire timestamp; aborting boot apply"
+    return 1
+    ;;
+  esac
 
-  # Wait until all SSIDs in waitlist resolve to present interfaces, or timeout
-  pending="$waitlist"
-  ready_count=0
-  total_count="$(printf '%s\n' "$waitlist" | wc -l | tr -d ' ')"
+  # Resolution is complete before polling begins.  The loop below intentionally
+  # performs only cheap sysfs interface checks plus wall-clock timing.
 
   while :; do
-    new_pending=""
-
-    while IFS='|' read -r idx ssid; do
+    _missing_expected=""
+    while IFS='|' read -r idx ssid _boot_ifn; do
       [ -n "$idx" ] || continue
+      iface_exists "$_boot_ifn" || _missing_expected="${_missing_expected}
+$idx|$ssid|$_boot_ifn"
+    done <<_BWAIT_EXPECTED_
+$expected
+_BWAIT_EXPECTED_
 
-      # find_if_by_ssid_any may return multiple lines (dual-band identical SSIDs)
-      # Mark ready if ANY of the resolved interfaces is present in the kernel
-      _resolved="$(find_if_by_ssid_any "$ssid")"
-      _ssid_ready=0
-      if [ -n "$_resolved" ]; then
-        while IFS= read -r _boot_ifn; do
-          [ -n "$_boot_ifn" ] || continue
-          iface_exists "$_boot_ifn" && { _ssid_ready=1; break; }
-        done <<_BWAIT_EOF_
-$_resolved
-_BWAIT_EOF_
-      fi
-      if [ "$_ssid_ready" = "1" ]; then
-        ready_count=$((ready_count + 1))
-      else
-        new_pending="${new_pending}
-$idx|$ssid"
-      fi
-    done <<EOF
-$pending
-EOF
-
-    pending="$(printf '%s\n' "$new_pending" | sed '/^$/d')"
-    [ -z "$pending" ] && {
-      info -c cli,vlan "Boot SSID wait: all $total_count configured SSID interfaces are present"
+    [ -z "$_missing_expected" ] && {
+      info -c cli,vlan "Boot SSID wait: all expected wireless interfaces are present"
       return 0
     }
 
-    now="$(date +%s 2>/dev/null || echo 0)"
-    case "$now" in ''|*[!0-9]*) now=$((start + timeout + 1)) ;; esac
+    now="$(boot_monotonic_now)" || {
+      error -c cli,vlan "Boot SSID wait: unable to acquire timestamp; aborting boot apply"
+      return 1
+    }
+    case "$now" in ''|*[!0-9]*)
+      error -c cli,vlan "Boot SSID wait: unable to acquire timestamp; aborting boot apply"
+      return 1
+      ;;
+    esac
 
     if [ $((now - start)) -ge "$timeout" ]; then
-      warn -c cli,vlan "Boot SSID wait: timed out after ${timeout}s ($ready_count/$total_count ready)"
-      warn -c cli,vlan "Boot SSID wait: still missing interface(s) for:"
-      printf '%s\n' "$pending" | while IFS='|' read -r idx ssid; do
-        [ -n "$idx" ] || continue
-        warn -c cli,vlan "  SSID_$(printf '%02d' "$idx")='$ssid'"
-      done
-      return 0
+      _first_missing="$(printf '%s\n' "$_missing_expected" | sed '/^$/d' | sed -n '1p')"
+      IFS='|' read -r idx ssid _boot_ifn <<_BWAIT_MISSING_
+$_first_missing
+_BWAIT_MISSING_
+      error -c cli,vlan "Boot SSID wait: expected interface $_boot_ifn for SSID_$(printf '%02d' "$idx")='$ssid' did not appear within ${timeout}s; aborting boot apply."
+      return 1
     fi
 
     sleep 1
@@ -1186,26 +1698,43 @@ EOF
 # Returns: none (logs errors on failure, continues)
 # Explanation: Uses wl command for immediate effect; persists via NVRAM if requested
 nvram_base_for_ifname() {
-  local ifn line key val base
+  local ifn line key val base inventory_file inv_rc
   ifn="$1"
+  inventory_file="${2:-}"
   [ -n "$ifn" ] || return 1
 
-  while IFS= read -r line; do
-    key=${line%%=*}
-    val=${line#*=}
+  if merv_manager_inventory_prepare "$inventory_file"; then
+    :
+  else
+    inv_rc=$?
+    warn -c cli,vlan "AP isolation: NVRAM inventory unavailable while mapping '$ifn' (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$inv_rc})"
+    return 2
+  fi
+  inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+  if [ -z "$inventory_file" ] || [ ! -f "$inventory_file" ] || [ -L "$inventory_file" ]; then
+    warn -c cli,vlan "AP isolation: validated NVRAM inventory file is unavailable"
+    return 2
+  fi
+
+  while IFS='=' read -r key val; do
+    case "$key" in
+      wl[0-9]*_ifname) ;;
+      *) continue ;;
+    esac
+    val=$(printf '%s' "$val" \
+      | sed 's/^[[:space:]]*[\"]//;s/[\"][[:space:]]*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
     [ "$val" = "$ifn" ] || continue
     base=${key%_ifname}
     echo "$base"
     return 0
-  done <<EOF
-$(nvram show 2>/dev/null | grep -E '^wl[0-9][0-9]*(\.[0-9]+)?_ifname=')
-EOF
+  done < "$inventory_file"
 
   return 1
 }
 
 set_ap_isolation() {
   IFN="$1"; VAL="$2"  # 0 or 1
+  _apiso_inventory_file="${3:-}"
   case "$VAL" in
     0|1)
       if [ "$DRY_RUN" = "yes" ]; then
@@ -1219,7 +1748,12 @@ set_ap_isolation() {
         info -c cli,vlan "Set AP isolation=$VAL for $IFN"
         # Persist in NVRAM for specific bands/slots (wl0, wl0.1, etc.)
         if [ "$PERSISTENT" = "yes" ]; then
-          base="$(nvram_base_for_ifname "$IFN")"
+          base="$(nvram_base_for_ifname "$IFN" "$_apiso_inventory_file")"
+          _base_rc=$?
+          if [ "$_base_rc" -eq 2 ]; then
+            error -c cli,vlan "Persistent AP isolation: cannot map '$IFN' because NVRAM inventory is unavailable"
+            return 1
+          fi
           if [ -n "$base" ]; then
             nvram set "${base}_ap_isolate=$VAL"
             nvram commit
@@ -1240,6 +1774,9 @@ set_ap_isolation() {
 # Initial pass is immediate; the post-restart second pass acts as the VAP safety net.
 # Also restores unconfigured SSIDs to br0 (prevents orphaning on VLAN changes)
 bind_configured_ssids() {
+  local _bc_inventory_file _bc_inv_rc _find_if_rc _seen_unconfigured _internal_rc
+  local _bc_key _bc_raw _bc_iface _bc_protected
+  _bc_inventory_file="${1:-}"
   # Pre-scan: build the list of configured + filter-allowed slot numbers in a
   # single pass. The bind loop below iterates only this list, avoiding the
   # double JSON read (get_ssid_slot_value + get_vlan_slot_value) for empty or
@@ -1275,6 +1812,22 @@ bind_configured_ssids() {
     return 1
   fi
 
+  # Inventory validation is a hard precondition for this mutating function.
+  # Do it once before the first attach and retain the explicit failure class;
+  # an empty valid inventory is handled as ordinary SSID-not-found below.
+  if merv_manager_inventory_prepare "$_bc_inventory_file"; then
+    :
+  else
+    _bc_inv_rc=$?
+    error -c cli,vlan "bind_configured_ssids: NVRAM inventory unavailable; aborting before bridge mutation (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$_bc_inv_rc})"
+    return 1
+  fi
+  _bc_inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+  if [ -z "$_bc_inventory_file" ] || [ ! -f "$_bc_inventory_file" ] || [ -L "$_bc_inventory_file" ]; then
+    error -c cli,vlan "bind_configured_ssids: validated NVRAM inventory file is unavailable; aborting before bridge mutation"
+    return 1
+  fi
+
   # Bind loop: only configured + allowed slots. Unused/denied slots are not
   # re-read and no longer emit a per-slot "skipped" log line — the pre-scan
   # summary above already covers them.
@@ -1289,7 +1842,12 @@ bind_configured_ssids() {
 
     validate_vlan_id "$vlan" || continue
     # Find ALL interfaces for this SSID (handles dual-band identical SSIDs)
-    IFN="$(find_if_by_ssid_any "$ssid")"
+    IFN="$(find_if_by_ssid_any "$ssid" "$_bc_inventory_file")"
+    _find_if_rc=$?
+    if [ "$_find_if_rc" -eq 2 ]; then
+      error -c cli,vlan "bind_configured_ssids: NVRAM inventory became unavailable while resolving '$ssid'; aborting before bridge mutation"
+      return 1
+    fi
     if [ -n "$IFN" ]; then
       while IFS= read -r _ifn; do
         [ -n "$_ifn" ] || continue
@@ -1297,6 +1855,20 @@ bind_configured_ssids() {
         # Mark as managed before waiting — prevents the br0 sweep from
         # catching a slower-starting band if wait_for_interface times out
         note_bound_iface "$_ifn"
+        if merv_nvram_guest_lookup disabled-iface "$_ifn"; then
+          case "$vlan" in
+            none|trunk) ;;
+            *)
+              # A disabled tagged VAP still needs its exact guard and placement policy.
+              _bc_protected=$(merv_iface_vid_list) || return 1
+              if ! printf '%s\n' "$_bc_protected" | grep -Fxq "$_ifn $vlan"; then
+                error -c cli,vlan "SSID binding: dormant $_ifn is missing managed VLAN $vlan protection"
+                return 1
+              fi
+              ;;
+          esac
+          continue
+        fi
         if ! wait_for_interface "$_ifn"; then
           warn -c cli,vlan "$_ifn did not appear within timeout"
           continue
@@ -1306,10 +1878,10 @@ bind_configured_ssids() {
         if is_native_radio "$_ifn" && [ "$vlan" != "none" ] && [ "$ENABLE_NATIVE_SSID" != "1" ]; then
           warn -c cli,vlan "Refusing to tag native radio $_ifn with VLAN $vlan. Firmware may reject this."
           info -c cli,vlan "Use Guest Networks instead, or force via ENABLE_NATIVE_SSID=1. Falling back to untagged."
-          attach_to_bridge "$_ifn" "none" "SSID_$(printf "%02d" $i) (Native Radio Fallback)"
+          attach_to_bridge "$_ifn" "none" "SSID_$(printf "%02d" $i) (Native Radio Fallback)" "$_bc_inventory_file"
           continue
         fi
-        attach_to_bridge "$_ifn" "$vlan" "SSID_$(printf "%02d" $i)"
+        attach_to_bridge "$_ifn" "$vlan" "SSID_$(printf "%02d" $i)" "$_bc_inventory_file"
       done <<_SSID_EOF_
 $IFN
 _SSID_EOF_
@@ -1319,19 +1891,49 @@ _SSID_EOF_
   done
 
   BOUND_SET=" $BOUND_IFACES "
-  for iface in $(nvram show 2>/dev/null | grep -E '^wl[0-9][0-9]*(\.[0-9]+)?_ifname=' | awk -F= '{print $2}' | sort -u); do
-        iface=$(normalize_iface "$iface")
-        [ -n "$iface" ] || continue
-        iface_exists "$iface" || continue
-        is_internal_vap "$iface" && continue
-        is_wl_iface "$iface" || continue
+  _seen_unconfigured=""
+  while IFS='=' read -r _bc_key _bc_raw; do
+    case "$_bc_key" in
+      wl[0-9]*_ifname) ;;
+      *) continue ;;
+    esac
+    case "$_bc_raw" in
+      ""|*[!A-Za-z0-9_.:/-]*)
+        _bc_iface=$(printf '%s' "$_bc_raw" \
+          | sed 's/^[[:space:]]*[\"]//;s/[\"][[:space:]]*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
+        iface=$(normalize_iface "$_bc_iface")
+        ;;
+      *)
+        iface="$_bc_raw"
+        ;;
+    esac
+    [ -n "$iface" ] || continue
+    case " $_seen_unconfigured " in
+      *" $iface "*) continue ;;
+    esac
+    _seen_unconfigured="$_seen_unconfigured $iface"
+    iface_exists "$iface" || continue
+    # A configured interface was already marked in BOUND_SET above.  Keep the
+    # membership guard before classification so bound radios do not pay an
+    # unnecessary inventory lookup or alter classifier semantics.
+    case "$BOUND_SET" in
+      *" $iface "*) continue ;;
+    esac
 
-        case "$BOUND_SET" in
-          *" $iface "*) continue ;;
-        esac
+    if is_internal_vap "$iface" "$_bc_inventory_file"; then
+      continue
+    else
+      _internal_rc=$?
+      if [ "$_internal_rc" -eq 2 ]; then
+        error -c cli,vlan "bind_configured_ssids: NVRAM inventory unavailable while classifying '$iface'; aborting before bridge mutation"
+        return 1
+      fi
+    fi
+    merv_nvram_guest_lookup disabled-iface "$iface" && continue
+    is_wl_iface "$iface" || continue
 
-        attach_to_bridge "$iface" "none" "Unconfigured IF $iface"
-      done
+    attach_to_bridge "$iface" "none" "Unconfigured IF $iface" "$_bc_inventory_file"
+  done < "$_bc_inventory_file"
 }
 
 # --------------------------
@@ -1342,6 +1944,7 @@ resolve_and_attach() {
   SSID="$2"
   VLAN="$3"
   LABEL="$4"
+  _resolve_inventory_file="${5:-}"
 
   validate_vlan_id "$VLAN"
 
@@ -1354,9 +1957,19 @@ resolve_and_attach() {
   # Try up to 5 times to allow interfaces to appear
   for _ in 1 2 3 4 5; do
     if [ "$BAND" = "auto" ] || [ "$BAND" = "any" ] || [ -z "$BAND" ]; then
-      IFN="$(find_if_by_ssid_any "$SSID")"
+      IFN="$(find_if_by_ssid_any "$SSID" "$_resolve_inventory_file")"
+      _resolve_if_rc=$?
+      if [ "$_resolve_if_rc" -eq 2 ]; then
+        error -c cli,vlan "$LABEL: NVRAM inventory unavailable while resolving '$SSID'; aborting before interface attachment"
+        return 1
+      fi
     else
-      IFN="$(find_if_by_ssid "$BAND" "$SSID")"
+      IFN="$(find_if_by_ssid "$BAND" "$SSID" "$_resolve_inventory_file")"
+      _resolve_if_rc=$?
+      if [ "$_resolve_if_rc" -eq 2 ]; then
+        error -c cli,vlan "$LABEL: NVRAM inventory unavailable while resolving '$SSID'; aborting before interface attachment"
+        return 1
+      fi
     fi
     [ -n "$IFN" ] && break
     sleep 1
@@ -1377,10 +1990,10 @@ resolve_and_attach() {
     # Broadcom firmware routing. Fall back to untagged unless overridden.
     if is_native_radio "$_ifn" && [ "$VLAN" != "none" ] && [ "$ENABLE_NATIVE_SSID" != "1" ]; then
       warn -c cli,vlan "Refusing to tag native radio $_ifn with VLAN $VLAN. Firmware may reject this."
-      attach_to_bridge "$_ifn" "none" "$LABEL ($SSID - Native Fallback)"
+      attach_to_bridge "$_ifn" "none" "$LABEL ($SSID - Native Fallback)" "$_resolve_inventory_file"
       continue
     fi
-    attach_to_bridge "$_ifn" "$VLAN" "$LABEL ($SSID)"
+    attach_to_bridge "$_ifn" "$VLAN" "$LABEL ($SSID)" "$_resolve_inventory_file"
   done <<_RAA_EOF_
 $IFN
 _RAA_EOF_
@@ -1390,12 +2003,12 @@ _RAA_EOF_
 # Configuration Summary
 # --------------------------
 show_configuration_summary() {
-  info -c cli,vlan "=== CONFIGURATION SUMMARY ==="
+  info -c vlan "=== CONFIGURATION SUMMARY ==="
   
   # Display current bridge topology from brctl
-  info -c cli,vlan "Current bridge status:"
+  info -c vlan "Current bridge status:"
   brctl show 2>/dev/null | while IFS= read -r line; do
-    info -c cli,vlan "  $line"
+    info -c vlan "  $line"
   done
 
   if [ "$TRUNK_APPLIED" -eq 1 ]; then
@@ -1404,6 +2017,7 @@ show_configuration_summary() {
     info -c cli,vlan "Trunk summary: trunk config detected but script was not applied"
   fi
 
+  release_script_lock
   if [ "$DRY_RUN" = "yes" ]; then
     # Dry-run mode: remind user no changes were made
     info -c cli,vlan "=== DRY-RUN COMPLETE ==="
@@ -1506,28 +2120,9 @@ ebt_quarantine_add() {
 }
 
 ebt_quarantine_ensure_expected_rules() {
-  local _if _vid _pairs
-
-  type ebtables >/dev/null 2>&1 || return 0
-  [ "$DRY_RUN" = "yes" ] && return 0
-
-  ebt_quarantine_init
-  if type merv_iface_vid_list >/dev/null 2>&1; then
-    _pairs=$(merv_iface_vid_list)
-  else
-    _pairs=$(merv_mac_build_expected_iface_vid 2>/dev/null)
-  fi
-  printf '%s\n' "$_pairs" | while IFS=' ' read -r _if _vid; do
-    [ -n "$_if" ] && [ -n "$_vid" ] || continue
-    # Only quarantine VLAN-bound interfaces (real VID >= 2, purely numeric).
-    # Intentionally-native/br0 interfaces (none, trunk, 0, 1) are excluded.
-    # *[!0-9]* catches malformed resolver output (e.g. "187,188", "vlan187").
-    case "$_vid" in
-      ''|none|trunk|0|1|*[!0-9]*) continue ;;
-    esac
-    [ "$_vid" -ge 2 ] 2>/dev/null || continue
-    ebt_quarantine_add "$_if"
-  done
+  # Compatibility name for callers already deployed with manager-local QT.
+  # The sole policy is now the strict shared reconciler in lib_mervqt.
+  merv_qt_ensure_expected_rules
 }
 
 # ebt_quarantine_release — Remove the quarantine rule for a specific interface.
@@ -1575,7 +2170,10 @@ cleanup_existing_config() {
   # cleanup needed. Only MERVLAN-managed interfaces are quarantined; firmware-
   # owned subinterfaces (e.g. AiMesh management SSIDs like wl0.1 on nodes)
   # are excluded so they can continue handling AiMesh provisioning traffic.
-  ebt_quarantine_ensure_expected_rules
+  if ! ebt_quarantine_ensure_expected_rules; then
+    error -c cli,vlan "MERV_QT: exact guard arming failed; aborting before VLAN cleanup"
+    return 1
+  fi
   _qt_count=0
   if type merv_iface_vid_list >/dev/null 2>&1; then
     _qt_ifaces=$(merv_iface_vid_list | awk '{print $1}')
@@ -1589,9 +2187,16 @@ cleanup_existing_config() {
   [ "$DRY_RUN" != "yes" ] && [ "$_qt_count" -gt 0 ] && \
     info -c cli,vlan "MERV_QT: quarantine armed for $_qt_count wl*.* interface(s)"
 
-  # Arm MERV_MAC secondary shield from last-known db (init-only on first run).
-  # ebt_mac_shield_init_and_apply is idempotent: safe to call on every apply.
-  ebt_mac_shield_init_and_apply "$(merv_mac_best_db 2>/dev/null || true)"
+  # Strict local enforcement is a precondition for destructive bridge cleanup.
+  # The authenticated exit path retains DHCP failsafe semantics on failure.
+  if ! ebt_mac_shield_init_and_apply "$(merv_mac_best_db 2>/dev/null || true)"; then
+    error -c cli,vlan "MERV_MAC: shield initialization failed; aborting before VLAN cleanup"
+    return 1
+  fi
+  merv_l2_guard_verify_exact || {
+    error -c cli,vlan "L2 guards are not exact after arming; aborting before VLAN cleanup"
+    return 1
+  }
 
   # --- ebtables: remove all MerVLAN trunk filter rules FIRST ---
   # Must run before bridge/VLAN teardown to prevent stale rules that reference
@@ -1618,13 +2223,19 @@ cleanup_existing_config() {
     fi
   done
 
-  # Remove VLAN interfaces (eth0.100, eth0.200, etc.)
-  # Parse ip link output for VLAN sub-interfaces (format: "eth0.100@eth0")
-  ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E "^${UPLINK_PORT}\\.[0-9]+(@|$)" | cut -d'@' -f1 | while read -r vif; do
+  # Remove ordinary uplink VLAN interfaces (eth0.100, eth0.200, etc.).
+  # A VLAN upper that is currently a member of br0 is the live WAN-native
+  # management/backhaul path and MUST survive generic cleanup.  mervlan_wan.sh
+  # owns its later migration or restoration to the ASUS physical path.
+  ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E "^${UPLINK_PORT}\.[0-9]+(@|$)" | cut -d'@' -f1 | while read -r vif; do
+    [ -n "$vif" ] || continue
+    if member_of_bridge "$DEFAULT_BRIDGE" "$vif"; then
+      info -c cli,vlan "Preserving live WAN Native transport $vif during VLAN cleanup"
+      continue
+    fi
     if [ "$DRY_RUN" = "yes" ]; then
       echo "[DRY-RUN] ip link del $vif"
     else
-      # Delete VLAN interface
       ip link del "$vif" 2>/dev/null
       info -c cli,vlan "Removed VLAN interface $vif"
       track_change "Removed VLAN interface $vif"
@@ -1633,6 +2244,132 @@ cleanup_existing_config() {
 }
 
 # --- rc/queue helpers --------------------------------------------------------
+
+# Boot admission observes only firmware RC work that can change wireless or
+# bridge topology.  It deliberately does not share the post-restart watcher:
+# that one re-arms MerVLAN protection and is required later in Apply, whereas
+# this helper must remain a cheap, read-only boot sample.
+# Returns: 0 quiet, 1 busy, 2 observation failure.
+boot_rc_observe() {
+  local _brco_queue _brco_snapshot _brco_line
+
+  BOOT_RC_OBSERVE_REASON=""
+
+  if [ -e /tmp/rc_service ]; then
+    _brco_queue=$(cat /tmp/rc_service 2>/dev/null) || return 2
+    case "$_brco_queue" in
+      *restart_wireless*) BOOT_RC_OBSERVE_REASON="rc_service=restart_wireless"; return 1 ;;
+      *wireless*) BOOT_RC_OBSERVE_REASON="rc_service=wireless"; return 1 ;;
+      *start_lan*) BOOT_RC_OBSERVE_REASON="rc_service=start_lan"; return 1 ;;
+      *stop_lan*) BOOT_RC_OBSERVE_REASON="rc_service=stop_lan"; return 1 ;;
+      *switch*) BOOT_RC_OBSERVE_REASON="rc_service=switch"; return 1 ;;
+    esac
+  fi
+
+  # Keep ps outside a pipeline: a failing snapshot is unknown, never quiet.
+  _brco_snapshot=$(ps w 2>/dev/null) || return 2
+  while IFS= read -r _brco_line; do
+    # wlconf may be invoked directly, without a service argument.
+    case "$_brco_line" in *wlconf*) BOOT_RC_OBSERVE_REASON="process=wlconf"; return 1 ;; esac
+    # Do not broadly match wireless daemon names here.  Only concrete service
+    # operations which are known to mutate the relevant topology are admitted.
+    case "$_brco_line" in
+      *service*)
+        case "$_brco_line" in
+          *restart_wireless*) BOOT_RC_OBSERVE_REASON="process=service restart_wireless"; return 1 ;;
+          *start_lan*) BOOT_RC_OBSERVE_REASON="process=service start_lan"; return 1 ;;
+          *stop_lan*) BOOT_RC_OBSERVE_REASON="process=service stop_lan"; return 1 ;;
+          *switch*) BOOT_RC_OBSERVE_REASON="process=service switch"; return 1 ;;
+        esac
+        ;;
+    esac
+  done <<_BOOT_RC_PS_
+$_brco_snapshot
+_BOOT_RC_PS_
+
+  return 0
+}
+
+boot_rc_sleep() {
+  sleep "${1:-1}"
+}
+
+# Wait for the fixed continuous quiet interval before boot state acquisition
+# and again before entering fresh pre-mutation preparation.  Wall-clock
+# rollback and unavailable observations fail closed rather than extending boot
+# indefinitely or treating unknown firmware state as idle.
+boot_wait_for_rc_quiet() {
+  local _brw_phase _brw_timeout _brw_start _brw_now _brw_last _brw_quiet_since
+  local _brw_elapsed _brw_quiet_elapsed _brw_observe_rc _brw_busy_active
+
+  [ "$MERV_MANAGER_MODE" = "boot" ] || return 0
+  _brw_timeout=$(boot_rc_timeout_normalize "${BOOT_RC_TIMEOUT:-}")
+  [ "$_brw_timeout" = "0" ] && return 0
+  _brw_phase="${1:-boot}"
+
+  info -c cli,vlan "Boot RC wait [$_brw_phase]: waiting for ASUS network activity to remain quiet (timeout=${_brw_timeout}s)"
+  _brw_start=$(boot_monotonic_now) || {
+    error -c cli,vlan "Boot RC wait: unable to acquire timestamp; aborting boot apply."
+    return 1
+  }
+  _brw_last="$_brw_start"
+  _brw_quiet_since=""
+  _brw_busy_active=0
+
+  while :; do
+    _brw_now=$(boot_monotonic_now) || {
+      error -c cli,vlan "Boot RC wait: unable to acquire timestamp; aborting boot apply."
+      return 1
+    }
+    if [ "$_brw_now" -lt "$_brw_last" ]; then
+      error -c cli,vlan "Boot RC wait: monotonic clock moved backwards; aborting boot apply."
+      return 1
+    fi
+    _brw_last="$_brw_now"
+
+    boot_rc_observe
+    _brw_observe_rc=$?
+    case "$_brw_observe_rc" in
+      0)
+        if [ -z "$_brw_quiet_since" ]; then
+          _brw_quiet_since="$_brw_now"
+          if [ "$_brw_busy_active" -eq 1 ]; then
+            info -c cli,vlan "Boot RC wait [$_brw_phase]: ASUS network activity cleared; starting ${BOOT_RC_QUIET_SECONDS}s quiet interval"
+          else
+            info -c cli,vlan "Boot RC wait [$_brw_phase]: no relevant ASUS network activity observed; starting ${BOOT_RC_QUIET_SECONDS}s quiet interval"
+          fi
+          _brw_busy_active=0
+        else
+          _brw_quiet_elapsed=$((_brw_now - _brw_quiet_since))
+          if [ "$_brw_quiet_elapsed" -ge "$BOOT_RC_QUIET_SECONDS" ]; then
+            info -c cli,vlan "Boot RC wait [$_brw_phase]: ASUS network activity remained quiet for ${BOOT_RC_QUIET_SECONDS}s"
+            return 0
+          fi
+        fi
+        ;;
+      1)
+        if [ "$_brw_busy_active" -eq 0 ]; then
+          info -c cli,vlan "Boot RC wait [$_brw_phase]: ASUS network activity observed (${BOOT_RC_OBSERVE_REASON:-unknown}); resetting quiet interval"
+          _brw_busy_active=1
+        fi
+        _brw_quiet_since=""
+        ;;
+      *)
+        error -c cli,vlan "Boot RC wait: unable to observe ASUS process state; aborting boot apply."
+        return 1
+        ;;
+    esac
+
+    # Quiet completion above intentionally precedes this timeout check, so a
+    # continuously quiet BOOT_RC_TIMEOUT=5 succeeds at the exact boundary.
+    _brw_elapsed=$((_brw_now - _brw_start))
+    if [ "$_brw_elapsed" -ge "$_brw_timeout" ]; then
+      error -c cli,vlan "Boot RC wait [$_brw_phase]: ASUS network activity remained active for ${_brw_timeout}s; aborting boot apply."
+      return 1
+    fi
+    boot_rc_sleep 1
+  done
+}
 
 rc_queue_has() {
   # true if rc has a pending/active matching token in the queue file
@@ -1651,9 +2388,8 @@ rc_proc_busy() {
   ps w 2>/dev/null | grep -E "[s]ervice" | grep -E "$pattern" >/dev/null 2>&1
 }
 
-# merv_dhcp_hold_arm / merv_dhcp_hold_release / merv_dhcp_hold_restore_if_active
-# now live in settings/lib_mervqt.sh (sourced at the top of this script) so the
-# manager, heal_event.sh and the MERV_MAC snapshot share one implementation.
+# Token lease and neutral enforcement APIs live in settings/lib_mervqt.sh so
+# manager, compatibility callers, tests, and reconciliation share one engine.
 
 merv_native_auth_snapshot() {
   local _auth_file _ridx _radio _key _nv _indexes
@@ -1692,52 +2428,99 @@ merv_native_auth_audit() {
 }
 
 merv_manager_final_security_check() {
-  local bad iface vid pairs i ssid vlan have_vlan_ssid
+  local bad iface vid pairs eth_pairs _pairs_rc
+  local _scoped_cache _save_on_set _save_on _save_st_set _save_st _save_val_set _save_val
 
   bad=0
-  have_vlan_ssid=0
 
-  i=1
-  while [ "$i" -le "$MAX_SSIDS" ]; do
-    ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
-    vlan=$(get_vlan_slot_value "$i" "$SETTINGS_FILE")
-    case "$vlan" in
-      ''|none|trunk) ;;
-      *[!0-9]*) ;;
-      *)
-        if [ "$vlan" -ge 2 ] && [ "$vlan" -le 4094 ] && [ -n "$ssid" ] && [ "$ssid" != "unused-placeholder" ]; then
-          have_vlan_ssid=1
-          break
-        fi
-        ;;
-    esac
-    i=$((i + 1))
-  done
-
-  pairs=$(merv_mac_build_expected_iface_vid 2>/dev/null)
-  if [ -z "$pairs" ]; then
-    if [ "$have_vlan_ssid" -eq 1 ]; then
-      error -c cli,vlan "SECURITY FAIL: no expected managed VAP list available"
-      return 1
-    fi
-    return 0
+  if ! merv_dhcp_hold_rules_present; then
+    error -c cli,vlan "SECURITY FAIL: token owner exists but exact DHCP-hold rules are incomplete"
+    bad=1
   fi
 
+  # Derive expected wireless state once for this single non-mutating check so
+  # the independent L2 exact-rule proof and bridge-membership proof consume
+  # one consistent fresh snapshot without extending cache lifetime across calls.
+  _pairs_rc=0
+  pairs=$(merv_iface_vid_list 2>/dev/null) || _pairs_rc=$?
+
+  _scoped_cache=0
+  if [ "${_MERV_IFACE_VID_CACHE_ON:-0}" != "1" ]; then
+    _scoped_cache=1
+    _save_on_set=0;  [ "${_MERV_IFACE_VID_CACHE_ON+x}" = x ] && _save_on_set=1
+    _save_on="${_MERV_IFACE_VID_CACHE_ON:-}"
+    _save_st_set=0;  [ "${_MERV_IFACE_VID_CACHE_STATUS+x}" = x ] && _save_st_set=1
+    _save_st="${_MERV_IFACE_VID_CACHE_STATUS:-}"
+    _save_val_set=0; [ "${_MERV_IFACE_VID_CACHE+x}" = x ] && _save_val_set=1
+    _save_val="${_MERV_IFACE_VID_CACHE:-}"
+    _MERV_IFACE_VID_CACHE_ON=1
+    if [ "$_pairs_rc" -eq 0 ]; then
+      _MERV_IFACE_VID_CACHE="$pairs"
+      _MERV_IFACE_VID_CACHE_STATUS=valid
+    else
+      _MERV_IFACE_VID_CACHE=""
+      _MERV_IFACE_VID_CACHE_STATUS=error
+    fi
+  fi
+
+  # The bridge placement checks below are not sufficient on their own: a
+  # successful apply must also prove that both owner chains, both parent
+  # jumps, and every exact DROP rule match the expected state.  Any missing,
+  # duplicated, or extra rule is a security failure.
+  if type merv_l2_guard_verify_exact >/dev/null 2>&1; then
+    if ! merv_l2_guard_verify_exact; then
+      error -c cli,vlan "SECURITY FAIL: exact L2 guard-chain verification failed"
+      bad=1
+    fi
+  else
+    error -c cli,vlan "SECURITY FAIL: L2 guard verifier unavailable"
+    bad=1
+  fi
+
+  if [ "$_scoped_cache" -eq 1 ]; then
+    if [ "$_save_on_set" -eq 1 ]; then _MERV_IFACE_VID_CACHE_ON="$_save_on"; else unset _MERV_IFACE_VID_CACHE_ON; fi
+    if [ "$_save_st_set" -eq 1 ]; then _MERV_IFACE_VID_CACHE_STATUS="$_save_st"; else unset _MERV_IFACE_VID_CACHE_STATUS; fi
+    if [ "$_save_val_set" -eq 1 ]; then _MERV_IFACE_VID_CACHE="$_save_val"; else unset _MERV_IFACE_VID_CACHE; fi
+  fi
+
+  if [ "$_pairs_rc" -ne 0 ]; then
+    error -c cli,vlan "SECURITY FAIL: expected managed VAP state is unknown"
+    return 1
+  fi
+
+  [ -z "$pairs" ] || merv_manager_inventory_prepare || return 1
   while IFS=' ' read -r iface vid; do
     [ -n "$iface" ] && [ -n "$vid" ] || continue
 
-    if [ -e "/sys/class/net/br0/brif/$iface" ]; then
-      error -c cli,vlan "SECURITY FAIL: managed VAP $iface is still in br0 after manager"
-      bad=1
-    fi
-
-    if [ ! -e "/sys/class/net/br${vid}/brif/$iface" ]; then
-      error -c cli,vlan "SECURITY FAIL: managed VAP $iface is not in expected br${vid}"
+    if merv_nvram_guest_lookup disabled-iface "$iface"; then
+      if ! merv_dormant_vap_bridge_safe "$iface" "$vid"; then
+        error -c cli,vlan "SECURITY FAIL: dormant VAP $iface has unsafe bridge membership"
+        bad=1
+      fi
+    elif ! merv_exact_bridge_membership "$iface" "$vid"; then
+      error -c cli,vlan "SECURITY FAIL: managed VAP $iface is not exclusively in br${vid}"
       bad=1
     fi
   done <<_PAIRS_
 $pairs
 _PAIRS_
+
+  eth_pairs=$(merv_managed_eth_iface_vid_list "$SETTINGS_FILE" "$NODE_ID" 2>/dev/null) || {
+    error -c cli,vlan "SECURITY FAIL: expected managed Ethernet state is unknown"
+    return 1
+  }
+  while IFS=' ' read -r iface vid; do
+    [ -n "$iface" ] && [ -n "$vid" ] || continue
+    if ! iface_exists "$iface"; then
+      error -c cli,vlan "SECURITY FAIL: managed Ethernet $iface is absent"
+      bad=1
+    elif ! merv_exact_bridge_membership "$iface" "$vid"; then
+      error -c cli,vlan "SECURITY FAIL: managed Ethernet $iface is not exclusively in br${vid}"
+      bad=1
+    fi
+  done <<_ETH_PAIRS_
+$eth_pairs
+_ETH_PAIRS_
 
   [ "$bad" -eq 0 ]
 }
@@ -1766,7 +2549,7 @@ run_service_with_timeout() {
     # leave MERV_QT and MERV_MAC missing for the whole restart (30-90s) — an
     # open L2 escape window for ARP/static-IP traffic, not just DHCP. Restore
     # every guard layer each second (all fast-path to no-ops when intact).
-    merv_guard_tick
+    merv_guard_tick || return 1
 
     if [ "$elapsed" -ge "$tmax" ]; then
       warn -c cli,vlan "service $cmd_string exceeded ${tmax}s; continuing without waiting"
@@ -1797,22 +2580,83 @@ safe_service_restart() {
   run_service_with_timeout "$subcmd" "$timeout_sec"
 }
 
+merv_rc_quiet_now() {
+  _now=$(date +%s 2>/dev/null) || return 1
+  case "$_now" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$_now"
+}
+
+merv_rc_quiet_sleep() {
+  sleep "${1:-1}"
+}
+
 wait_for_rc_quiet() {
-  local need max_wait quiet start now
+  local need max_wait quiet_since start now elapsed_wait elapsed_quiet
+  local guard_start guard_elapsed
+  local rc_pattern proc_pattern
 
   need="${1:-6}"
   max_wait="${2:-30}"
-  quiet=0
-  start=$(date +%s)
+  case "$need" in ''|*[!0-9]*) need=6 ;; esac
+  case "$max_wait" in ''|*[!0-9]*) max_wait=30 ;; esac
 
   info -c vlan "wait_for_rc_quiet: watching rc (need=${need}s quiet, max=${max_wait}s)"
 
   # Enforce expected MERV_QT rules once before the tick loop — ebt_quarantine_ensure_expected_rules
   # calls merv_mac_build_expected_iface_vid (expensive). Per-tick calls multiply that cost
   # across every sleep interval. The per-tick guard tick below handles cheap chain repair.
-  ebt_quarantine_ensure_expected_rules
+  ebt_quarantine_ensure_expected_rules || return 1
+
+  # Observation timeout starts AFTER pre-loop QT reconciliation finishes
+  start=$(merv_rc_quiet_now) || {
+    warn -c vlan "wait_for_rc_quiet: failed to acquire initial timestamp; failing closed"
+    return 1
+  }
+  quiet_since=""
+  rc_pattern='restart_wireless|start_lan|stop_lan|switch|httpd'
+  proc_pattern='restart_wireless|wlconf|start_lan|switch|httpd'
+
   while :; do
-    # Re-arm ALL L2 shields on every tick — rc's restart_wireless wipes ebtables,
+    now=$(merv_rc_quiet_now) || {
+      warn -c vlan "wait_for_rc_quiet: failed to acquire timestamp; failing closed"
+      return 1
+    }
+    [ "$now" -lt "$start" ] && start="$now"
+    if [ -n "$quiet_since" ] && [ "$now" -lt "$quiet_since" ]; then
+      quiet_since="$now"
+    fi
+
+    # 1. Sample RC state before running guard work
+    if rc_queue_has "$rc_pattern" || rc_proc_busy "$proc_pattern"; then
+      quiet_since=""
+    elif [ -n "$quiet_since" ]; then
+      # If a continuous quiet interval was established earlier and survived across
+      # the preceding sleep interval, evaluate completion before running another guard tick.
+      if [ $((now - quiet_since)) -ge "$need" ]; then
+        elapsed_quiet=$((now - quiet_since))
+        info -c vlan "wait_for_rc_quiet: rc quiet for ${elapsed_quiet}s; proceeding"
+        return 0
+      fi
+    fi
+
+    # Do not start another guard operation once the wall-clock deadline has
+    # already been reached.  A guard tick is synchronous, so the post-sample
+    # below also checks its duration; no quiet result may cross the deadline.
+    elapsed_wait=$((now - start))
+    if [ "$elapsed_wait" -ge "$max_wait" ]; then
+      if rc_queue_has "$rc_pattern" || rc_proc_busy "$proc_pattern"; then
+        warn -c vlan "wait_for_rc_quiet: timeout after ${elapsed_wait}s while rc remains active; retaining DHCP protection"
+        return 1
+      fi
+      warn -c vlan "wait_for_rc_quiet: timeout after ${elapsed_wait}s with rc idle; continuing to stable verification"
+      return 0
+    fi
+    # If quiet_since is unset, do NOT establish it pre-guard: unobserved guard
+    # duration must not be credited as continuous quiet without an established baseline.
+
+    # 2. Re-arm ALL L2 shields on every tick — rc's restart_wireless wipes ebtables,
     # so MERV_QT, MERV_MAC and the DHCP hold all need active re-arming while wl
     # interfaces sit in br0. merv_guard_tick reads the ebtables table once and
     # repairs each layer; every path fast-paths to a no-op when intact, and only
@@ -1820,26 +2664,65 @@ wait_for_rc_quiet() {
     #
     # During rc/wlconf we restore shields only. Do NOT brctl-delif VAPs here;
     # that fights Broadcom restart handling and lengthens restart_wireless.
-    merv_guard_tick
+    guard_start="$now"
+    merv_guard_tick || return 1
 
-    if rc_queue_has 'restart_wireless|start_lan|stop_lan|switch|httpd' || \
-       rc_proc_busy  'restart_wireless|wlconf|start_lan|switch|httpd'; then
-      quiet=0
-    else
-      quiet=$((quiet + 1))
-      [ "$quiet" -ge "$need" ] && {
-        info -c vlan "wait_for_rc_quiet: rc quiet for ${quiet}s; proceeding"
-        return 0
-      }
+    # 3. Sample RC state again after guard work completes
+    now=$(merv_rc_quiet_now) || {
+      warn -c vlan "wait_for_rc_quiet: failed to acquire timestamp; failing closed"
+      return 1
+    }
+    [ "$now" -lt "$start" ] && start="$now"
+    if [ -n "$quiet_since" ] && [ "$now" -lt "$quiet_since" ]; then
+      quiet_since="$now"
     fi
+    guard_elapsed=$((now - guard_start))
+    case "$guard_elapsed" in
+      ''|*[!0-9]*)
+        warn -c vlan "wait_for_rc_quiet: guard duration observation was invalid; failing closed"
+        return 1
+        ;;
+    esac
 
-    now=$(date +%s)
-    if [ $((now - start)) -ge "$max_wait" ]; then
-      warn -c vlan "wait_for_rc_quiet: timeout after ${max_wait}s; continuing"
+    # A synchronous guard can finish after the observation deadline.  Sample
+    # RC first, but keep the deadline authoritative: an idle result at this
+    # point is only the documented stable-verification fallback, never a quiet
+    # success credited to time spent inside the guard operation.
+    elapsed_wait=$((now - start))
+    if [ "$elapsed_wait" -ge "$max_wait" ]; then
+      if rc_queue_has "$rc_pattern" || rc_proc_busy "$proc_pattern"; then
+        warn -c vlan "wait_for_rc_quiet: timeout after ${elapsed_wait}s while rc remains active; retaining DHCP protection"
+        return 1
+      fi
+      warn -c vlan "wait_for_rc_quiet: timeout after ${elapsed_wait}s with rc idle; continuing to stable verification"
       return 0
     fi
 
-    sleep 1
+    if rc_queue_has "$rc_pattern" || rc_proc_busy "$proc_pattern"; then
+      quiet_since=""
+    else
+      if [ -z "$quiet_since" ]; then
+        # Establish continuous quiet baseline only after RC is observed idle post-guard
+        quiet_since="$now"
+      elif [ $((now - quiet_since)) -ge "$need" ]; then
+        elapsed_quiet=$((now - quiet_since))
+        info -c vlan "wait_for_rc_quiet: rc quiet for ${elapsed_quiet}s; proceeding"
+        return 0
+      fi
+    fi
+
+    # 4. Evaluate observation timeout against elapsed observation time
+    elapsed_wait=$((now - start))
+    if [ "$elapsed_wait" -ge "$max_wait" ]; then
+      if rc_queue_has "$rc_pattern" || rc_proc_busy "$proc_pattern"; then
+        warn -c vlan "wait_for_rc_quiet: timeout after ${elapsed_wait}s while rc remains active; retaining DHCP protection"
+        return 1
+      fi
+      warn -c vlan "wait_for_rc_quiet: timeout after ${elapsed_wait}s with rc idle; continuing to stable verification"
+      return 0
+    fi
+
+    merv_rc_quiet_sleep 1
   done
 }
 
@@ -1904,44 +2787,68 @@ restart_services() {
   # before wait_for_rc_quiet enters its per-tick restore loop. Any IoT client
   # racing reassociation in that window could pull a br0 lease and end up
   # wedged across the wrong bridge after the watchdog reorganises VAPs.
-  type merv_dhcp_hold_arm >/dev/null 2>&1 && merv_dhcp_hold_arm quiet
+  type merv_dhcp_hold_enforce >/dev/null 2>&1 && merv_dhcp_hold_enforce
 
   # Optional per-VAP bounce could be added here when specific VAPs changed.
 }
 
-post_rc_watchdog() {
+merv_manager_settle_observe() {
+  if rc_queue_has 'restart_wireless|start_lan|stop_lan|switch' ||
+     rc_proc_busy 'restart_wireless|wlconf|start_lan|switch'; then
+    printf '%s\n' 'busy:asus-rc-work'
+  elif merv_manager_final_security_check >/dev/null 2>&1; then
+    printf '%s\n' healthy
+  else
+    printf '%s\n' unhealthy
+  fi
+}
+
+merv_manager_arm_l2_before_mutation() {
+  # Expected state, DHCP ownership and exact L2 protection are prerequisites
+  # for cleanup/restart/WAN mutation. Unknown resolver state is terminal.
+  if merv_nvram_inventory_read; then
+    :
+  else
+    _arm_nvram_rc=$?
+    error -c cli,vlan "Cannot validate NVRAM inventory before L2 arming; aborting before mutation (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$_arm_nvram_rc})"
+    return 1
+  fi
+  merv_qt_expected_iface_vid_list >/dev/null || return 1
+  merv_dhcp_hold_rules_present || return 1
+  merv_qt_ensure_expected_rules || return 1
+  ebt_mac_shield_init_and_apply "$(merv_mac_best_db 2>/dev/null || true)" || return 1
+  merv_l2_guard_verify_exact
+}
+
+merv_manager_corrective_pass() {
+  local pair iface vid eth_pairs
   if [ "$DRY_RUN" = "yes" ]; then
     info -c cli,vlan "watchdog: dry-run mode; skipping verification"
     return 0
   fi
-  case "$WATCH_IFACES" in
-    "" )
-      info -c cli,vlan "watchdog: no interfaces queued; skipping"
-      return 0
-      ;;
-  esac
+  merv_dhcp_hold_enforce || {
+    error -c cli,vlan "watchdog: DHCP hold enforcement failed"
+    return 1
+  }
+  ebt_quarantine_ensure_expected_rules || {
+    error -c cli,vlan "watchdog: exact L2 guard re-arm failed"
+    return 1
+  }
 
-  WATCHDOG_HOLD_OWNED=1
-  # Guard-tick every second during the settle window so that any rc ebtables
-  # flush (secondary wireless event, lan restart, etc.) is caught immediately
-  # and the DHCP hold rule is re-inserted before we do placement verification.
-  merv_guarded_sleep "${WATCHDOG_DELAY_SEC:-25}"
-
-  merv_dhcp_hold_arm
-  ebt_quarantine_ensure_expected_rules
-
-  info -c cli,vlan "watchdog: starting verification for: $WATCH_IFACES"
+  merv_manager_inventory_prepare || return 1
+  info -c cli,vlan "watchdog: starting verification for: ${WATCH_IFACES:-canonical expected state}"
   for pair in $WATCH_IFACES; do
     iface="${pair%,*}"
     vid="${pair#*,}"
     [ -n "$iface" ] || continue
     [ "$vid" = "none" ] && continue
     [ "$vid" = "trunk" ] && continue
+    merv_nvram_guest_lookup disabled-iface "$iface" && continue
     if [ ! -d "/sys/class/net/$iface" ]; then
       info -c cli,vlan "watchdog: ${iface} no longer exists, skipping"
       continue
     fi
-    if member_of_bridge "br${vid}" "$iface"; then
+    if verify_interface_binding "$iface" "$vid"; then
       info -c cli,vlan "watchdog: ${iface} already on br${vid}, no action"
     elif member_of_bridge "br0" "$iface"; then
       info -c cli,vlan "watchdog: ${iface} on br0, hard-gating and moving to br${vid}"
@@ -1970,13 +2877,53 @@ post_rc_watchdog() {
     fi
   done
 
+  eth_pairs=$(merv_managed_eth_iface_vid_list "$SETTINGS_FILE" "$NODE_ID" 2>/dev/null) || {
+    error -c cli,vlan "watchdog: expected managed Ethernet state is unknown"
+    return 1
+  }
+  while IFS=' ' read -r iface vid; do
+    [ -n "$iface" ] && [ -n "$vid" ] || continue
+    if verify_interface_binding "$iface" "$vid"; then
+      info -c cli,vlan "watchdog: canonical Ethernet ${iface} already exactly on br${vid}"
+      continue
+    fi
+    if ! iface_exists "$iface"; then
+      error -c cli,vlan "watchdog: canonical Ethernet ${iface} is absent"
+      continue
+    fi
+    warn -c cli,vlan "watchdog: correcting canonical Ethernet ${iface} -> br${vid}"
+    attach_to_bridge "$iface" "$vid" "Ethernet ${iface} watchdog" ||
+      warn -c cli,vlan "watchdog: unable to correct canonical Ethernet ${iface}"
+  done <<_ETH_PAIRS_
+$eth_pairs
+_ETH_PAIRS_
+
   if merv_manager_final_security_check; then
-    merv_dhcp_hold_release
+    info -c cli,vlan "watchdog: placement verification passed; manager lease remains active"
   else
-    error -c cli,vlan "SECURITY FAIL: watchdog keeping DHCP hold armed"
+    error -c cli,vlan "SECURITY FAIL: watchdog placement verification failed; manager lease remains active"
+    return 1
   fi
 
   info -c cli,vlan "watchdog: verification complete"
+  return 0
+}
+
+post_rc_watchdog() {
+  local _prw_max="${MERV_DHCP_SETTLE_MAX_SEC:-60}"
+  [ "$MERV_MANAGER_MODE" != boot ] || _prw_max="${MERV_DHCP_SETTLE_BOOT_MAX_SEC:-150}"
+  if merv_dhcp_hold_wait_stable merv_manager_settle_observe \
+       merv_manager_corrective_pass "${MERV_DHCP_SETTLE_STABLE_SEC:-3}" "$_prw_max"; then
+    info -c cli,vlan "watchdog: consecutive stable security observations passed"
+    return 0
+  else
+    _prw_rc=$?
+  fi
+  case "$_prw_rc" in
+    6) error -c cli,vlan "watchdog: ASUS work remained active at timeout; no corrective bridge pass attempted" ;;
+    *) error -c cli,vlan "watchdog: stable security verification failed after bounded corrective pass" ;;
+  esac
+  return "$_prw_rc"
 }
 
 # ========================================================================== #
@@ -1987,11 +2934,71 @@ post_rc_watchdog() {
 # Args: none (reads all global configuration)
 # Returns: none (exit code via mervlan_manager.sh script)
 main() {
+  # Durable evidence only; a failed snapshot must never block a safe Apply.
+  merv_main_apply_memory_snapshot preflight
   acquire_script_lock
+  apply_log_milestone prepare 0 1 5 "Preparing VLAN apply..."
+  if [ "$DRY_RUN" != "yes" ] && ! merv_observation_wait_idle "${MERV_OBSERVATION_WAIT_SEC:-120}"; then
+    error -c cli,vlan "Observation worker did not become idle; aborting before configuration mutation"
+    return 1
+  fi
 
-  # Manager critical section starts here.
-  # Keep broad br0 DHCP hold active until final placement verification passes.
-  [ "$DRY_RUN" = "yes" ] || merv_dhcp_hold_arm
+  # Validate VLAN assignments before acquiring a DHCP Hold lease.
+  info -c cli,vlan "Validating VLAN settings..."
+
+  # Validate Ethernet port VLAN assignments (ETH1_VLAN, ETH2_VLAN, etc.)
+  idx=1
+  for eth in $ETH_PORTS; do
+    vlan=$(read_json "ETH${idx}_VLAN" "$SETTINGS_FILE")
+    [ -z "$vlan" ] && vlan="none"
+    # Validate VLAN ID syntax (will error and stop if invalid)
+    validate_vlan_id "$vlan" || return 1
+    idx=$((idx+1))
+  done
+
+  # Validate SSID VLAN assignments (VLAN_01-VLAN_MAX_SSIDS, filtered by node assignment)
+  i=1
+  while [ $i -le "$MAX_SSIDS" ]; do
+    ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
+    vlan=$(get_vlan_slot_value "$i" "$SETTINGS_FILE")
+    # Only validate if SSID is configured (not empty or placeholder)
+    if [ -n "$ssid" ] && [ "$ssid" != "unused-placeholder" ]; then
+      validate_vlan_id "$vlan" || return 1
+    fi
+    i=$((i+1))
+  done
+
+  # Lock order is manager/configuration lock -> DHCP state.lock.
+  # The token is acquired and exact rules are verified before any mutation.
+  if [ "$DRY_RUN" != "yes" ]; then
+    MANAGER_RUN_ID="manager-$(date +%s 2>/dev/null || echo 0)-$$"
+    if { [ -n "$MANAGER_PARENT_RUN_ID" ] && [ -z "$MANAGER_HANDOFF_ID" ]; } ||
+       { [ -z "$MANAGER_PARENT_RUN_ID" ] && [ -n "$MANAGER_HANDOFF_ID" ]; }; then
+      error -c cli,vlan "Incomplete DHCP handoff context; both parent run and handoff ID are required"
+      return 1
+    fi
+    [ -z "$MANAGER_PARENT_RUN_ID" ] || merv_dhcp_hold_valid_id "$MANAGER_PARENT_RUN_ID" || {
+      error -c cli,vlan "Invalid DHCP handoff parent run ID"
+      return 1
+    }
+    [ -z "$MANAGER_HANDOFF_ID" ] || merv_dhcp_hold_valid_id "$MANAGER_HANDOFF_ID" || {
+      error -c cli,vlan "Invalid DHCP handoff ID"
+      return 1
+    }
+    merv_dhcp_hold_reconcile manager-start >/dev/null 2>&1 || :
+    if ! merv_dhcp_hold_acquire manager "$MANAGER_RUN_ID" "$MANAGER_PARENT_RUN_ID"; then
+      error -c cli,vlan "Cannot establish token-owned DHCP protection; aborting before mutation"
+      return 1
+    fi
+    MANAGER_DHCP_TOKEN="$MERV_DHCP_HOLD_TOKEN"
+    if [ -n "$MANAGER_HANDOFF_ID" ]; then
+      if ! merv_dhcp_handoff_ack "$MANAGER_HANDOFF_ID" "$MANAGER_PARENT_RUN_ID" "$MANAGER_DHCP_TOKEN"; then
+        error -c cli,vlan "Exact DHCP handoff acknowledgement failed; aborting before mutation"
+        MANAGER_EXIT_REASON="handoff-ack-failed"
+        return 1
+      fi
+    fi
+  fi
   merv_native_auth_snapshot
 
   # mervlan_manager always logs MAC shield activity regardless of the global default
@@ -2011,14 +3018,40 @@ main() {
 
   # Pre-flight validation: verify required files and settings exist
   validate_configuration
+  merv_action_progress_update validate 1 1 15 "Validating VLAN and SSID settings..."
+
+  # Boot state acquisition must not sample wireless NVRAM while ASUS is still
+  # rebuilding it.  Non-boot manager modes return immediately from this helper.
+  if ! boot_wait_for_rc_quiet inventory; then
+    error -c cli,vlan "Boot RC admission failed before initial NVRAM inventory; aborting before topology mutation"
+    return 1
+  fi
+
+  # Validate the bounded initial NVRAM inventory after the boot admission gate.
+  # A valid empty inventory is allowed to proceed as ordinary SSID-not-found;
+  # read/validation failures are terminal.
+  if merv_nvram_inventory_read; then
+    :
+  else
+    _main_nvram_rc=$?
+    error -c cli,vlan "NVRAM inventory preflight failed; aborting before topology mutation (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$_main_nvram_rc})"
+    return 1
+  fi
+  _main_inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
 
   # Boot mode: wait for configured SSID interfaces to appear (reduces boot race conditions)
   # This only runs when invoked with "boot" argument from services-start
-  boot_wait_for_configured_ssids 30
+  if ! boot_wait_for_configured_ssids 30 "$_main_inventory_file"; then
+    error -c cli,vlan "Boot SSID readiness failed; aborting before topology mutation"
+    return 1
+  fi
 
   # Boot mode: restore MERV_MAC shield from JFFS checkpoint before first apply
   if [ "$MERV_MANAGER_MODE" = "boot" ]; then
-    merv_mac_boot_init
+    if ! merv_mac_boot_init; then
+      error -c cli,vlan "MERV_MAC: boot shield restore failed; aborting before VLAN mutation"
+      return 1
+    fi
   fi
 
   # Log startup information
@@ -2033,28 +3066,26 @@ main() {
     info -c cli,vlan "Node Mode: Using main Ethernet port configuration"
   fi
 
-  # Validation phase 1: check all VLAN IDs for syntax errors before any changes
-  info -c cli,vlan "Validating VLAN settings..."
-  
-  # Validate Ethernet port VLAN assignments (ETH1_VLAN, ETH2_VLAN, etc.)
-  idx=1
-  for eth in $ETH_PORTS; do
-    vlan=$(read_json "ETH${idx}_VLAN" "$SETTINGS_FILE")
-    [ -z "$vlan" ] && vlan="none"
-    # Validate VLAN ID syntax (will error and stop if invalid)
-    validate_vlan_id "$vlan"
-    idx=$((idx+1))
-  done
+  # WAN Native preflight is read-only and must pass before any bridge mutation.
+  # This catches invalid/range/conflict settings while the original ASUS/native
+  # transport is still untouched.
+  if type merv_node_validate_wan_native_management >/dev/null 2>&1 && \
+     ! merv_node_validate_wan_native_management "$SETTINGS_FILE"; then
+    error -c cli,vlan "WAN Native: managed node endpoint validation failed: ${MERV_SSH_LAST_DETAIL:-missing WAN Native management endpoint}"
+    return 1
+  fi
+  if ! run_wan_native validate; then
+    error -c cli,vlan "WAN Native: preflight validation failed; aborting before VLAN cleanup"
+    return 1
+  fi
 
-  # Validate SSID VLAN assignments (VLAN_01-VLAN_MAX_SSIDS, filtered by node assignment)
-  i=1
-  while [ $i -le "$MAX_SSIDS" ]; do
-    ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
-    vlan=$(get_vlan_slot_value "$i" "$SETTINGS_FILE")
-    # Only validate if SSID is configured (not empty or placeholder)
-    [ -n "$ssid" ] && [ "$ssid" != "unused-placeholder" ] && validate_vlan_id "$vlan"
-    i=$((i+1))
-  done
+  # ASUS can resume topology work after the initial inventory/readiness phase.
+  # Admit the fresh cache and L2-arm sequence only after observing it quiet
+  # again; normal Apply/Sync manager runs bypass this boot-only helper.
+  if ! boot_wait_for_rc_quiet pre-mutation; then
+    error -c cli,vlan "Boot RC admission failed before pre-mutation preparation; aborting before topology mutation"
+    return 1
+  fi
 
   # Cleanup phase: remove old VLAN infrastructure from previous runs
   # Enable the iface→VID cache for the duration of the apply hot path. The
@@ -2063,8 +3094,55 @@ main() {
   # below after restart_services returns because rc/wlconf can reshuffle
   # wl*.*_ifname NVRAM mappings, and disabled before the final security check
   # and snapshot so they always see fresh state.
-  type merv_iface_vid_cache_enable >/dev/null 2>&1 && merv_iface_vid_cache_enable
-  cleanup_existing_config
+  if type merv_iface_vid_cache_enable >/dev/null 2>&1; then
+    if ! merv_iface_vid_cache_enable; then
+      error -c cli,vlan "Cannot initialize iface-to-VID cache; aborting before mutation"
+      return 1
+    fi
+  else
+    error -c cli,vlan "Iface-to-VID cache helper unavailable; aborting before mutation"
+    return 1
+  fi
+  if [ "$DRY_RUN" != "yes" ] && ! merv_manager_arm_l2_before_mutation; then
+    error -c cli,vlan "Cannot prove exact L2 protection; aborting before mutation"
+    return 1
+  fi
+  # This intentionally is one cheap observation, not a third quiet wait.  It
+  # narrows the post-arming TOCTOU window immediately before bridge cleanup.
+  if [ "$MERV_MANAGER_MODE" = "boot" ] && [ "$BOOT_RC_TIMEOUT" != "0" ] && [ "$DRY_RUN" != "yes" ]; then
+    boot_rc_observe
+    _final_boot_rc=$?
+    case "$_final_boot_rc" in
+      0) : ;;
+      1)
+        error -c cli,vlan "Boot RC admission: ASUS network activity resumed after L2 arming; aborting before bridge cleanup."
+        return 1
+        ;;
+      *)
+        error -c cli,vlan "Boot RC admission: unable to observe ASUS process state; aborting before bridge cleanup."
+        return 1
+        ;;
+    esac
+  fi
+  if [ "$DRY_RUN" != "yes" ]; then
+    if ! merv_dhcp_hold_mark_mutating "$MANAGER_DHCP_TOKEN" bridge-cleanup; then
+      error -c cli,vlan "Cannot publish manager mutation phase; aborting before bridge cleanup"
+      return 1
+    fi
+  fi
+  if ! cleanup_existing_config; then
+    error -c cli,vlan "MERV_MAC: shield initialization or VLAN cleanup failed; aborting before bridge configuration"
+    return 1
+  fi
+  merv_action_progress_update cleanup 1 1 25 "Cleaning previous VLAN configuration..."
+
+  # Converge the native WAN transport before creating ordinary VLAN uplinks.
+  # Generic cleanup preserved any live br0 uplink upper, so changes such as
+  # VLAN 10 -> VLAN 20 or VLAN 10 -> ASUS can be migrated transactionally here.
+  if ! run_wan_native apply; then
+    error -c cli,vlan "WAN Native: initial transport convergence failed"
+    return 1
+  fi
 
   # Configuration phase 1: Attach Ethernet LAN ports to appropriate bridges
   if [ -n "$ETH_PORTS" ]; then
@@ -2077,43 +3155,78 @@ main() {
       idx=$((idx+1))
     done
   fi
+  apply_log_milestone configure 1 2 40 "Configuring Ethernet bridges and ports..."
 
   # Configuration phase 2: Bind all configured SSIDs dynamically (1..MAX_SSIDS)
   # This includes restoring unconfigured SSIDs to br0
   WATCHDOG_QUEUE_LOG=0
   export WATCHDOG_QUEUE_LOG
-  bind_configured_ssids
+  if ! bind_configured_ssids "$_main_inventory_file"; then
+    error -c cli,vlan "SSID binding failed; aborting before AP isolation and final topology changes"
+    return 1
+  fi
 
   # Configuration phase 3: Apply AP isolation policies across all SSIDs
   # Iterate through configured SSIDs and apply APISO settings (filtered by node assignment)
+  _apiso_inventory_file="$_main_inventory_file"
+  if merv_manager_inventory_prepare "$_apiso_inventory_file"; then
+    _apiso_inventory_file="${MERV_NVRAM_INVENTORY_FILE:-}"
+  else
+    _apiso_nvram_rc=$?
+    error -c cli,vlan "AP isolation: NVRAM inventory unavailable; aborting before policy updates (reason=${MERV_NVRAM_INVENTORY_REASON:-read-failed}, rc=${MERV_NVRAM_INVENTORY_RC:-$_apiso_nvram_rc})"
+    return 1
+  fi
   i=1
   while [ $i -le "$MAX_SSIDS" ]; do
     ssid=$(get_ssid_slot_value "$i" "$SETTINGS_FILE")
     apiso=$(get_apiso_slot_value "$i" "$SETTINGS_FILE")
     # Apply AP isolation if SSID is configured and APISO value is set
     if [ -n "$ssid" ] && [ "$ssid" != "unused-placeholder" ] && [ -n "$apiso" ]; then
-      _apiso_iflist=$(find_if_by_ssid_any "$ssid")
+      _apiso_iflist=$(find_if_by_ssid_any "$ssid" "$_apiso_inventory_file")
+      _apiso_find_rc=$?
+      if [ "$_apiso_find_rc" -eq 2 ]; then
+        error -c cli,vlan "AP isolation: NVRAM inventory unavailable while resolving '$ssid'; aborting"
+        return 1
+      fi
       if [ -n "$_apiso_iflist" ]; then
-        printf '%s\n' "$_apiso_iflist" | while IFS= read -r _apiso_ifn; do
+        _apiso_failed=0
+        while IFS= read -r _apiso_ifn; do
           [ -n "$_apiso_ifn" ] || continue
-          set_ap_isolation "$_apiso_ifn" "$apiso"
-        done
+          merv_nvram_guest_lookup disabled-iface "$_apiso_ifn" && continue
+          set_ap_isolation "$_apiso_ifn" "$apiso" "$_apiso_inventory_file" || _apiso_failed=1
+        done <<_APISO_EOF_
+$_apiso_iflist
+_APISO_EOF_
+        if [ "$_apiso_failed" -ne 0 ]; then
+          error -c cli,vlan "AP isolation: one or more interface updates failed; aborting"
+          return 1
+        fi
       fi
     fi
     i=$((i+1))
   done
+  apply_log_milestone configure 2 2 55 "Applying SSID and isolation settings..."
 
   # Service restart phase: only if not in dry-run mode
   [ "$DRY_RUN" = "yes" ] || {
+    merv_action_progress_update restart 1 3 65 "Restarting wireless services..."
     # Restart WiFi services to pick up new VAP configuration
     restart_services
+    merv_action_progress_update restart 2 3 72 "Waiting for wireless services to settle..."
 
     # rc/wlconf may have reshuffled wl*.*_ifname NVRAM mappings during the
     # restart. Invalidate the iface→VID cache so the next read rebuilds from
     # post-rc NVRAM. The cache stays enabled and is repopulated on first use
-    # below — that one rebuild is then reused across all post-restart shield
-    # re-arm calls (soft evict + ebt_quarantine_ensure + post_qt rebuild).
-    type merv_iface_vid_cache_invalidate >/dev/null 2>&1 && merv_iface_vid_cache_invalidate
+    # below and reused through the quiet wait.
+    if type merv_iface_vid_cache_invalidate >/dev/null 2>&1; then
+      if ! merv_iface_vid_cache_invalidate; then
+        error -c cli,vlan "Post-restart iface-to-VID cache invalidation failed; aborting before post-restart guard work"
+        return 1
+      fi
+    else
+      error -c cli,vlan "Post-restart iface-to-VID cache invalidation helper unavailable; aborting"
+      return 1
+    fi
 
     # Immediate bridge-only sweep after restart_services returns:
     # rc/wlconf may already have recreated VAPs and attached them to br0.
@@ -2122,14 +3235,23 @@ main() {
 
     if is_ap_mode; then
       info -c cli,vlan "Waiting briefly for AP-mode switch rc to go quiet..."
-      wait_for_rc_quiet 2 10
+      if ! wait_for_rc_quiet 2 10; then
+        error -c cli,vlan "rc remained active after AP-mode restart wait; aborting bridge mutation"
+        return 1
+      fi
     else
       info -c cli,vlan "Waiting for rc/wlconf to go quiet..."
-      wait_for_rc_quiet 6 30
+      if ! wait_for_rc_quiet 6 30; then
+        error -c cli,vlan "rc/wlconf remained active after restart wait; aborting bridge mutation"
+        return 1
+      fi
     fi
 
-    type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
-      merv_soft_evict_wl_from_br0 "manager-post-quiet"
+    # rc can remap a VAP while the quiet loop is using the previous cache.
+    if ! merv_iface_vid_cache_invalidate || ! merv_manager_inventory_prepare; then
+      error -c cli,vlan "Post-quiet NVRAM inventory refresh failed; aborting before bridge mutation"
+      return 1
+    fi
 
     # Explicit re-arm immediately when rc goes quiet — before the 2s settle sleep.
     # The wait loop above restores shields every 1s tick, so this is largely
@@ -2137,7 +3259,10 @@ main() {
     # moment the manager confirms rc is done with restart_wireless.
     if type ebtables >/dev/null 2>&1; then
       info -c cli,vlan "Re-arming L2 shields post-restart_wireless..."
-      ebt_quarantine_ensure_expected_rules
+      ebt_quarantine_ensure_expected_rules || {
+        error -c cli,vlan "MERV_QT: post-restart exact re-arm failed"
+        return 1
+      }
       _post_qt_count=0
       if type merv_iface_vid_list >/dev/null 2>&1; then
         _post_qt_ifaces=$(merv_iface_vid_list | awk '{print $1}')
@@ -2150,8 +3275,14 @@ main() {
       done
       [ "$_post_qt_count" -gt 0 ] && \
         info -c cli,vlan "MERV_QT: re-armed for $_post_qt_count interface(s) post-restart"
-      ebt_mac_shield_init_and_apply "$(merv_mac_best_db 2>/dev/null || true)"
+      if ! ebt_mac_shield_init_and_apply "$(merv_mac_best_db 2>/dev/null || true)"; then
+        error -c cli,vlan "MERV_MAC: post-restart shield reload failed; aborting before final verification"
+        return 1
+      fi
     fi
+
+    type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
+      merv_soft_evict_wl_from_br0 "manager-post-quiet"
 
     # Bridge-only sweep after shields are re-armed, before the settle sleep.
     type merv_soft_evict_wl_from_br0 >/dev/null 2>&1 && \
@@ -2161,38 +3292,119 @@ main() {
     # within 1s rather than surviving until the next explicit re-arm point.
     merv_guarded_sleep 2
 
+    # Rebuild guest watchdog targets from the settled mapping; keep Ethernet.
+    _watch_before_restart="$WATCH_IFACES"
+    WATCH_IFACES=""
+    for _watch_pair in $_watch_before_restart; do
+      merv_is_wl_vap_iface "${_watch_pair%,*}" || WATCH_IFACES="$WATCH_IFACES $_watch_pair"
+    done
     # Second pass for new VAPs that appear after wireless restart
   info -c cli,vlan "Second pass for new VAPs..."
   WATCHDOG_QUEUE_LOG=1
   export WATCHDOG_QUEUE_LOG
-    bind_configured_ssids
+    if ! bind_configured_ssids; then
+      error -c cli,vlan "Second SSID binding pass failed; aborting before final verification"
+      return 1
+    fi
 
     # Disable the iface→VID cache so post_rc_watchdog, the final security
     # check, and the backgrounded MERV_MAC snapshot all see fresh NVRAM.
-    type merv_iface_vid_cache_disable >/dev/null 2>&1 && merv_iface_vid_cache_disable
+    if type merv_iface_vid_cache_disable >/dev/null 2>&1; then
+      if ! merv_iface_vid_cache_disable; then
+        error -c cli,vlan "Post-restart iface-to-VID cache cleanup failed; aborting before final verification"
+        return 1
+      fi
+    else
+      error -c cli,vlan "Post-restart iface-to-VID cache cleanup helper unavailable; aborting"
+      return 1
+    fi
 
-    post_rc_watchdog
+    MANAGER_SETTLE_VERIFIED=0
+    post_rc_watchdog && MANAGER_SETTLE_VERIFIED=1
+    merv_action_progress_update restart 3 3 82 "Rebinding interfaces and rearming security rules..."
 
-    # MERV_MAC snapshot: runs after the watchdog correction window closes.
-    # Captures currently-associated clients per VLAN bridge and merges into
-    # the persistent db so heal_event.sh can re-arm the shield after any
-    # firmware-triggered restart_wireless that occurs post-watchdog.
-    _snap_delay=$(( ${WATCHDOG_DELAY_SEC:-25} + 5 ))
-    ( sleep "$_snap_delay"; merv_mac_snapshot ) &
   }
 
-  run_trunk_if_configured
+  if ! run_trunk_if_configured; then
+    error -c cli,vlan "Trunk configuration failed; aborting before WAN Native reapply and final verification"
+    return 1
+  fi
+
+  # ASUS switch/wireless rc may restore the physical uplink to br0. Re-assert
+  # WAN Native after all rc work and trunk creation, then verify it separately
+  # in the final fail-closed gate.
+  if ! run_wan_native apply; then
+    error -c cli,vlan "WAN Native: post-restart transport convergence failed"
+    return 1
+  fi
 
   merv_native_auth_audit
 
   if [ "$DRY_RUN" != "yes" ]; then
-    if [ "$WATCHDOG_HOLD_OWNED" = "1" ]; then
-      info -c cli,vlan "watchdog completed; DHCP hold decision handled in watchdog"
-    elif merv_manager_final_security_check; then
-      merv_dhcp_hold_release
+    apply_log_milestone verify 1 2 90 "Running final VLAN security verification..."
+    if [ "${MANAGER_SETTLE_VERIFIED:-0}" -eq 1 ] && \
+       merv_manager_final_security_check && run_wan_native verify; then
+      apply_log_milestone verify 2 2 95 "Final VLAN security verification passed..."
+      _manager_verification="${MANAGER_RUN_ID}-final-$(date +%s 2>/dev/null || echo 0)"
+      if ! merv_dhcp_hold_mark_verified "$MANAGER_DHCP_TOKEN" "$_manager_verification"; then
+        error -c cli,vlan "SECURITY FAIL: could not publish verified manager phase"
+        MANAGER_EXIT_REASON="verify-publish-failed"
+        return 1
+      fi
+      if [ -n "$MANAGER_HANDOFF_ID" ] &&
+         ! merv_dhcp_handoff_child_verified "$MANAGER_HANDOFF_ID" "$MANAGER_DHCP_TOKEN" "$_manager_verification"; then
+        error -c cli,vlan "SECURITY FAIL: could not publish verified handoff completion"
+        MANAGER_EXIT_REASON="handoff-completion-failed"
+        return 1
+      fi
+      if [ -f "$MERV_DHCP_HOLD_STATE_ROOT/recovery.pending" ]; then
+        if ! merv_dhcp_hold_clear_failsafes "$MANAGER_DHCP_TOKEN" "$_manager_verification"; then
+          error -c cli,vlan "SECURITY FAIL: verified manager could not clear covered failsafes"
+          MANAGER_EXIT_REASON="failsafe-clear-failed"
+          return 1
+        fi
+      fi
+      if ! merv_dhcp_hold_release "$MANAGER_DHCP_TOKEN"; then
+        error -c cli,vlan "Manager lease release incomplete; reconciliation will retry"
+        MANAGER_EXIT_REASON="verified-release-failed"
+        return 1
+      fi
+      MANAGER_DHCP_TOKEN=""
+      merv_main_apply_memory_snapshot verified
+      merv_main_apply_advisory_record
     else
-      error -c cli,vlan "SECURITY FAIL: keeping DHCP hold armed because final placement verification failed"
+      error -c cli,vlan "SECURITY FAIL: final placement verification failed; converting manager lease to failsafe"
+      MERV_DHCP_FAILSAFE_FAILED_INTERFACES="${WATCH_IFACES:-unknown}"
+      MERV_DHCP_FAILSAFE_EXPECTED_BRIDGES="${WATCH_IFACES:-unknown}"
+      MERV_DHCP_FAILSAFE_OBSERVED_BRIDGES="final-security-check-failed"
+      MERV_DHCP_FAILSAFE_MISSING_RULES="$(merv_dhcp_hold_rules_observed 2>/dev/null || printf unavailable)"
+      if rc_queue_has 'restart_wireless|start_lan|stop_lan|switch' ||
+         rc_proc_busy 'restart_wireless|wlconf|start_lan|switch'; then
+        MERV_DHCP_FAILSAFE_ASUS_WORK=active
+      else
+        MERV_DHCP_FAILSAFE_ASUS_WORK=quiet
+      fi
+      MERV_DHCP_FAILSAFE_SUGGESTED_ACTION=mervlan-manager-recovery
+      export MERV_DHCP_FAILSAFE_FAILED_INTERFACES MERV_DHCP_FAILSAFE_EXPECTED_BRIDGES
+      export MERV_DHCP_FAILSAFE_OBSERVED_BRIDGES MERV_DHCP_FAILSAFE_MISSING_RULES
+      export MERV_DHCP_FAILSAFE_ASUS_WORK MERV_DHCP_FAILSAFE_SUGGESTED_ACTION
+      if merv_dhcp_hold_abandon "$MANAGER_DHCP_TOKEN" final-verification-failed; then
+        MANAGER_DHCP_TOKEN=""
+      fi
+      MANAGER_EXIT_REASON="final-verification-failed"
+      return 1
     fi
+  fi
+
+  # The configuration mutation phase is complete: final placement passed and
+  # the manager's DHCP lease is released.  Observation deliberately defers
+  # while this lock is active, so release the manager/configuration lock before
+  # waiting for the post-apply worker.  The EXIT cleanup remains a fallback for
+  # every earlier failure, but normal client refresh must never depend on the
+  # observation timeout to retire this owner.
+  if ! release_script_lock; then
+    MANAGER_EXIT_REASON="configuration-lock-release-failed"
+    return 1
   fi
 
   # Summary: display final configuration status
@@ -2200,31 +3412,47 @@ main() {
 
   info -c cli,vlan "VLAN manager run completed at $(date '+%H:%M:%S')"
 
-  # On nodes: write completion marker for main router to verify
-  if [ "$MERV_IS_NODE" = "1" ]; then
-    mkdir -p "$MERV_COMPLETION_DIR" 2>/dev/null
-    echo "$(date +%s) NODE$MERV_NODE_ID" > "$MERV_COMPLETION_MARKER"
-    info -c cli,vlan "Node execution complete - marker written"
-  fi
-
   if [ "$DRY_RUN" = "yes" ]; then
     info -c cli,vlan "Dry-run mode; skipping VLAN client list refresh (collect_clients.sh)"
   elif [ "$MERV_IS_NODE" = "1" ]; then
-    info -c cli,vlan "Running on node; skipping client refresh (handled by main router)"
+    # Boot observation runs after the wrapper retires Shield.
+    if [ "$MERV_MANAGER_MODE" = "boot" ]; then
+      MERV_OBS_NO_AUTOSTART=1 sh "$FUNCDIR/post_apply_worker.sh" request snapshot
+    else
+      sh "$FUNCDIR/post_apply_worker.sh" request snapshot
+    fi >/dev/null 2>&1 || warn -c cli,vlan "Node post-apply snapshot request failed"
   elif [ "$SKIP_COLLECT" = "yes" ]; then
-    info -c cli,vlan "Parallel mode; skipping client refresh (will be run after node verification)"
-  elif [ -x "$FUNCDIR/collect_clients.sh" ]; then
-    info -c cli,vlan "Waiting 5 seconds before refreshing VLAN client list..."
-    sleep 5
-    info -c cli,vlan "Refreshing VLAN client list via collect_clients.sh"
-    if "$FUNCDIR/collect_clients.sh"; then
+    info -c cli,vlan "Parallel mode; cluster observation will follow node verification"
+  elif [ -x "$FUNCDIR/post_apply_worker.sh" ]; then
+    merv_action_progress_update complete 1 1 98 "Refreshing client inventory..."
+    info -c cli,vlan "Refreshing client inventory after apply..."
+    if [ "$MERV_MANAGER_MODE" = "boot" ]; then
+      # Queue boot observation without starting its worker. The boot wrapper
+      # retires the shield/handoff after this process exits, then runs the
+      # bounded worker so it cannot wait behind its own boot protection.
+      if MERV_OBS_NO_AUTOSTART=1 sh "$FUNCDIR/post_apply_worker.sh" \
+           request snapshot collect >/dev/null 2>&1; then
+        info -c cli,vlan "VLAN client list refresh queued for post-shield boot work"
+      else
+        _manager_observation_rc=$?
+        warn -c cli,vlan "Post-apply observation request failed in boot mode (rc=$_manager_observation_rc)"
+        MANAGER_EXIT_REASON="post-apply-observation-request-failed"
+        return 1
+      fi
+    elif MERV_OBS_NO_AUTOSTART=1 sh "$FUNCDIR/post_apply_worker.sh" \
+         request snapshot collect >/dev/null 2>&1 &&
+       sh "$FUNCDIR/post_apply_worker.sh" run-wait "${MERV_OBS_AUTOSTART_WAIT_SEC:-120}"; then
       info -c cli,vlan "✓ VLAN client list refresh completed"
     else
-      rc=$?
-      warn -c cli,vlan "✗ collect_clients.sh failed (rc=$rc)"
+      _manager_observation_rc=$?
+      warn -c cli,vlan "✗ Post-apply observation failed (rc=$_manager_observation_rc); generation remains pending"
+      MANAGER_EXIT_REASON="post-apply-observation-failed"
+      return 1
     fi
   else
-    info -c cli,vlan "collect_clients.sh not available; skipping client refresh"
+    warn -c cli,vlan "Post-apply observation unavailable; client inventory was not refreshed"
+    MANAGER_EXIT_REASON="post-apply-observation-unavailable"
+    return 1
   fi
 }
 

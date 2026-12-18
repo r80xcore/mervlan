@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mervlan_trunk.sh || version="0.57"                     #
+#               - File: mervlan_trunk.sh || version="0.59"                     #
 # ============================================================================ #
 # =========================================== MerVLAN environment bootstrap == #
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -26,6 +26,15 @@ fi
 [ -n "${LIB_JSON_LOADED:-}" ] || . "$MERV_BASE/settings/lib_json.sh"
 [ -n "${LIB_DEBUG_LOADED:-}" ] || . "$MERV_BASE/settings/lib_debug.sh"
 [ -n "${LIB_STP_LOADED:-}" ] || . "$MERV_BASE/settings/lib_stp.sh"
+
+# Standalone callers can encounter old node settings with an enabled trunk.
+_trunk_node_id=$(json_get_scalar NODE_ID "$SETTINGS_FILE")
+if [ "${MERV_NODE_CONTEXT:-0}" = "1" ] ||
+   [ "$(json_get_scalar IS_NODE "$SETTINGS_FILE")" = "1" ] ||
+   merv_is_valid_node_id "$_trunk_node_id"; then
+  info -c vlan,cli "LAN trunk configuration is MAIN-only; skipping on node"
+  exit 0
+fi
 
 DBG_CHANNEL="vlan,cli"
 : "${DBG_PREFIX:=[DEBUG]}"
@@ -166,6 +175,12 @@ ebt_ok() {
     info -c vlan,cli "ebtables: binary not found; strict VLAN filtering disabled"
     MERV_EBT_OK=0
     return 1
+  fi
+
+  if [ "$DRY_RUN" = "yes" ]; then
+    info -c vlan,cli "[DRY-RUN] Previewing trunk filter rules without probing kernel support"
+    MERV_EBT_OK=1
+    return 0
   fi
 
   # 2) active test: -p 802_1Q --vlan-id (create disposable chain)

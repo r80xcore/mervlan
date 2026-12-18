@@ -1,3 +1,1062 @@
+mervlan v0.53.30-main
+
+===[ RELEASE INFORMATION ]==============================
+
+This is the second main release of MerVLAN, and I have to admit it has been quite a journey. This release is a significant step forward in making MerVLAN a more reliable, secure and user-friendly management tool.
+
+Since v0.53.15, extensive changes have been made throughout MerVLAN, both behind the scenes and in the user interface. Much of the underlying architecture has been reworked to improve stability, VLAN enforcement, performance and reliability across both single-device and multi-device setups.
+
+Device management and synchronization have been significantly improved, with greater configuration flexibility, enhanced security and broader hardware support. A considerable amount of work has also gone into optimizing everyday operations, reducing unnecessary resource usage and making MerVLAN more efficient, particularly on resource-constrained hardware.
+
+The installation, update, backup and recovery systems have undergone major improvements to better protect existing configurations and provide more reliable ways to recover when things go wrong. Alongside these changes, the user interface, operational feedback, logging and documentation have been refined to make MerVLAN easier to configure, manage and troubleshoot.
+
+Overall, this release is not just about introducing new features, but about making MerVLAN a more mature and dependable tool for everyday use.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.30-dev
+
+===[ RELEASE INFORMATION ]==============================
+
+This is a small maintenance release that fixes a few bugs and issues. This version will be merged into the main branch and made into the seco§nd official main branch release.
+
+===[ PERFORMANCE IMPROVEMENTS ]=========================
+
+> Automatic Healing
+  - Quiet non-wireless events skip the second VLAN quarantine check after a successful restore, reducing ebtables reads.
+
+===[ IMPROVED ]=========================================
+
+> Local Test Suite Runner (dev-tools)
+  - The local test runner summary now lists each failed test filename and exit code directly after the summary line in both full and group-filtered runs.
+  - Interactive terminal runs display an in-place progress dashboard with the active test, single-line live output, progress bar, preliminary pass/fail/skip counters, and total elapsed time, falling back to plain output when non-interactive or when --plain is passed.
+  - Test runs now write full timestamped output to /tmp/mervlan_run_all.log by default (disable with --nolog) and support repeatable --rerun execution to run only previously failed tests.
+
+===[ FIXED ]============================================
+
+> Boot Watchdog and Emergency Repair
+  - Fixed interrupted boot handoffs leaving a stale watchdog record that could block later Boot Apply runs. Cleanup preserves durable DHCP Hold recovery state.
+  - Boot and Emergency Repair recognize valid abandoned handoff records with variable-length process IDs.
+
+> UI Settings to backend settings synchronization
+  - Page-load client auto-refresh now defaults to OFF when no interval has been saved. Existing saved intervals are preserved.
+
+> Uninstall
+  - Fixed local boot hooks remaining after uninstall on single-router installs or after Standard Uninstall when node SSH keys are missing.
+
+> NODE VLAN configuration
+  - Sync and Apply keep LAN trunks on MAIN. Nodes ignore stale LAN trunk settings, preserving their LAN access VLANs and WAN Native policy.
+
+> VLAN Validation and Dry Run
+  - Apply rejects invalid Ethernet and configured SSID VLAN IDs before arming DHCP Hold or tearing down existing bridges.
+  - Trunk Dry Run previews filter rules without creating temporary ebtables chains.
+
+> WebUI Action Handling and Client Metadata
+  - Hardware probe, boot service toggles, settings save, and backup/restore maintenance actions now return correlated busy results promptly instead of timing out or reporting misleading field mismatches when another action holds the global lock.
+  - Client metadata saves are now serialized with the WebUI action lock and correlated Save acknowledgement, and backend metadata refresh waits for its own client collection generation instead of returning early when another observation worker is active.
+  - Hardware profile refresh no longer polls for an unused backend progress file while waiting for its correlated hardware probe acknowledgement.
+
+> Hardware Support Mapper and NODE Log Viewer
+  - Preserved hw_probe.sh permissions when the Support Mapper updates a hardware mapping.
+  - Fixed NODE Log Viewer dispatch on JFFS mounts with execution disabled.
+
+===[ NOTES ]============================================
+
+> Development
+- A few new tests have been added to the dev-tools/tests directory. A few existing tests have been fixed or updated to work with the new changes.   
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.29-dev
+
+===[ RELEASE INFORMATION ]==============================
+
+A big thank you to everyone who has reported issues! This release has been a long time coming. Due to illness in the family, which has now stabilized somewhat, I have had to change my priorities. In the time available, I have been working through reported issues and integrating valuable contributions from agnithin.
+
+This release resolves regressions introduced in v0.53.28, improves performance throughout MerVLAN, especially on resource-constrained routers, and introduces reworked Update and Emergency Repair engines for more reliable updates from v0.53.29 onwards.
+
+===[ MERGED PULL REQUESTS ]=============================
+
+- #56: Autonomous NODE boot and fail-closed VLAN enforcement.
+- #61: Fix the /tmp NVRAM inventory temp-file leak and prune stale orphans.
+  Big thanks to agnithin for the testing and contributions.
+
+===[ PERFORMANCE IMPROVEMENTS ]=========================
+
+> Observed improvements (ASUS ZenWiFi XT8) [*1]
+  All figures are approximate. [*4]
+
+  Operation              Now       Saved     Reduction
+  ----------------------------------------------------
+  Save Settings         8-9s      40-41s        82-84%
+  Save + Auto-Sync       43s         46s           52%
+  Settings-only Sync  24-28s         ~5s          ~16%
+  MAIN VLAN Manager     102s         47s           32%
+  Parallel Apply        211s         70s           25%
+  Boot Manager          132s         45s           25%
+  Full Sync              61s          8s           12%
+  ----------------------------------------------------
+
+> Settings and Hardware Processing [*2]
+  - Batch JSON processing reduces parsing, subprocesses and file writes: hardware detection/settings processing 40% less time (7.94s -> 4.77s); NODE settings preparation without trunks 37% less time (1.53s -> 0.96s).
+  - Settings reconciliation avoids redundant settings and NODE-list digests, reducing median capture time by 31-34% (one NODE: 2.58s -> 1.78s; two NODEs: 3.09s -> 2.04s), retaining fresh verification and generation integrity.
+
+> VLAN, Wireless and Layer-2 Verification [*2]
+  - Optimized NVRAM inventory and expected interface/VLAN resolution, with improved failure handling: 50% less time for 12 slots (4.25s -> 2.13s) and 80% for a synthetic 16-slot inventory (19.09s -> 3.83s).
+  - MAC Shield and VLAN quarantine verification takes 50-75% less time with populated rule sets (9, 32 and 64 MAC rules), with improved duplicate-rule detection and host coverage using real MAIN/NODE listings.
+  - Optimized bridge membership and expected-state processing reduce isolated healthy MAIN final security verification time by 48% (7.43s -> 3.86s), using identical supporting libraries and portable case conversion.
+
+> NODE Operations and SSH [*2]
+  - Consolidated NODE Apply readiness, directory preparation and launch: seven to five SSH sessions (29% fewer; host instrumentation excluding initial trust preflight and final completion verification).
+  - Settings-only Sync combines transfer and integrity verification in one remote operation. Full Sync uses more efficient manifest and receipt parsing while retaining exact size, digest and staging checks.
+  - Condition-based waiting and faster cleanup reduce median host-key probe time by 60% (2.5s -> 1.0s; three alternating native Dropbear comparisons with one NODE, all key tuples matching).
+  - Adaptive worker-pool polling reduces native synthetic execution times by 6-29% and progress callbacks by 40-78%, preserving process identity, deadlines and cleanup safeguards. CPU consumption varies by workload.
+
+> Client Collection, MAC Shield and Observation [*2]
+  - Shared bridge FDB sampling rounds reduce isolated sampling time by 60% for three bridges (3.40s -> 1.36s) and 76% for six (6.78s -> 1.66s), retaining sample frequency and selection rules.
+  - Combined NODE MAC Shield readiness and directory preparation reduce authenticated propagation operations from five to four (20% fewer), preserving separate transfer and reload outcomes.
+  - Consolidated observation initialization, NODE collection request/wait and manual observation coordination, improving snapshot timing and feedback while retaining older NODE compatibility.
+  - Consecutive snapshot and client collection operations can reuse a recent verified trust preflight within the same worker, retaining fresh authentication, endpoint checks and fallback behavior.
+
+All optimizations retain validation, security checks, inventory freshness, compatibility and data integrity safeguards.
+
+===[ ADDED ]============================================
+
+> Development-Only MAC Shield Troubleshooting
+  - Developer Tools can temporarily disable or restore MAIN MAC Shield enforcement without changing saved settings, NODE state or the Shield database. The volatile override clears per-client DROP rules while preserving MERV_MAC chain topology, surviving Heal/Apply until reboot or explicit restoration.
+
+> MAIN and NODE Log Viewer
+  - Added device selection, temporary NODE log caching and client-side downloads for all log categories. Manually retrieve VLAN Manager and Boot & Startup logs from configured NODEs through authenticated SSH, without extra background polling or automatic SSH activity.
+  - Automatic refresh pauses during text selection or copying.
+
+> Periodic Heal Settings
+  - Configurable intervals under Settings -> Boot & Heal: 5, 10, 15, 30, 45 or 60 minutes (default 5).
+  - Lightweight early deferral skips unnecessary runtime initialization and lock acquisition on MAIN and NODEs. Event-driven healing and automatic settings reconciliation opportunities remain available; no migration is required.
+
+> Hardware Support
+  - Added the GT-AXE11000 hardware profile with five LAN ports and updated the supported model documentation.
+
+===[ IMPROVED ]=========================================
+
+> Update and Automatic Recovery (#55) [*3]
+  - Reworked Update with validated staging, durable pre-update backups, configuration preservation and runtime verification. Integrated Repair + Update uses one validated source snapshot.
+  - Automatic Recovery restores the previous installation when required, retaining recovery evidence when safe settlement cannot be verified. Independent MAIN Recovery is available outside the active installation.
+  - Improved maintenance ownership and background coordination. MAIN is updated and verified before NODE synchronization; individual NODE failures are reported without rolling back a successful MAIN update.
+  - Improved preservation of settings, hardware profiles, MAC Shield data, boot configuration and SSH trust, with clearer sequential Repair/Update progress, completion feedback and diagnostics.
+
+> Emergency Repair (#55) [*3]
+  - Streamlined manifest-driven verification and replacement engine, available standalone via CLI or integrated into Update.
+  - Update repair modes: Off (normal Update), Adaptive (replace missing or mismatched manifest files), and Full (replace all manifest-covered production files).
+  - Preserves user configuration, verifies replacements and provides persistent backup/rollback protection. Resource and maintenance checks safely refuse conflicting activity or insufficient resources, with reduced scanning, archive processing and subprocesses.
+
+> Backup, Restore and Undo
+  - Normal Restore retains the current code/version and overlays validated user state, including settings, MAC Shield data and overrides, client names, SSH identity and NODE trust state when recorded in the backup.
+  - Improved NODE readiness and authentication checks, restored configuration synchronization, rollback protection and recovery reporting. Runtime logs are retained; NODE sync failures are reported separately after successful MAIN restoration.
+  - Undo Restore and Undo Update can restore the previous full installation, including code/version. Temporary undo availability expires at reboot; integrated Update's pre-update backup is taken after Repair.
+
+> Installer and Settings Integrity
+  - Improved private installer staging, support-file validation, fresh-install admission, hardware detection, migration and rollback. Corrected acquisition reporting, custom branch archive filenames, rename failure handling and missing staged-file diagnostics.
+  - Consolidated JSON writers validate complete documents before atomic publication, improve property insertion and special-character handling, preserve unrelated settings, ownership and permissions, and avoid unchanged writes.
+  - Corrected public settings symlink handling during boot and NODE synchronization. Execute Nodes and settings-only Sync verify received settings before publication or activation; Full Sync also verifies NODE identity, reducing duplicate configuration code and filesystem work.
+
+> Full Uninstall & Emergency Cleanup
+  - Standalone manual Emergency Full Cleanup operates independently of the installed runtime and preserves retained backups by default.
+  - Full Uninstall stages the cleaner before removing addon files and provides recovery instructions on failure; it is never run automatically.
+  - Improved completion reporting, failure exit statuses, reboot guidance, and cleaner installation/synchronization support for MAIN and NODEs.
+
+> Settings Modal and Developer Tools
+  - Categorized settings, compact controls, expandable individual/global help and a fixed-height scrollable layout. Developer Tools uses a compact footer gear on development builds; both dialogs share MerVLAN scrollbar styling.
+
+> Automatic NODE Settings Synchronization
+  - Backend-owned Save-to-Sync orchestration eliminates competing WebUI/backend requests. Bounded reconciliation checks eligibility every 10 seconds for up to five minutes, respecting retry backoff without extra permanent cron jobs or idle workers.
+  - Improved durable obligation identity, result verification, deferred execution and SSH trust-resume handling.
+
+> Logging, Diagnostics and Progress
+  - VLAN Manager retention increased from 2,000 to 10,000 lines and 1 MiB to 2 MiB; CLI and other logs retain 2,000-line/1 MiB limits.
+  - Concise CLI summaries retain full diagnostics in the VLAN Manager log. Update/Repair provide earlier preparation and verification feedback; boot messages and child output are consolidated in boot_wrap.log.
+  - Reduced repetitive startup cron admission warnings, improved genuine cron activation failure reporting, and exposed manual MAC Shield snapshot progress and elapsed time.
+
+===[ FIXED ]============================================
+
+> Guest Networks, AP Isolation and Automatic Healing (#59)
+  - Fixed Apply failures for guest SSIDs disabled on individual bands: absent/detached disabled interfaces no longer cause appearance timeouts or failed AP Isolation operations. Heal and MAC Shield recognize them while retaining quarantine and security verification.
+  - Post-restart NVRAM refresh preserves accurate mappings and Layer-2 protection. Nonexistent SSIDs no longer independently require VLAN bridges or trigger false mismatches/rebuilds; saved assignments, configured-but-missing interfaces, shared VLANs and disabled guest protections retain their expectations. Inventory/normalization failures are not proof of SSID absence.
+
+> NODE Ethernet VLAN Health (#57)
+  - Heal and Manager share a device-aware Ethernet policy resolver. NODE assignments no longer inherit MAIN values, preventing false mismatch detection and rebuilds when assignments differ or are missing.
+
+> Pause Event Reactions
+  - Pause defers automatic healing from cron, delayed events and automatic observation requests. Scheduled MAC Shield, quarantine and DHCP Hold maintenance remain active, as do manual operations. Monitoring and healing resume without reboot or cron restart.
+
+> Boot Readiness, Admission and Cron Registration
+  - Boot Apply waits for ASUS network activity before wireless capture and preparation, with a final pre-mutation admission sample. Expected VAPs are resolved once and checked via sysfs; missing interfaces cause a safe abort.
+  - General.BOOT_RC_TIMEOUT (default 45 seconds; 0 disables boot RC checks) bounds each settle check using monotonic uptime. Normal Apply, Sync, Heal and post-restart RC watching are unchanged.
+  - Fixed boot Apply/cron-registration races with bounded waits for legitimate competing actions, preserving maintenance and ownership checks.
+
+> NODE Boot, Synchronization and SSH Trust
+  - Fixed autonomous NODE boot configuration, fail-closed boot hook provisioning and observation after boot Shield retirement; removed redundant worker launches and local-device SSH trust checks.
+  - Local key detection no longer alters the synchronized MAIN SSH configuration flag. Corrected NODE settings permissions and avoided unchanged boot-setting JFFS writes.
+  - Fixed concurrent SSH workspace collisions causing intermittent host-key/Apply/Sync failures with multiple NODEs; improved workspace isolation, fingerprint error handling and probe cleanup without weakening host-key verification.
+
+> NVRAM Inventory and Heal Observation (#61)
+  - Fixed process-scoped inventory temp-file leakage with bounded, owner-aware stale-file pruning. Cron dispatches observation and prunes inventory after releasing the Heal event lock, avoiding self-blocking and repeated deferrals.
+
+> Older Asuswrt-Merlin Firmware Compatibility
+  - Replaced unsupported BusyBox tr character classes with ASCII operands for Ethernet assignments, NODE roles, WAN Native settings, SSID matching and numeric/whitespace normalization (including boot, logging, installer/uninstaller and maintenance record checks). Removed unsupported mktemp/find assumptions in Update, Repair and Recovery paths.
+
+> WebUI Settings and Progress
+  - Separated authoritative Auto-sync status from detailed NODE progress, fixing modal flicker and preserving verified completion/warnings.
+  - Save Settings loading screen follows automatic NODE synchronization, including after browser refresh, without resubmitting either operation. Correlated results distinguish successful, deferred, failed and unconfirmed outcomes while preserving independent action ownership.
+  - Shortened the duplicate VLAN input legend label to "Duplicate" to prevent wrapping, retaining the full tooltip explanation.
+
+> VLAN Duplicate Advisory Handling
+  - Cached duplicate detection considers only MAIN/NODE LAN VLAN assignment keys, avoiding false warnings from unrelated numeric settings. Duplicates remain input-level advisories without changing saved, pending or invalid row statuses.
+
+===[ DOCUMENTATION ]====================================
+
+- Hardware reports (#53, #54, #58): GT-AXE11000 five-port and RT-AX68U four-port profiles match submitted mappings. DSL-AX82U uses three VLAN-capable LAN interfaces (eth2, eth1, eth0) and WAN eth3; the alternative #58 mapping awaits reporter confirmation.
+- Updated HELP.md installation, Update, Emergency Repair, Recovery and cleanup procedures, including standalone Emergency Repair followed by ordinary Update for older installations. Tested on XT8 from a clean main installation to v0.53.29-dev without configured NODEs; other legacy transitions are not assumed compatible.
+
+===[ NOTES ]============================================
+
+[*1] Live operation timings: XT8 with one wired AiMesh NODE, not controlled laboratory averages. Parallel Apply includes observation and client collection.
+[*2] Component benchmarks: Isolated native XT8 measurements unless stated otherwise. The 16-slot inventory is synthetic, not a physical capacity claim. Worker-pool (four synthetic workloads) and reconciliation medians use three paired repetitions. Component gains do not imply equivalent end-to-end improvements.
+[*3] Update, Emergency Repair and Recovery prioritize integrity, safety and runtime verification; some operations may take longer.
+[*4] All benchmark figures are approximate; medians are reported for repeated runs where applicable, under normal daily operating loads on the XT8 setup. Results vary with hardware, configuration and concurrent activity.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.28-dev
+
+Fixed: Legacy-install durable state initialization
+- Standard installed-source installs and public/runtime reinstalls now create
+  the durable SSH trust-state scaffolding before final verification, so
+  upgrades from older versions do not report a false failed installation when
+  no nodes are configured.
+
+Fixed: Boot and startup reliability
+- Resolved boot watchdog and manager-handoff races that could delay VLAN
+  configuration during startup until a later automatic Heal recovered it.
+- Bounded ASUS NVRAM discovery so a stalled `nvram show` cannot leave the
+  manager waiting indefinitely; inventory failure now aborts safely before
+  topology changes.
+- Strengthened watchdog publication and cleanup so interrupted or partially
+  published boot state can be recovered without deleting live or replacement
+  process state.
+- Corrected RC quiet-wait accounting so long protection or guard work cannot
+  stretch the watcher far beyond its intended observation window.
+- Rechecks disappearing DHCP state-lock paths authoritatively before treating
+  them as ambiguous, reducing false stale-lock warnings while preserving
+  fail-closed behavior.
+- Manager preflight now selects only the wireless NVRAM records MerVLAN uses
+  and tolerates normal ASUS/Broadcom key syntax and large inventories.
+
+Improved: SSID/NVRAM Apply performance and qualification safety
+- SSID readiness, interface resolution, bridge binding, and AP-isolation
+  mapping now reuse one validated NVRAM inventory per manager phase instead of
+  repeatedly executing the router-wide NVRAM scan; invalid or unavailable
+  inventory still aborts safely before topology mutation, and the
+  post-restart binding pass captures a fresh authoritative inventory.
+- Repeated stale DHCP state-lock recovery now uses unique, collision-checked
+  quarantine paths, while Update repair packaging includes the maintenance
+  recovery library required by the installed runtime.
+- Expanded owner-lock, boot-watchdog, manager-inventory, observation, client,
+  installer, MAC cleanup, and router-fake regression coverage to preserve the
+  current fail-closed contracts.
+
+New: Development-only Developer Tools
+- Added a dev-build-only Settings modal for read-only runtime diagnostics,
+  temporary MAIN recovery-cron controls, and selected router selftests with
+  correlated raw output. Stable builds and configured nodes reject this path.
+- The modal preserves an unsaved Settings draft only when returning with
+  Back to Settings; closing it discards that draft. Snapshot probes are
+  observational and report missing developer tools explicitly.
+
+New: Hardware Profile
+- Added a verified RT-BE86U hardware profile: LAN1 is a 2.5G LAN port, WAN is a
+  10G port. The ETH_PORTS assignment reflects the verified physical port
+  ordering.
+- Added a verified DSL-AX82U hardware profile: LAN1–3 map to `eth2 eth1 eth0`
+  and WAN maps to `eth3`.
+- Added a verified RT-AX68U hardware profile: LAN1–4 map to
+  `eth4 eth3 eth2 eth1` and WAN maps to `eth0`.
+- Added support for RT-AX58U_V2: LAN1–LAN4 share one VLAN-capable interface
+  and do not support per-port isolation.
+  
+Improved: VLAN safety, node policy, and offline Update
+- Managed wired VLAN ports now use one device-aware expected state with exact
+  bridge placement and Layer-2 protection checks; unsafe or unknown state
+  remains fail-closed.
+- Nodes now have an explicit AiMesh or Standalone role. AiMesh nodes inherit
+  MAIN's WAN Native transport while keeping their own reservation; existing
+  nodes retain their independent behavior until explicitly changed.
+- Node role controls activate only after a valid node address is configured;
+  empty named slots remain unconfigured and are omitted from node settings.
+- Client refresh publishes a new inventory only when every required collector
+  succeeds, retaining the last known-good list after a failed collection.
+- Update can safely install a local archive after validating its path,
+  structure, and link entries before extraction.
+
+Fixed: Fail-closed health and maintenance recovery
+- Heal now derives logical Ethernet VLAN policy independently from the physical
+  `ETH_PORTS` mapping and refuses unknown policy or placement state instead of
+  treating it as a valid empty configuration.
+- The live-test guard validates its safe staged executable path and records the
+  durable disarm/expiry transition before removing recovery scheduling.
+- Backup/Restore, Update, and standalone Recovery retain their owner locks and
+  recovery artifacts when worker reconciliation or an activated rollback fails.
+  Update also retains its journal and maintenance-quiesce marker until the
+  failed transaction is fully recovered, including when fallback hooks succeed.
+
+Fixed: Installer, hook ownership, and upgrade-lock recovery
+- Owner-aware locks now distinguish an actually absent path from a legacy or
+  malformed non-directory obstruction, preventing the service-hook lock path
+  from spinning indefinitely on pre-owner-aware regular lock files.
+- setupenable/setupdisable reconcile known stale boot-file locks before use,
+  verify hook changes, and return failure when hook removal is incomplete.
+- Standalone uninstall now delegates its authenticated maintenance owner to
+  boot-hook children, reports hook diagnostics, refuses false success when
+  hooks remain, and avoids the BusyBox xargs/basename SIGPIPE discovery path.
+- Tarball selection binds branch/version metadata to the selected archive and
+  derives hyphenated/custom branch names from the archive top-level directory.
+- Installer archive probing no longer relies on wildcard `tar -O` extraction,
+  and the offline guide documents legacy `scp -O` for routers without SFTP.
+- The full installer now accepts a validated Custom Branch source for directed
+  testing, while preserving the stable and development channel behavior.
+- Installer publication now verifies Merlin's namespaced `mervlan_page`,
+  `mervlan_state`, and `mervlan_version` metadata writes. Full uninstall
+  removes only those MerVLAN/legacy metadata keys, asks for explicit consent,
+  and offers a separate retained-backup deletion choice.
+- Controlled lifecycle automation can use `uninstall.sh full --yes
+  --delete-backups`; the ordinary full-uninstall path remains explicitly
+  interactive.
+- Full uninstall now accepts the established endpoint-bound SSH trust path for
+  legacy node settings that predate a stored node MAC; it still refuses an
+  unverified node.
+- Full uninstall now removes the complete node-local MerVLAN control plane,
+  including hooks, public assets, durable state, and selected backup storage,
+  without touching other add-on metadata.
+- Verified full uninstall now marks the remote node cleanup as node-local, so
+  NODE1 does not incorrectly repeat MAIN-owned SSH trust preflight before its
+  own hooks and runtime are removed.
+- The official first-install bootstrap now recognizes its intentionally empty
+  pre-package state while continuing to refuse partial installs or any live
+  maintenance state; the Help guide documents both online custom-branch and
+  offline archive installation sequences, including the correct Raw GitHub
+  custom-branch URL form.
+- The same strict fresh-bootstrap admission now supports an explicitly staged
+  offline tarball install, so a valid first offline installation can provide
+  its owner-lock library without weakening partial-install safeguards.
+
+Fixed: WAN Native clean-state and trunk configuration
+- MAIN ASUS/default recovery IP is optional while using a numeric WAN Native
+  VLAN. The WAN Native reservation remains required, and a return to ASUS is
+  refused before mutation when no ASUS/default recovery reservation exists.
+- Fresh settings with MAIN_ASUS_IP=none no longer block unrelated Save actions.
+- Trunk VLAN selectors now include valid VLAN IDs from the current unsaved form
+  draft so first-time configuration does not require a save/reload cycle.
+
+New: Optional per-device WAN Native tagging
+- Added a target-aware WAN Native field above the LAN-port table for Main and
+  Node 1-10. Blank uses the dimmed ASUS default; VLAN IDs 2-4094 tag the
+  existing native br0 uplink transport without changing ASUS-facing bridge
+  semantics.
+- Added `mervlan_wan.sh` as the isolated owner of native WAN transport
+  validation, migration, rollback, stale-native cleanup, and verification.
+
+Safety: Fail-closed native uplink lifecycle
+- Generic manager cleanup preserves the actual live br0 uplink VLAN member, so
+  WAN Native can converge safely across ASUS -> tagged, tagged -> tagged, and
+  tagged -> ASUS transitions without deleting the active management path.
+- ASUS mode never forces the physical WAN into br0 when ASUS did not place it
+  there. Numeric WAN Native refuses to invent a new br0-over-WAN path when no
+  existing native uplink path is present.
+- WAN Native VLAN IDs are exclusive per device: conflicts with assigned SSIDs,
+  access ports, or trunks fail before bridge mutation. Final Apply verification
+  now includes the native WAN transport after ASUS rc and trunk work settle.
+
+Maintenance: Save, node, update, and regression coverage
+- Sectioned settings persist `WAN_NATIVE_MAIN` and `WAN_NATIVE_NODE1..NODE10`
+  under `VLAN.WAN_Native`, including migration of older sectioned settings.
+- Full Sync Nodes, Update, installer verification, and Emergency Repair include
+  the new runtime helper. Added isolated WAN Native transition/rollback/node
+  selftests and BusyBox-compatible shell coverage.
+
+Fixed: Post-implementation safety and convergence corrections
+- Restored the strict public L2 guard coordinator used by manager wait paths:
+  QT, MAC Shield, and active DHCP Hold restoration share one ebtables dump and
+  propagate any child failure instead of reporting a healthy guard state.
+- Node-relevant MAIN settings Saves now leave a backend-owned durable
+  convergence obligation even if the browser disappears or publication of the
+  WebUI settings artifact fails. APMO/Hardware Probe publishes the final
+  authoritative generation; disabled automatic sync is explicitly paused,
+  while SSH trust blocks remain durable without unattended retry.
+- Reconciliation normalizes only current validated settings and current node
+  topology. Malformed metadata is quarantined under normal serialized Sync
+  ownership; removing the final node clears obsolete intent, and deferred Sync
+  work no longer reports verified completion.
+- Fresh Install, Update, Repair, and Sync Nodes now agree that every
+  `settings/lib_*.sh` library is mode 0644. Supported pre-correction installs
+  remain valid upgrade sources even though final-package validation requires
+  the new reconciliation files.
+
+Improved: Settings synchronization and operation feedback
+- The Settings modal now reports MAIN persistence separately from the durable
+  automatic node-settings synchronization, including its verified terminal
+  state after the modal is reopened. A saved Dry Run preference no longer
+  turns this settings-only control-plane transfer into a simulation; an
+  explicit CLI `--dry-run` remains a simulation.
+- Hardware Profile refresh now writes a concise operator summary to the CLI
+  log and detailed detected model/interface information to the VLAN log.
+  Client Metadata actions show continuous staged progress and safely retain
+  saved overrides for the next MAC Shield rebuild when no shield database is
+  active.
+
+Fixed: Heal timing and protected-settle efficiency
+- Busy-to-idle RC transitions now refresh interface, VLAN, and NVRAM state
+  immediately before quiet timing begins, avoiding a stale-cache delay.
+- Removed the redundant pre-settle QT reconciliation; the strict protected
+  guard remains the single reconciliation point for each settle interval.
+
+Improved: Configurable node-operation parallelism and lifecycle hardening
+- Added the MAIN-local `General.NODE_PARALLELISM` setting for bounded 1–5
+  worker concurrency. Missing legacy settings default to 2; malformed runtime
+  or persisted values resolve fail-closed to 1, while Save rejects values
+  outside the supported range and node-sync change detection ignores this
+  MAIN-local setting.
+- Sync Nodes, Execute prepare/launch/status, client collection, and MAC Shield
+  node collection/push now share the bounded node-job pool. Complete-node
+  trust preflight, MAIN-local work, and parent validation/aggregation remain
+  serial, with isolated worker artifacts and terminal results.
+- Unified timeout, missing-result, interruption, and parent-exit cleanup around
+  PID/start identity checks for wrappers and children. A pending launch claim
+  is recorded before identity lookup, closing the launch race without unsafe
+  PID-only signalling.
+- Failure-safe cleanup retains ownership metadata, worker workspaces, locks,
+  and update/backup recovery state whenever worker reconciliation is not
+  proven complete; unresolved pool state blocks replacement work and
+  publication until recovery is safe.
+
+Maintenance: Node-operation regression coverage
+- Added focused local contracts for setting resolution and Save validation,
+  bounded pool width and result lifecycle, pending-worker launch races,
+  collection deadlines and retention, MAC Shield pool isolation, parent-term
+  cleanup ordering, and temporary-workspace cleanup.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.27-dev
+
+Fixed: Audit-remediation ownership and recovery contracts
+- Required MAC Shield callers now propagate strict local ebtables enforcement
+  failures; changed, forced, and intentional-empty snapshots do not report
+  success or push to nodes before local enforcement, and malformed event-owner
+  state blocks automatic MAC-precondition healing.
+- Parent/dispatcher workers retain authenticated PID/start/nonce ownership until
+  child termination or reconciliation. Detached node cancellation is bound to
+  its apply run, and direct install/update/recovery/uninstall tree changes share
+  the authenticated maintenance exclusion.
+- Settings Save builds and validates one staged candidate before one atomic
+  persistent commit. Public-settings publication failures are surfaced as
+  partial terminal state, while the UI uses an authoritative baseline and
+  fail-closed unknown-node/settings state for Apply.
+- Boot DHCP protection records token-owned watchdog/handoff state and preserves
+  recovery state on ambiguous interruption. SSH key cleanup now returns a
+  terminal nonzero status when action-lock cleanup fails.
+
+Maintenance: Focused offline regression coverage
+- Added local contracts for strict MAC Shield propagation, canonical ownership,
+  supervised lifecycle and cancellation, transactional settings/UI authority,
+  maintenance admission, DHCP watchdog recovery, and SSH cleanup status.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.26-dev
+
+Improved: Resilient Update downloads
+- Update downloads now use a visible MerVLAN-controlled five-attempt retry
+  loop with 1, 2, 4, and 8 second delays instead of curl's opaque retry mode.
+- Each transfer writes to a temporary partial archive and is only published
+  after curl succeeds and the archive is non-empty, preventing interrupted
+  downloads from reaching extraction.
+
+Fixed: Custom branch validation could fail open
+- The Update UI now keeps Custom branch installation blocked until the exact
+  branch's `changelog.txt` is fetched and yields a valid MerVLAN version.
+- Missing branches, unreadable or malformed changelogs, GitHub errors, and
+  network failures cannot expose the Install action; validation repeats just
+  before submission so stale targets cannot bypass the WebUI gate.
+
+New: Emergency Update Repair
+- Added a standalone, manifest-driven repair command that restores validated
+  update/runtime program components from `main`, `dev`, or an advanced custom
+  branch without updating, applying configuration, or contacting nodes.
+- Repair stages and validates every download before publication, uses explicit
+  modes, preserves settings/keys/databases/backups, and rolls back a partial
+  replacement failure.
+- The Update modal can repair supported `main`/`dev` components first, waits
+  for a confirmed repair result, and only then starts the existing update.
+
+Improved: Modal loading and request lifecycle
+- SSH Key Install and Settings now open immediately with clear loading states
+  while their local configuration data is retrieved.
+- SSH key, Settings, and Trusted Devices status requests are single-flight,
+  guard against stale responses, and disable dependent controls while work is
+  in progress to prevent duplicate requests and action backlogs.
+- Opening SSH Key Install no longer submits a router SSH trust-status action;
+  Trusted Devices loads its cached or fresh status only when that tab is used.
+- Fixed a Settings-modal script parse regression that could leave the UI shell
+  visible while preventing form initialization and button handlers from loading.
+
+Improved: VLAN validation and configuration feedback
+- MerVLAN-managed VLAN entry now consistently accepts only strict decimal IDs
+  from 2 through 4094 across SSIDs, LAN ports, trunks, assignments, and
+  AP-Isolation availability.
+- Row indicators now compare the current form with an authoritative persisted
+  baseline, so pending edits, reverts, deletions, invalid rows, duplicate VLANs,
+  and Main/Node LAN tab switches report their real state.
+- Duplicate VLANs are presented as allowed-if-intentional warnings with current
+  field and row explanations instead of being described as invalid conflicts.
+- Refined action, legend, client-metadata, and relay-location tooltips; the
+  compact relay-only client badge is now `R/O` with clear distinction from `R`.
+
+Improved: Ownership, locking, and lifecycle safety
+- Unified normal process identity and nonce generation, including DHCP,
+  action-progress, action-runtime, and node-job owners, without
+  sequence-mutating command substitution or router-incompatible `stat -c`.
+- Added strict v2 generic owner publication/reclaim/release semantics with
+  authenticated parent action context, explicit terminal lock failures, and
+  fail-closed Update maintenance exclusivity.
+- Hardened DHCP Hold, standalone Recovery, and observation ownership against
+  incomplete metadata, PID reuse, interrupted cleanup, and publication or
+  release obstruction while preserving specialized phase/generation policy.
+- Verified full runtime manifests include `settings/lib_owner_lock.sh` at
+  mode 0644; Settings-only Sync remains limited to `settings.json`, and
+  developer documentation/evidence stays out of node payloads.
+- Replaced the mojibake local-manager identity error with portable ASCII and
+  retained focused BusyBox-compatible shell and router contract coverage.
+
+Security: Verified SSH host trust and node integrity
+- All router-to-node SSH actions and transfers now use the shared verified-host path with bounded, noninteractive Dropbear handling and no unconditional host-key bypass.
+- The main router keeps a durable, canonical per-node host-key trust database outside the replaceable addon tree. Trusted keys are never synchronized to nodes or exposed through public settings output.
+- Parent actions preflight the complete required node set before mutation. Unknown, changed, malformed, or unsupported host-key states fail closed instead of becoming generic successful or unknown SSH results.
+- Action and mutation ownership now records the process identity, acquisition nonce, heartbeat, and terminal state so stale markers, PID reuse, interrupted workers, and competing actions cannot release or reuse another owner's state.
+
+New: Trusted Devices and SSH verification workflow
+- Added the Trusted Devices view to the SSH modal, including trusted-node inventory, pending verification visibility, multi-node selection, explicit trust/update decisions, and revoke support.
+- SSH actions that encounter untrusted nodes now pause before mutation and show a MerVLAN verification prompt listing every affected node and its host-key fingerprint.
+- The verification prompt keeps the addon covered and inactive in the background, clearly shows that loading is paused, supports Trust node(s) and Abort, and includes a five-minute expiry countdown plus immediate manual abort.
+- Accepted decisions resume the original stored action only after the complete required node set has been rechecked. Abort, expiry, stale responses, and closed prompts cancel or clean up safely without leaving a loading screen or backend action stranded.
+
+Improved: Action liveness and SSH observability
+- SSH trust probes, enrollment, resume, revoke, and ordinary node actions now share typed progress, bounded phase budgets, isolated per-run logs, and explicit terminal results.
+- Long-running actions retain their backend ownership while the user reviews SSH trust, while the browser rejects late results and prevents overlapping polls or duplicate submissions.
+- Sync, Apply, and client refresh logs now expose the actual phase and node result rather than collapsing transport, timeout, trust, and completion failures into an ambiguous status.
+
+Fixed: BusyBox JSON parsing and APMO hardware overrides
+- Fixed nested settings reads on ASUSWRT BusyBox awk by removing the GNU awk-only capture-array form from `json_get_section2_value()`.
+- `MAP_OVERRIDE=1` is now honored during hardware probing for both MAIN and NODE1-NODE10 targets, including the correct per-device `Hardware_Override.NODE<n>` block on nodes.
+- Manual WAN mappings are treated as authoritative when an override is enabled, with a clear warning when the interface is not currently present instead of silently falling back to automatic detection.
+- APMO rejects duplicate WAN/LAN interface assignments before saving or applying and preserves target-specific override serialization during Save and Sync Nodes.
+- Hardware probing now logs the resolved override target, node identity, and whether the manual mapping was enabled, making override selection auditable on the device.
+
+Maintenance: Regression coverage for the remediation
+- Added BusyBox/POSIX APMO override contract coverage for nested MAIN/NODE1 reads, setter/getter round trips, target serialization, and duplicate-interface validation.
+- Extended focused action-progress, loading-progress, SSH-trust, shell-syntax, and router self-test coverage for the new trust, pause/resume, lock, and override contracts.
+
+Fixed: Manager observation deadlock and client inventory publication
+- The VLAN manager now releases its configuration owner lock before waiting for post-apply observation, preventing the manager/worker lock cycle that caused quiesce timeouts and blocked client refresh.
+- Local, node, and aggregate client JSON artifacts are validated before publication; invalid output preserves the last known-good inventory and uses valid error artifacts for failed sources.
+- The shared JSON validator now uses BusyBox-compatible punctuation tokenization; router-generated inventories no longer fail validation solely because of the router's awk implementation.
+- Updates now ignore only the exact dispatcher-owned global action lock while retaining the lock against every unrelated or malformed action owner.
+- Boot apply now queues observation, retires the boot shield, and only then starts the bounded observation worker, removing the boot shield/observation handoff cycle.
+- Owner-lock release removes abandoned owner temp files and restores an authenticated owner record if directory cleanup fails, preventing normal cleanup from creating ownerless lock states.
+- Install and Update now filter the payload before staging: production refs carry no dev-tools, while development refs carry only the approved router self-test and live safety guard. Existing installations are filtered in RAM before their rollback archive is measured, so obsolete developer archives no longer inflate the JFFS requirement.
+- JFFS update and backup checks use a fixed 5 MiB safety reserve; temporary preparation remains in RAM and reports the reserve explicitly.
+- Recovered pre-activation failures clear the lifecycle journal directly after quiesce recovery, avoiding a second low-space journal write that could leave maintenance state blocking heal.
+- Added regression coverage for the lock handoff, realistic nested client inventory JSON, update lock ownership, boot ordering, payload filtering, and owner-temp cleanup.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.25-dev
+
+Maintenance: Developer tools and test workspace
+- Added the portable `dev-tools/` developer bundle with architecture notes,
+  focused agent rules, local and router-capable tests, SSH/deployment guidance,
+  evidence workflow documentation, and the live-test safety helper.
+- Moved developer test drivers out of the runtime `functions/` directory while
+  preserving their development/test-branch use through Sync Nodes.
+- Development Sync Nodes copies only the approved executable router test tools;
+  documentation, agent rules, planning files, evidence, and local tests remain
+  outside the router runtime payload.
+
+New: Unified MerVLAN loading screens
+- Added a shared loading-screen controller and JSON action policies for Sync Nodes, Save Settings, client metadata, MAC Shield rebuild, SSH key generation, VLAN Apply modes, and client refresh.
+- Loading screens now support live percentage progress, readable current-stage messages, minimize/restore behavior, and a compact minimized bar between Settings and APMO.
+- VLAN Apply screens include concise notices explaining that the router and/or nodes may be momentarily unresponsive while security policies prevent VLAN leaks and WiFi restarts.
+
+Improved: Client refresh coordination
+- Manual and automatic client refreshes now use the MerVLAN loading screen, with the automatic refresh interval set to 15 minutes.
+- Boot- and service-started VLAN applies publish a shared runtime marker so page-load refreshes are skipped and the Refresh Clients button is disabled with an explanatory tooltip while an apply is active.
+- Backend lock protection prevents redundant client collection during router or node applies; apply-owned post-apply collection remains deferred and safe.
+- The ASUS loading overlay is suppressed for the MerVLAN-owned client refresh panel, and the loading policy/helper files are included in installer packaging.
+
+Improved: Consistent Apply completion
+- Local-only, Nodes-only, and Router + Nodes Apply now finish with one coordinated client-inventory refresh.
+- Apply loading screens remain active through that refresh and show the clear “Refreshing client inventory...” phase.
+- Refresh completion is generation-aware and bounded, with visible failure handling and no duplicate collection scheduling.
+
+Improved: Reliable action completion
+- APMO now waits for settings persistence and verified hardware-probe completion instead of relying on fixed delays.
+- Long-running actions keep their controls locked until confirmed completion or failure, reducing duplicate submissions and stale UI state.
+
+Improved: APMO hardware override workflow
+- APMO now shows the detected hardware model next to the selected unit, making it easier to identify the device being configured.
+- Added a Load default values action that fills the form with the detected model's supported defaults without saving them; unsupported models are reported clearly.
+- Added a transient Auto-sync Nodes option for saving node overrides, with shorter guidance explaining whether to sync immediately or later.
+- APMO remains available after saving and refreshing the hardware profile so the completed result can be reviewed without reopening the modal.
+
+Improved: Settings modal usability
+- Settings Save and Refresh for full status no longer trigger the ASUS loading overlay.
+- Improved the visibility of the full-status refresh hint and made its button more compact with a larger refresh icon.
+
+Improved: Restore status polling
+- Restore/maintenance status checks now tolerate short router startup delays without showing a false error.
+- A subdued waiting message appears only after an extended delay, while genuine timeouts still provide a clear error and retain the last polling diagnostic.
+
+Improved: Failure reporting and diagnostics
+- Apply, MAC Shield, metadata, maintenance, and service-status failures now remain visible in the loading screen and logs.
+- Polling is serialized and bounded, with clearer timeout, partial-result, and backend-unavailable reporting.
+- Logs avoid exposing full user-provided client names or other unnecessary sensitive details.
+
+Fixed: Loading-screen WebUI coordination
+- Loading overlays are scoped to the MerVLAN addon pane, hide and restore the INFO latch correctly, and remain above the SSH key modal when an SSH operation starts.
+- The loading notice is consistent between the fetched JSON policy and the HTML fallback, so the intended message is shown even before the policy file finishes loading.
+
+Security: DHCP-hold owner leases and boot watchdog hardening
+- Replaced the shared DHCP marker lifecycle with token-specific owner leases. Every boot watchdog, manager, and heal run now has its own identity, mutation phase, and explicit successor handoff instead of relying on one shared file that competing processes could clear or recreate at the wrong time.
+  This closes the boot/restart race where a VLAN client could briefly reach br0 and request a native DHCP lease while ASUS firmware is rebuilding bridges and ebtables rules.
+- Boot and recovery now stay fail-closed: a timed-out, killed, or orphaned owner records an exact failure and pending recovery state rather than silently releasing DHCP protection. PID and `/proc` start-time validation prevent a reused PID from being trusted as the original owner.
+- Exact DHCP rule reconciliation verifies one chain, one DROP rule, and one jump from both FORWARD and INPUT. Already-correct watchdog ticks are now read-only, avoiding the transient rule gap caused by repeatedly rebuilding an exact rule set.
+- Added consecutive stable-state verification before a manager may complete its handoff and remove protection. MAC Shield and quarantine rules are restored alongside DHCP protection during guarded recovery.
+- Thank you to @inventor7777 - PR #38 for identifying the boot issue that prompted this hardening work.
+
+Improved: Reliable, bounded node operations
+- Node synchronization and cluster-wide Apply preparation now use a bounded worker pool, allowing independent nodes to progress in parallel without opening an unbounded number of SSH sessions. This reduces unnecessary waiting in larger AiMesh installations while preserving a deliberate concurrency limit for router stability.
+- Each node operation has a run-specific status record, isolated logs, and an independently tracked process identity. The router waits for a definitive terminal result instead of treating a short SSH disconnect or a single missing marker check as a failed Apply.
+- Slow, interrupted, or timed-out node work is reconciled fail-closed: the worker and its active operation are verified before a slot is reused, and an exact failure result is retained for diagnosis and recovery. This prevents stale completion markers, PID reuse, and background process leftovers from being mistaken for a successful node handoff.
+- Validated terminal node-runner records and their per-run logs are retained for a bounded period, then pruned without touching live, malformed, or unverified work.
+
+Improved: Sync observability and log viewing
+- Sync now reports queued nodes immediately in the CLI log and relays new worker progress to the detailed VLAN log while preserving isolated worker writes and the two-session SSH limit.
+- The log viewer now includes copied per-worker CLI, VLAN, and command-output logs through a strict JSON index; private worker metadata and SSH temporary files are not published to the WebUI.
+- The log viewer now uses responsive dynamic viewport sizing and page scrolling on phones, keeping its controls and log panel reachable with mobile browser address bars.
+
+New: Coordinated post-apply observation
+- Added a generation-based post-apply worker that serializes MAC snapshots and client collection, defers safely while configuration is mutating, coalesces duplicate requests, and resumes pending work after a worker interruption.
+- Fresh worker processes now load the JSON, hardware-profile, and node-identity context they need, so client observation follows the same SSID assignment rules as the manager.
+- Client JSON publication is atomic: the previous readable result is retained if a refresh or rename cannot complete.
+
+Improved: Boot and observation resilience
+- Boot watchdog handoffs now use a configurable 480-second ceiling with exact completion acknowledgement. Curated nodes mark their own runtime ready without invoking the main-router-only installer path.
+- NVRAM SSID inventory and node SSH observation calls are bounded, so a slow firmware command or unavailable node cannot leave a worker stuck indefinitely.
+- Successful client collection now uses concise routine logs: `Refreshing client list started` and `Refreshing client list complete`; warnings and errors remain detailed.
+
+Maintenance: Validation and controlled recovery tooling
+- Added isolated fake-ebtables/state-machine regression coverage for owner leases, exact rules, handoffs, watchdogs, worker coalescing, PID reuse, crash recovery, and atomic publication.
+- Added a live-test guard and focused live-test support for controlled recovery testing without leaving a router or node in an unsafe intermediate state.
+- Live qualification covered repeated Apply, wireless restart, warm reboot, and cold boot cycles on the node, plus a guarded main-router boot validation with exact-rule and bridge-placement observation.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.24-dev
+
+New: Standalone emergency recovery
+- Added a self-contained recovery helper alongside persistent backups so a damaged or missing active installation can be restored without relying on its scripts.
+- Persistent backups remain safely stored in JFFS, while the convenient one-shot Undo Restore remains temporary and is naturally cleared by a reboot.
+
+Fixed: Safer update, restore, and node activation
+- Updates and restores now validate a complete replacement before switching installations, then use same-filesystem activation so the working copy is never deliberately deleted first.
+- Interrupted restores attempt to put the original installation and boot state back automatically, while preserving recovery data if automatic rollback cannot finish.
+- Node synchronization now stages and verifies each node before activation, restores the previous node copy after a failed switch, and no longer clears a node before a valid replacement is ready.
+- The main router is validated before any configured node is changed, reducing the chance that one failed operation can disrupt the full network.
+- Corrected backup creation and deletion logs so they always report the archive that was actually handled.
+- Action acknowledgement files now safely encode multiline messages so browser result parsing cannot be broken by newline or carriage-return characters.
+- Raw parent-form payload submission now stops with a clear error if its required hidden field is unavailable instead of submitting an empty or stale value.
+- The legacy custom update-ref fallback now consistently selects the newest stored value before validation.
+
+Improved: Backup integrity and recovery readiness
+- New manual backups include integrity metadata and are checked both as archives and as complete MerVLAN installations before they are published.
+- Existing backups without the new integrity metadata remain supported and still receive full content validation before restore.
+- Temporary activation trees now stay inside the backup directory, are cleaned after successful work, and are preserved for inspection when the active installation is incomplete.
+- Backup inventory refreshes also keep the emergency recovery helper current, making the recovery path easy to find when it is needed.
+
+Maintenance: Transaction and recovery safeguards
+- Update, restore, backup, deletion, node synchronization, and emergency recovery use coordinated maintenance protection to avoid overlapping operations.
+- Added bounded test hooks and stricter settings, checksum, path, space, and staged-file verification for failure and power-loss testing.
+- Advanced version metadata for the web interface, updater, backup manager, and node synchronization, and introduced the recovery helper at version 0.1.
+- Advanced version metadata for the action acknowledgement helper, parent web interface, and service-event handler after review hardening.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.23-dev
+
+New: Model-aware Ethernet display labels
+- Hardware profiles can now give individual Ethernet slots clearer names without changing their VLAN mappings, port numbering, or configuration keys.
+- Main routers and AiMesh nodes retain their own labels, and switching targets updates the visible names immediately.
+- Added an initial shared-port label for RT-BE92U hardware.
+- Invalid or missing label information safely falls back to the familiar LAN 1, LAN 2, and similar names.
+- Manual APMO mappings deliberately use generic LAN labels so model-specific descriptions cannot become misleading.
+
+Fixed: Stable form sizing and assignment layout
+- Fixed a width feedback issue that could progressively stretch the AP Isolation and Status columns.
+- SSID fields now display and enforce the full 32-character SSID limit.
+- Node Assignment now keeps all ten node choices on one line while leaving the Ethernet and lower sections stationary.
+- The INFO control now sits correctly beneath the form frame, opens smoothly, and closes immediately with the form.
+
+Fixed: Prevent boot shield from retaining DHCP hold (Thanks @inventor7777 - PR #38)
+
+Improved: Ethernet presentation and compact framing
+- Moved the router model into a compact two-line Ethernet badge, with long names shortened visually and preserved in a tooltip.
+- Ethernet labels now start from a consistent position and handle longer descriptions cleanly on both Main and Node views.
+- Added a matching outer frame around the expanded assignment view and unified the adjustable frame spacing at 5 pixels.
+- Removed the stray border from the experimental form container.
+
+Improved: Update and restore guidance
+- Reworked the help text for update channels, backups, restores, rollback, command-line options, and recovery so the common paths are easier to follow.
+- Updated the README and HELP documentation with clearer setup checklists, port-assignment guidance, troubleshooting, command references, and device-support instructions.
+
+Maintenance: Hardware metadata compatibility
+- Added backward-compatible defaults and node synchronization for Ethernet display-label metadata.
+- Advanced version metadata for the web interface, hardware probe, and node synchronization scripts.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.22-dev
+
+New: Interactive, verifiable standalone installer
+- `install.sh full` now provides one guided source, existing-installation, and
+  SSH configuration flow with latest-release resolution and a main fallback.
+- Added `install.sh full --test-run`, which exercises the real download,
+  validation, settings migration, hardware detection, runtime, and optional
+  Web UI/menu flow in isolated paths before proving cleanup and active-data
+  isolation. The old `full dev` form remains a compatibility alias.
+- Full reinstall can preserve the same settings, client databases, and SSH key
+  files as the updater, while clean installs require explicit confirmation.
+- Normal, test, tarball, boot-time, and reinstall paths now end with a verified
+  PASS/FAIL/SKIPPED result summary instead of an unconditional success line.
+- Stable resolution now tries the latest published GitHub Release, then
+  semantically selects the newest stable `vX.Y.Z` tag before using `main` as a
+  warning-level fallback. Full installs show timed phase progress and retain a
+  concise diagnostic log at `/tmp/mervlan-installer-last.log`.
+- Preserved settings are merged with one output rewrite instead of one rewrite
+  per value, eliminating the long silent pause on router storage. The optional
+  test page now derives its shell directly from the downloaded `mervlan.asp`
+  and changes only its title, height, and isolated diagnostic iframe target.
+  Test cleanup atomically removes and remounts the temporary menu entry, checks
+  the complete menu-tree digest, and tells the user to refresh the browser DOM.
+  Bind refresh no longer relies on firmware-specific `/proc/mounts` formatting
+  and repairs a stale served-menu inode even when `/tmp/menuTree.js` is clean.
+
+New: Integrated backup and transactional restore management
+- The version modal now has Update and Restore tabs. Restore lists live on-router
+  automatic/manual archives and can create, restore, delete, or delete all with
+  explicit confirmations and correlated backend completion results.
+- Added up to three tagged manual backups alongside the three automatically
+  rotated update backups. Manual backups are never silently rotated; the user
+  must delete one before creating a fourth.
+- update_mervlan.sh now provides interactive and argument-driven backup, list,
+  selected-delete, delete-all, and exact-archive restore commands for GUI/CLI
+  parity. Existing update and numeric restore entry points remain compatible.
+- Restore validates archive paths and core files before activation, stages on
+  the installation filesystem, keeps the current tree for rollback, refreshes
+  public files and hooks, honors the restored boot state, synchronizes nodes,
+  and keeps the displaced installation as one temporary Undo Restore file.
+- Multi-device restore now reads the node list from the selected backup, clears
+  stale addon files on those nodes, synchronizes the restored node runtime,
+  pushes the restored MAC Shield database/overrides, and reapplies the backed-up
+  enabled or disabled boot state on every reachable node.
+- Automatic update backups now retain the real pre-update BOOT_ENABLED value and
+  MAC Shield checkpoint instead of capturing update teardown's temporary
+  disabled/removed state.
+- Updates, backup creation, deletion, and restore now share a stale-safe
+  maintenance lock so different service-event names cannot overlap destructive
+  operations.
+- Added atomic backup_inventory.json and maintenance_result.json publication,
+  request-token correlation, independent retention pools, and strict encoded
+  service-event validation for tags and archive identifiers.
+- The Restore page now reports the full MerVLAN-managed JFFS footprint and its
+  RAM-backed /tmp plus published /www footprint. It verifies whether /tmp and
+  /www share a filesystem before combining them, avoids following public links,
+  and retains operation-specific capacity preflights with a safety reserve.
+- Added one reboot-volatile Undo Restore archive and one reboot-volatile Undo
+  Update shortcut. Restore undo no longer consumes automatic rotation; update
+  undo reuses the existing automatic pre-update archive instead of duplicating
+  it in RAM. Both actions revalidate their source and are consumed on success.
+- Selected delete/restore actions now send compact validated archive keys so
+  firmware action-name limits cannot silently drop the request. The modal also
+  unlocks if a maintenance request never starts or the modal is reopened.
+- Delete All Backups now sits beside Delete Selected and explains its persistent
+  deletion/temporary-undo scope through a themed keyboard-accessible tooltip.
+- Added a comprehensive internal reinstall mode for update, restore, and their
+  rollback paths. It rebuilds the same ASP/menu, web assets, symlinks, runtime
+  directories, missing logs, metadata, and permissions as installation while
+  preserving logs and leaving hook/node reconciliation to the transaction. A
+  reinstall-only completeness check rejects missing ASP/menu/assets, links,
+  logs, or conditional SSH-key publication instead of silently continuing.
+- Update and restore now deliberately stop main/node activity, remove the old
+  generation's template blocks, synchronize target files, always reinstall the
+  configured-node service/addon baseline, and then explicitly apply the saved
+  enabled or disabled BOOT_ENABLED state. Final reports retry mismatches once;
+  persistent main mismatches roll back and named node failures are warnings.
+- Update now offers Keep or Clear Existing Logs in the web UI and through
+  --logs=keep/--logs=clear. Clear runs only after the shared lock is acquired
+  and truncates in place before the first update audit entry, so the complete
+  new update remains available and public log links stay valid.
+- Central log maintenance now bounds every managed log to the newest 2,000
+  lines and 1 MiB by default. The existing health cron performs a cheap due
+  gate and invokes the shared helper no more than once per 24 hours; maintenance
+  also runs at the end of update, restore, and backup operations.
+- Repeated GUI updates now snapshot the retained VLAN log before submission and
+  evaluate only output appended by the current request. Old success/failure
+  lines can no longer finish a new update early; retained, cleared, and trimmed
+  log transitions are all handled.
+- The updater now uses an explicit checking/running/success/failure/detached
+  lifecycle instead of temporarily disabling its action. While installation is
+  active, target controls and Restore are visibly locked and the disabled action
+  shows a stationary Updating label with zero-to-three animated dots. Success
+  hides the live viewer and replaces the action with Refresh Now; confirmed
+  failure restores retry controls, while timeouts remain safely locked.
+- Update progress now wraps the current log entry across three visible rows.
+  Both Update and Restore dynamically remeasure and re-anchor the version modal
+  as their content changes, keeping it centered within the visible addon edges.
+- Exiting an active update now preserves the router-side operation as a detached
+  session, prevents accidental duplicate updates if the modal is reopened, and
+  directs monitoring to INFO and an F5 refresh after success. Its Stay/Exit
+  actions sit at the warning's upper-right so explanatory text can wrap beneath.
+- The log viewer now exposes only the three real addon logs: VLAN Manager, CLI
+  Output, and Boot & Startup. Removed the unused Syslog UI path, fixed immediate
+  tab loading/cache behavior, and added boot_wrap.json publication for every
+  normal or reinstall provisioning path without truncating an active boot log.
+- Restore no longer creates a horizontal scrollbar, and its modal/inventory
+  scrollbars now match the CLI and Active VLAN Clients theme. APMO now expands
+  the addon/modal naturally instead of forcing an unnecessary internal scroller.
+- The Restore modal now derives its maximum height from the visible addon panel
+  and balances its upper/lower spacing. Storage figures are right-aligned,
+  backup counts align with Check Backups, and redundant help/status copy is
+  compact enough to avoid unnecessary wrapping.
+- Full installs now use and remove an installer-owned extraction workspace.
+  Explicit download mode still retains its tarball, tarball installation keeps
+  that source archive while cleaning extraction, and caller-provided TMP_DIR is
+  no longer overwritten by the runtime directory default.
+
+Documentation:
+- Updated README.md and docs/HELP.md for the Restore tab, manual backup naming
+  and limits, CLI/argument commands, deletion warnings, rollback behavior, and
+  the automatic post-restore lifecycle, log policy/limits, comprehensive public
+  reprovisioning, template refresh ordering, and final main/node verification.
+  HELP.md now also documents every Update/Restore modal control and the new
+  log-preserving reinstall commands, ownership boundaries, and limitations.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.21-dev
+
+Fixed: GUI custom-branch and tagged-release updates not starting
+- Custom branch is now a dedicated bottom-level channel instead of a synthetic
+  entry inside the GitHub release picker. Its target is rebuilt from the live
+  branch field at click time, so stale release metadata cannot be reused.
+- Branch and tag names are encoded into a dedicated updateref_vlanmgr service
+  event and decoded/validated by service-event-handler.sh. Ref selection no
+  longer depends on custom_settings.txt being written before the event starts.
+- Update comparisons now allow installing an older dev or latest-stable branch
+  head, preserve the dev-to-stable explanation for older releases, and show the
+  same downgrade warning on every channel whenever the target version is known
+  to be older than the installed build. Custom branches participate when their
+  changelog publishes a comparable version.
+
+Documentation:
+- Updated README.md and docs/HELP.md to mirror the current addon UI and behavior,
+  including the Settings modal controls, verified save/action sequencing,
+  Apply-on-Boot status and partial-node handling, the five-minute health cron,
+  all four update channels, tagged release selection and downgrades, custom
+  branch installs, and the current manual branch/tag update commands.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.20-dev
+
+Fixed: GUI custom-branch and tagged-release updates not starting
+- Ref submissions now call the legacy MVM_exec/updatedev_vlanmgr path directly
+  from index.html. This prevents an older or stale mervlan.asp wrapper from
+  replacing the selected custom branch/tag with its main or release target.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.19-dev
+
+Maintenance: Development version metadata only
+- Advanced the index.html and changelog development version metadata from
+  v0.53.18-dev to v0.53.19-dev. No functional source behavior changed.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.18-dev
+
+Fixed: GUI custom-branch and tagged-release updates not starting
+- Ref-based GUI updates now travel through the legacy updatedev_vlanmgr event,
+  allowing older installed service-event handlers to launch the new updater.
+- update_mervlan.sh consumes vlanmgr_update_ref as a validated one-shot value,
+  then removes it so later main, dev, or CLI updates cannot inherit a stale ref.
+- Parent action rejection and deduplication are now reported immediately instead
+  of leaving the update spinner running with only a queued-action message.
+- The action acknowledgement library is optional during archive validation so
+  switching to older main/dev/tag targets that predate the library still works.
+- Stable latest, dev, custom branch, and tagged-release codeload archives are all
+  validated through the same updater target-resolution flow.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.17-dev
+
+Fixed: BOOT_ENABLED and PAUSE not loading in the UI after settings load
+- flattenStructuredSettingsPayload, expandFlatSettingsToStructured, and
+  structuredSettingsDefaultsTemplate were missing BOOT_ENABLED and PAUSE from
+  their General section mappings, so both values were silently dropped on every
+  load/save cycle. All three functions updated.
+
+Improved: Remote version detection
+- Update checks now preserve version suffixes such as "-dev" when checking branch versions.
+
+Fixed: Settings modal actions now execute in a confirmed sequence
+- Replaced fixed save/action delays with an awaitable transaction. All ordinary
+  setting changes are persisted in one request and verified against settings.json
+  before any action-owned setting is executed.
+- BOOT_ENABLED is no longer changed optimistically by the settings save. The
+  enable/disable backend action remains the authoritative owner of that value.
+- Boot enable/disable requests now carry a unique request token and publish an
+  atomic action_result.json acknowledgement. The UI accepts only a matching
+  token/action/result and reports timeout, error, or partial completion clearly.
+- The modal stays open and disables its controls while a transaction is active;
+  failures reload authoritative settings instead of presenting the requested
+  values as successfully applied.
+
+Improved: Extensible settings and action transactions
+- Modal settings are defined in one SERVICE_SETTINGS_DEFINITIONS registry. New
+  persisted toggles automatically use the shared snapshot, dirty-check,
+  validation, save, busy-state, and verification pipeline.
+- Action-backed settings use ordered transaction stages with optional dependency
+  declarations, per-action timeouts, progress text, and expected result values.
+- Added reusable settings/lib_action_ack.sh helpers and a generic
+  MVM_triggerVerified parent-page bridge so future backend actions can use the
+  same correlated acknowledgement format without adding another polling system.
+- Installer and updater manifests now deploy the new acknowledgement library with
+  the correct read-only library permissions.
+
+################ END OF CURRENT CHANGELOG
+
+mervlan v0.53.16-dev
+
+This update introduces a major overhaul to versioning, updates, and
+UI organization to make MerVLAN cleaner and more flexible.
+
+We are transitioning the main branch to a formal release structure
+(`v[number]` for stable, `v[number]-dev` for dev). This allows the new
+UI updater to handle seamless upgrading, downgrading, and cross-branch
+switching. Additionally, to drastically de-clutter the main interface,
+most on/off settings have been consolidated into a centralized "Settings"
+modal. This includes a new "Pause Event Reactions" feature to temporarily
+suppress automatic router network rebuilds while changing options.
+
+New: Settings modal
+- Replaced the "Enable experimental features" checkbox and the three separate
+  Enable/Disable/Service Status buttons with a single "Settings" button that
+  opens a modal with toggle switches for all service and behavior options.
+- Toggles in the modal: Apply on Boot, Pause Event Reactions, Experimental
+  Features, STP, Dry Run, and Enable Native SSID (ENS).
+- Modal always fetches fresh settings on open so values are never stale.
+- Apply button is disabled until a change is made; queues settings save first,
+  then service actions (boot enable/disable) in the correct order.
+- Refresh button that pulls service status and shows it during the current session.
+  The current status is built by mervlan_boot.sh and is stored in the tmpfs web directory
+  /www/user/mervlan/tmp/results/service_status.json.
+
+New: Pause Event Reactions
+- New PAUSE flag in settings.json (General section, default "off").
+- When enabled via the Settings modal, service-event-handler.sh suppresses all
+  router-triggered rebuilds (wifi/eth changes, etc.) while letting UI button
+  actions pass through normally. Useful when making multiple settings changes
+  without triggering a rebuild on each one.
+- mervlan_boot_wrap.sh automatically clears a stale PAUSE flag on boot so a
+  forgotten pause never survives a reboot.
+- Settings button shows an amber indicator dot when pause is active.
+
+Fixed: settings.json symlink — persistent and public copies no longer diverge
+- install.sh now creates /www/user/mervlan/settings/settings.json as a symlink
+  to the JFFS-persistent /jffs/addons/mervlan/settings/settings.json instead of
+  a copy. Single source of truth: any write through either path hits the same
+  file, and the symlink is recreated on every boot since /www is tmpfs.
+
+Improved: Apply VLAN - detected nodes modal
+- The modal is now centered to the addon and has been reworked to look better.
+  The buttons and the modal are smaller and the names and descriptions has
+  been improved. All functions are identical to before.
+
+Improved: UI section naming
+- "General Settings" renamed to "Preset Configuration".
+- "Controls" renamed to "MerVLAN Deployment".
+- STP, Dry Run, and ENS selects moved from the Preset Configuration panel into
+  the Settings modal; panel now contains only Save/Load/Clear buttons.
+
+New: Release-based update system
+- The update modal now fetches available releases directly from GitHub and
+  shows a dropdown with up to 5 recent versions to choose from (tag + date).
+  This is called "Stable (releases)"
+- Fallback option if Github API has reached the API limit. This option is only
+  able to pull the latest release but does not use Github API.
+  This is called "Stable (latest only)"
+- Changelog for the selected release can be expanded and collapsed inline
+  with a "Show Changelog" / "Hide Changelog" toggle.
+- Downgrade warning is shown when selecting a version older than what is
+  currently installed, with an "Install anyway" option.
+- Switching between dev and stable at the same version number is now
+  detected and offered as a "Switch to Stable" or "Switch to Dev" action
+  instead of being blocked as "already installed".
+- The dev channel version check is unchanged; it still reads from the
+  dev branch changelog, but also gained the changelog viewer.
+- Added a "Refresh Now" button that appears after a successful update so
+  the browser can be reloaded to pick up the new UI.
+- The update modal now asks for confirmation before closing if an update
+  is actively in progress, preventing accidental cancellation.
+
+New: Custom branch install (developer option)
+- A "Custom branch (dev only)..." entry at the bottom of the release
+  dropdown lets developers install directly from any branch by name
+  (e.g. dev-test1). Clearly marked as not a normal update path.
+- The branch is verified against GitHub before the install is triggered.
+  If the branch does not exist, an error is shown immediately without
+  starting the update process.
+
+Improved: Update feedback and reliability
+- The update spinner now stops automatically on failure (detects error
+  patterns in the update log) instead of running indefinitely.
+- A 5-minute safety timeout stops the spinner if neither success nor
+  failure is detected, and directs the user to the CLI log.
+- Fixed the mechanism used to pass the selected release ref from the UI
+  to the update script on the router, resolving a bug where the update
+  never actually started after clicking "Update now" on a release.
+
+service-event-handler.sh
+- New updaterelease_vlanmgr action handles release and custom branch
+  updates. Reads the target ref written by the UI and validates it
+  before invoking update_mervlan.sh.
+
+update_mervlan.sh
+- No changes. All existing CLI usage (main, dev, refs/tags/vX.Y.Z,
+  refs/heads/branch) continues to work exactly as before.
+
+################ END OF CURRENT CHANGELOG
+
 mervlan v0.53.15
 
 Fixed: RT-AX86S name badge showing "RT-AX86U" in the UI (hw_probe.sh)
@@ -2491,3 +3550,41 @@ Updated index.html buttons to send actions through the unified queue, added moda
 
 # mervlan.asp
 # Restored action_mode="apply" and built policy-controlled wrappers in mervlan.asp, including sandboxed skip-refresh handling and the shared MVM_trigger pathway.
+
+# MerVLAN Changelog Template
+
+mervlan v0.xx.xx-dev
+
+===[ RELEASE INFORMATION ]==============================
+
+
+
+===[ MERGED PULL REQUESTS ]=============================
+
+
+
+===[ PERFORMANCE IMPROVEMENTS ]=========================
+
+
+
+===[ ADDED ]============================================
+
+
+
+===[ IMPROVED ]=========================================
+
+
+
+===[ FIXED ]============================================
+
+
+
+===[ DOCUMENTATION ]====================================
+
+
+
+===[ NOTES ]============================================
+
+
+
+################ END OF CURRENT CHANGELOG

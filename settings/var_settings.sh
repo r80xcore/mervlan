@@ -10,7 +10,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: var_settings.sh || version="0.52"                     #
+#              - File: var_settings.sh || version="0.72.2"                  #
 # ============================================================================ #
 # - Purpose:    Define folder paths and environment variables used             #
 #               throughout the MerVLAN addon.                                  #
@@ -18,6 +18,32 @@
 [ -n "${VAR_SETTINGS_LOADED:-}" ] && return 0 2>/dev/null
 # Only set if not already set (allows override for testing)
 : "${MERV_BASE:?MERV_BASE must be set before sourcing folder_settings.sh}"
+
+# Durable security/action state.  These roots deliberately live outside the
+# versioned release tree and outside the browser-facing public symlink.  Test
+# harnesses may override them with a path beneath their private self-test
+# directory; the consuming libraries validate that boundary before writing.
+: "${MERV_STATE_ROOT:=/jffs/addons/mervlan_state}"
+: "${MERV_SSH_TRUST_ROOT:=$MERV_STATE_ROOT/ssh_trust}"
+: "${MERV_SSH_TRUST_FILE:=$MERV_SSH_TRUST_ROOT/known_hosts.v1}"
+: "${MERV_SSH_TRUST_PENDING_ROOT:=$MERV_SSH_TRUST_ROOT/pending}"
+: "${MERV_SSH_TRUST_REQUESTS_ROOT:=$MERV_SSH_TRUST_ROOT/requests}"
+: "${MERV_SSH_TRUST_STAGING_ROOT:=$MERV_SSH_TRUST_ROOT/staging}"
+: "${MERV_SSH_TRUST_QUARANTINE_ROOT:=$MERV_SSH_TRUST_ROOT/quarantine}"
+: "${MERV_SSH_TRUST_LOCK_PATH:=$MERV_SSH_TRUST_ROOT/state.lock}"
+: "${MERV_UPDATE_CONSUMED_FILE:=$MERV_STATE_ROOT/update_refs.consumed}"
+# Update lifecycle state is a small durable journal, not a backup archive. It
+# lets boot distinguish an interrupted update from a normal reboot without
+# copying any source tree onto the router outside the addon's real backup
+# mechanism.
+: "${MERV_UPDATE_JOURNAL:=$MERV_STATE_ROOT/update.journal}"
+: "${MERV_UPDATE_QUIESCE_FILE:=$MERV_STATE_ROOT/update.quiesce}"
+: "${MERV_SETTINGS_RECONCILE_FILE:=$MERV_STATE_ROOT/settings_reconcile.state}"
+: "${MERV_UPDATE_NODE_RETRY_MAX_SEC:=300}"
+: "${MERV_UPDATE_NODE_RETRY_INTERVAL_SEC:=15}"
+: "${MERV_UPDATE_QUIESCE_WAIT_SEC:=180}"
+: "${MERV_NODE_RECONCILE_FILE:=$MERV_STATE_ROOT/node_reconcile.pending}"
+: "${MERV_NODE_RECONCILE_DELAY_SEC:=300}"
 
 # ---- merv: portable `command -v` replacement ----
 # merv_has <name> : true if <name> exists as function/builtin/external
@@ -50,6 +76,9 @@ readonly FLAGDIR="$MERV_BASE/flags"
 readonly PUBLIC_MERV_BASE="/www/user/mervlan"
 readonly PUBLIC_SETTINGS_DIR="${PUBLIC_MERV_BASE}/settings"
 readonly PUBLIC_SETTINGS_FILE="${PUBLIC_SETTINGS_DIR}/settings.json"
+# Development-only, MAIN-local MAC Shield override.  This is deliberately a
+# volatile public-web tmpfs path rather than a setting or durable runtime file.
+: "${MERV_MAC_SHIELD_DEBUG_FLAG:=/tmp/var/wwwext/mervlan/tmp/mac_shield_off}"
 readonly LOCKDIR="$TMPDIR/locks"
 readonly RESULTDIR="$TMPDIR/results"
 readonly CHANGES="$TMPDIR/results/vlan_changes"
@@ -88,6 +117,24 @@ readonly COLLECTDIR="$TMPDIR/client_collection"
 : "${MERV_QT_CHAIN:=MERV_QT}"                 # L2 quarantine chain (VLAN VAPs in br0)
 : "${MERV_DHCP_HOLD_CHAIN:=MERV_DHCP_HOLD}"   # critical-section DHCP kill switch
 
+# DHCP-hold protocol foundation. Production state has one fixed root. Tests may
+# override it only when MERV_DHCP_HOLD_TEST_MODE=1 and the replacement resolves
+# beneath /tmp/mervlan_tmp/selftest.<run-id>; lib_mervqt.sh validates that
+# boundary before performing any state mutation.
+: "${MERV_DHCP_HOLD_STATE_ROOT:=$LOCKDIR/dhcp_hold}"
+: "${MERV_DHCP_HOLD_LEGACY_MARKER:=$LOCKDIR/merv_dhcp_hold.active}"
+: "${MERV_DHCP_HOLD_TEST_MODE:=0}"
+: "${MERV_DHCP_HOLD_TEST_ROOT:=}"
+: "${MERV_DHCP_HOLD_EBTABLES:=}"
+: "${MERV_DHCP_HOLD_PROC_ROOT:=/proc}"
+: "${MERV_DHCP_HOLD_FAULT_POINT:=}"
+
+# Live-test guard state is intentionally outside the SSH session. ASUSWRT's
+# persistent `cru` scheduler invokes the guard until it is explicitly disarmed
+# or its deadline fires.
+: "${MERV_LIVE_TEST_GUARD_ROOT:=$TMPDIR/live_test_guard}"
+: "${MERV_LIVE_TEST_GUARD_CRON_NAME:=MerVLANLiveTestGuard}"
+
 # Stale-lock reclaim threshold for mervlan_manager.lock. A crashed/killed
 # manager leaves its lock directory behind; without age-based reclaim every
 # subsequent heal and MERV_MAC recovery would skip forever. 420s (7 min) is
@@ -112,6 +159,47 @@ readonly COLLECTDIR="$TMPDIR/client_collection"
 : "${MERV_SYNC_LOCK_STALE_SEC:=60}"
 : "${MERV_MAC_REFRESH_LOCK_STALE_SEC:=60}"
 
+# Bounded node-operation controls.  The persisted General.NODE_PARALLELISM
+# setting is resolved by lib_node_jobs.sh at each pool invocation.  Keep this
+# optional environment value as an explicit runtime override seam; an absent
+# legacy setting resolves to two and malformed runtime input fails closed to
+# one.  Do not materialize the default here, or it would mask settings.json.
+: "${MERV_NODE_PARALLELISM:=}"
+: "${MERV_NODE_PREPARE_MAX_SEC:=180}"
+: "${MERV_NODE_LAUNCH_MAX_SEC:=180}"
+: "${MERV_NODE_SYNC_MAX_SEC:=720}"
+: "${MERV_NODE_COMPLETION_MAX_SEC:=600}"
+: "${MERV_MAIN_MANAGER_MAX_SEC:=600}"
+: "${MERV_NODE_MARKER_POLL_SEC:=5}"
+: "${MERV_EXEC_NODES_LOCK_STALE_SEC:=900}"
+: "${MERV_NODE_STATUS_RETENTION_SEC:=86400}"
+: "${MERV_NODE_STATUS_ROOT:=$RESULTDIR/node_runs}"
+
+# MerVLAN web loading progress is transient task state. It is deliberately
+# separate from persistent settings.json and is published to the UI by the
+# installer through the public tmp/progress symlink.
+: "${MERV_PROGRESS_ROOT:=$TMPDIR/progress}"
+: "${MERV_PROGRESS_RETENTION_SEC:=3600}"
+: "${MERV_PROGRESS_STALE_SEC:=900}"
+: "${MERV_PROGRESS_MAX_FILES:=64}"
+: "${MERV_PROGRESS_QUARANTINE_MAX_FILES:=16}"
+
+# SSH trust/capability policy.  A live client must prove it can use a pinned
+# host key before an ordinary command or stream is allowed.  The probe adapter
+# is deliberately narrow: it captures Dropbear's exact first-contact key in a
+# disposable HOME, requests -N, and is killed as soon as the key is written.
+# Ordinary SSH calls never inherit its one-time -y behavior.
+: "${MERV_SSH_CONNECT_TIMEOUT:=10}"
+: "${MERV_SSH_TRUST_TTL_SEC:=31536000}"
+: "${MERV_SSH_TRUST_PENDING_TTL_SEC:=300}"
+: "${MERV_SSH_TRUST_RETENTION_SEC:=86400}"
+: "${MERV_SSH_TRUST_MAX_PENDING:=64}"
+: "${MERV_SSH_TRUST_MAX_STAGING:=64}"
+: "${MERV_SSH_TRUST_MAX_QUARANTINE:=64}"
+: "${MERV_SSH_TRUST_MAX_RECORDS:=64}"
+: "${MERV_SSH_HOSTKEY_PROBE_CMD:=$FUNCDIR/ssh_hostkey_probe.sh}"
+: "${MERV_SSH_CAPABILITY_PROVEN:=1}"
+
 # Stale-lock reclaim threshold for the unified mac_snapshot.lock. This single
 # lock serializes every MAC snapshot path — the cron tick (heal_event.sh), the
 # post-apply async snapshot (mervlan_manager.sh) and the manual MAC Refresh
@@ -124,11 +212,17 @@ readonly COLLECTDIR="$TMPDIR/client_collection"
 : "${MERV_MAC_SNAPSHOT_LOCK_STALE_SEC:=120}"
 
 # Maximum lifetime of the boot-time DHCP shield watchdog spawned by
-# mervlan_boot_wrap.sh shield. Hard ceiling — when this elapses the shield
-# tears down even if the manager never cleared its marker. Start conservative
-# (120s) so a failed boot apply doesn't keep DHCP blocked for 10 minutes while
-# debugging; raise once the boot path is proven stable.
-: "${MERV_BOOT_SHIELD_MAX_SEC:=120}"
+# mervlan_boot_wrap.sh shield. Real cold-boot qualification measured about
+# 242s from watchdog start through verified manager completion on ASUS
+# firmware, so 360s leaves practical boot-storm margin. Token-owned watchdogs
+# remain fail-closed at this ceiling if no verified successor completes.
+: "${MERV_BOOT_SHIELD_MAX_SEC:=480}"
+: "${MERV_BOOT_SHIELD_READY_SEC:=10}"
+: "${MERV_HEAL_HANDOFF_ACK_SEC:=10}"
+: "${MERV_DHCP_SETTLE_STABLE_SEC:=3}"
+: "${MERV_DHCP_SETTLE_MAX_SEC:=60}"
+: "${MERV_DHCP_SETTLE_BOOT_MAX_SEC:=150}"
+: "${MERV_DHCP_SETTLE_TICK_CMD:=sleep 1}"
 
 # Scripts & Configs
 readonly BOOT_SCRIPT="$FUNCDIR/mervlan_boot.sh"
