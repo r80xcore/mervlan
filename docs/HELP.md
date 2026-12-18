@@ -85,12 +85,13 @@ MerVLAN adds VLAN configuration to Asuswrt-Merlin APs and can manage one device 
 
  <br>
 
-### Older Asuswrt-Merlin Firmware
+### Older Asuswrt-Merlin Firmware & Older MerVLAN Builds
 
-This release includes maintenance and runtime fixes for older BusyBox builds.
-Standalone Emergency Repair followed by Update to v0.53.29-dev was tested
-on a ZenWiFi XT8 from a clean `main` installation without configured NODEs. Check the [supported device list](#10-device-support)
-and the command requirements for the procedure you plan to use. Firmware, hardware
+MerVLAN includes maintenance and runtime fixes for older BusyBox builds.
+If you are updating from an older or incompatible MerVLAN build (prior to v0.53.29),
+use [standalone Emergency Repair followed by ordinary Update](#emergency-repair-followed-by-ordinary-update)
+on MAIN. Check the [supported device list](#10-device-support)
+and the command requirements for the procedure you plan to use, as firmware, hardware,
 and installed versions can affect compatibility. For SSH file transfers from
 a newer computer to a router without SFTP, use legacy SCP mode (`scp -O`).
 
@@ -773,12 +774,12 @@ Repair preserves protected user settings and data. By itself it does not run App
 If Repair fails, ordinary Update does not start. If Repair succeeds but Update subsequently fails, ordinary Update's rollback is based on the repaired installation. Repair and Update are separate commitments, not one all-or-nothing transaction. A power loss between them does not automatically resume Update.
 
 > [!TIP]
-> To migrate an older or incompatible installation to v0.53.29-dev, follow [standalone Emergency Repair followed by ordinary Update](#emergency-repair-followed-by-ordinary-update). For an ordinary update from a compatible installation, leave Repair mode OFF. If Recovery is already required, settle it before attempting another Update or Repair.
+> To update an older or incompatible installation to v0.53.30 or above, follow [standalone Emergency Repair followed by ordinary Update](#emergency-repair-followed-by-ordinary-update). Downgrading to a version older than v0.53.30 is not recommended because compatibility cannot be guaranteed. For an ordinary update from a compatible installation, leave Repair mode OFF. If Recovery is already required, settle it before attempting another Update or Repair.
 
 ### Updating Through the Web UI
 
 1. Open the version window and select **Update**.
-2. Choose **Development (dev)** for v0.53.29-dev.
+2. Choose **Stable (releases)** or **Stable (latest only)** for `main`, or **Development (dev)** to test `dev`.
 3. Choose **OFF**, **Adaptive**, or **Full** under **Repair mode**. Leave **Clear existing logs** unchecked to keep history, or check it to start with a clean history of the new operation.
 4. Click <kbd>Check for updates</kbd>. For **Stable (releases)**, choose the desired tagged release. For **Custom branch**, enter the branch name (up to 40 characters) and use <kbd>Check branch</kbd> if needed; the branch is also checked automatically.
 5. Review the version comparison and any downgrade warning. Use <kbd>Show Changelog</kbd> where available. Adaptive and Full can also run against a compatible same-version target.
@@ -887,7 +888,24 @@ These commands are useful when working over SSH on the main router. Most users d
 
 #### Install
 
-For a first online install of v0.53.29-dev, SSH into MAIN and run:
+For a first online install, SSH into MAIN and run:
+
+```sh
+(
+BRANCH=main
+BASE=/jffs/addons/mervlan
+
+mkdir -p "$BASE" &&
+/usr/sbin/curl -fsL --retry 3 --connect-timeout 15 \
+    "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/$BRANCH/install.sh" \
+    -o "$BASE/install.sh" &&
+chmod 0755 "$BASE/install.sh" &&
+/bin/sh "$BASE/install.sh" full
+)
+```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
 
 ```sh
 (
@@ -903,17 +921,16 @@ chmod 0755 "$BASE/install.sh" &&
 )
 ```
 
-Select **Development branch** in the guided installer. `BRANCH` in the command
-selects where to download the installer script. The wizard separately selects
-the MerVLAN package, and its default choice is **Latest stable release**.
+</details>
+
+Leave **Latest stable release** selected (the default) in the guided installer
+for `main`, or select **Development branch** if installing `dev`. `BRANCH` in
+the command selects where to download the installer script, and the wizard
+separately selects the MerVLAN package.
 
 For a directed test, set `BRANCH` to the supplied branch name and select
 **Custom branch (advanced)** in the wizard. Enter the same name when prompted.
 Use a trusted branch with a compatible installer and complete package.
-
-For the older stable version, follow the installation instructions on
-[`main`](https://github.com/r80xcore/mervlan/tree/main) until both branches
-share compatible installer generations.
 
 | Command | What it does |
 | --- | --- |
@@ -929,23 +946,41 @@ If test mode creates the temporary Web UI page, refresh any already-open Merlin 
 #### Install from a Local Tarball
 
 This installation method is useful when the router cannot access GitHub or you
-deliberately want an offline installation. Download the `dev` branch archive
-for v0.53.29-dev. For a directed test, substitute the supplied compatible
-branch name in the download URL. Use a trusted archive and a staging directory
-free of files from a previous attempt. Run each numbered step individually.
-Replace `admin@192.0.2.1` with your actual SSH username and MAIN IP address.
+deliberately want an offline installation. Download the `main` branch archive
+(or expand the `dev` section below for development builds). For a directed test,
+substitute the supplied compatible branch name in the download URL. Use a
+trusted archive and a staging directory free of files from a previous attempt.
+Run each numbered step individually. Replace `admin@192.0.2.1` with your actual
+SSH username and MAIN IP address.
 
 1. **On a Windows PC in PowerShell**, download the branch archive:
 
    ```powershell
-   Invoke-WebRequest -Uri "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/dev" -OutFile "$HOME\Downloads\mervlan-local.tar.gz"
+   Invoke-WebRequest -Uri "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/main" -OutFile "$HOME\Downloads\mervlan-local.tar.gz"
    ```
 
    **On Linux or macOS**, download the same archive:
 
    ```sh
+   curl -fL --retry 3 "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/main" -o "$HOME/Downloads/mervlan-local.tar.gz"
+   ```
+
+   <details>
+   <summary>Switch to <code>dev</code> branch</summary>
+
+   **Windows PowerShell:**
+
+   ```powershell
+   Invoke-WebRequest -Uri "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/dev" -OutFile "$HOME\Downloads\mervlan-local.tar.gz"
+   ```
+
+   **Linux or macOS:**
+
+   ```sh
    curl -fL --retry 3 "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/dev" -o "$HOME/Downloads/mervlan-local.tar.gz"
    ```
+
+   </details>
 
 2. **On the computer**, create a temporary staging directory on MAIN:
 
@@ -989,9 +1024,19 @@ Replace `admin@192.0.2.1` with your actual SSH username and MAIN IP address.
    staged when prompted:
 
    ```sh
+   SOURCE_DIR=/tmp/mervlan_staging/mervlan-main
+   TMP_DIR=/tmp/mervlan_staging /bin/sh "$SOURCE_DIR/install.sh" tarball
+   ```
+
+   <details>
+   <summary>Switch to <code>dev</code> branch</summary>
+
+   ```sh
    SOURCE_DIR=/tmp/mervlan_staging/mervlan-dev
    TMP_DIR=/tmp/mervlan_staging /bin/sh "$SOURCE_DIR/install.sh" tarball
    ```
+
+   </details>
 
 7. **Optional cleanup:** delete the staged tarball and extracted files. They
    are cleared at reboot, but deleting them now frees RAM:
@@ -1049,9 +1094,22 @@ The cleaner asks you to confirm destructive cleanup on the current device. It ke
 
 #### Update
 
-The examples explicitly select `dev` for v0.53.29-dev. The updater defaults to `main` when no source is supplied. For directed testing, set `BRANCH` to the supplied compatible source.
+The examples select `main` (the default). Expand the `dev` section below each block to update from the development branch, or set `BRANCH` to the supplied compatible source for directed testing.
 
 ##### Ordinary Update (Repair OFF)
+
+```sh
+(
+BRANCH=main
+LOGS=keep
+
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+    update "$BRANCH" --logs="$LOGS"
+)
+```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
 
 ```sh
 (
@@ -1063,9 +1121,25 @@ LOGS=keep
 )
 ```
 
+</details>
+
 `LOGS=keep` retains history (default); `LOGS=clear` clears old history at the safe maintenance boundary. OFF is the default when no `--repair` option is supplied. Omitting `--repair` runs the updater directly. To migrate an older or incompatible installation, use the independent emergency path below.
 
 ##### Integrated Repair + Update
+
+```sh
+(
+BRANCH=main
+REPAIR=adaptive
+LOGS=keep
+
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+    update "$BRANCH" --repair="$REPAIR" --logs="$LOGS"
+)
+```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
 
 ```sh
 (
@@ -1077,6 +1151,8 @@ LOGS=keep
     update "$BRANCH" --repair="$REPAIR" --logs="$LOGS"
 )
 ```
+
+</details>
 
 | Option | Supported values |
 | --- | --- |
@@ -1090,6 +1166,20 @@ If the installed updater is damaged but the Manager, its libraries and Repair bo
 
 ```sh
 (
+BRANCH=main
+REPAIR=adaptive
+LOGS=keep
+
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan_manager.sh \
+    update "$BRANCH" --repair="$REPAIR" --logs="$LOGS"
+)
+```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
+
+```sh
+(
 BRANCH=dev
 REPAIR=adaptive
 LOGS=keep
@@ -1099,14 +1189,18 @@ LOGS=keep
 )
 ```
 
+</details>
+
 If those components are missing or damaged, use [Emergency Update Repair](#emergency-update-repair) instead. Standalone Repair does not require the installed Manager or updater to work.
 
 ##### Source selectors and short commands
 
 | Command or source | What it does |
 | --- | --- |
+| `sh functions/update_mervlan.sh main` | Ordinary Update from `main`. |
+| `sh functions/update_mervlan.sh update main --logs=clear` | Ordinary Update from `main` with fresh logs. |
 | `sh functions/update_mervlan.sh dev` | Ordinary Update from `dev`. |
-| `sh functions/update_mervlan.sh update dev --logs=clear` | Ordinary Update from `dev` with fresh logs. |
+| `BRANCH=refs/heads/main` | Explicit `main` branch source for the blocks above. |
 | `BRANCH=refs/heads/dev` | Explicit development branch source for the blocks above. |
 | `BRANCH=refs/heads/dev-test1` | Example custom branch selector. Substitute the branch supplied by the maintainer. |
 | `BRANCH=refs/tags/vX.Y.Z` | A tagged release. Replace `vX.Y.Z` with the actual tag. |
@@ -1133,22 +1227,39 @@ Update transaction, including backup, validation, rollback, and configured
 node synchronization. For a new or offline installation, use
 [Install from a Local Tarball](#install-from-a-local-tarball) instead.
 
-Download the `dev` branch archive for v0.53.29-dev. For a directed test,
-substitute the supplied compatible branch name in the download URL. Run each
-numbered step individually. Replace `admin@192.0.2.1` with your actual SSH
-username and MAIN IP address.
+Download the `main` branch archive (or expand the `dev` section below for
+development builds). For a directed test, substitute the supplied compatible
+branch name in the download URL. Run each numbered step individually. Replace
+`admin@192.0.2.1` with your actual SSH username and MAIN IP address.
 
 1. **On a Windows PC in PowerShell**, download the branch archive:
 
    ```powershell
-   Invoke-WebRequest -Uri "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/dev" -OutFile "$HOME\Downloads\mervlan-local.tar.gz"
+   Invoke-WebRequest -Uri "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/main" -OutFile "$HOME\Downloads\mervlan-local.tar.gz"
    ```
 
    **On Linux or macOS**, download the same archive:
 
    ```sh
+   curl -fL --retry 3 "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/main" -o "$HOME/Downloads/mervlan-local.tar.gz"
+   ```
+
+   <details>
+   <summary>Switch to <code>dev</code> branch</summary>
+
+   **Windows PowerShell:**
+
+   ```powershell
+   Invoke-WebRequest -Uri "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/dev" -OutFile "$HOME\Downloads\mervlan-local.tar.gz"
+   ```
+
+   **Linux or macOS:**
+
+   ```sh
    curl -fL --retry 3 "https://codeload.github.com/r80xcore/mervlan/tar.gz/refs/heads/dev" -o "$HOME/Downloads/mervlan-local.tar.gz"
    ```
+
+   </details>
 
 2. **On the computer**, create a temporary staging directory on MAIN:
 
@@ -1207,11 +1318,38 @@ Use standalone Emergency Repair if Update components are missing, damaged, or an
 Repair does not source installed MerVLAN libraries, overwrite protected settings or databases, or run Update, Apply, Sync, Uninstall, restart services, or reboot. It restores the required program and static files, not the complete release. Run ordinary Update afterward to complete the upgrade.
 
 > [!IMPORTANT]
-> Set `BRANCH` to a trusted source containing the intended Repair engine. The examples use `dev` for v0.53.29-dev. Legacy compatibility varies by installation and firmware. Repair refuses incompatible sources, unsafe runtime state and unresolved transactions. If refused, retain the diagnostics and resolve the reported problem before retrying.
+> Set `BRANCH` to a trusted source containing the intended Repair engine. The examples use `main` (expand the `dev` section below for development builds). Legacy compatibility varies by installation and firmware. Repair refuses incompatible sources, unsafe runtime state and unresolved transactions. If refused, retain the diagnostics and resolve the reported problem before retrying.
 
 ##### Standalone Repair
 
 Paste the entire block into the MAIN router's SSH terminal. Change only the options at the beginning. `FULL=0` is Adaptive; `FULL=1` is Full.
+
+```sh
+(
+BRANCH=main
+FULL=0
+
+D=/tmp/mervlan-bootstrap.$(date +%s).$$
+(umask 077; mkdir "$D") &&
+{
+    (
+        curl -fsSL --proto '=https' --proto-redir '=https' \
+            --connect-timeout 5 --max-time 30 --max-filesize 1048576 \
+            -o - "https://raw.githubusercontent.com/r80xcore/mervlan/$BRANCH/functions/update_mervlan_repair.sh"
+        printf '%s\n' "$?" >"$D/status"
+    ) | head -c 1048577 >"$D/repair.sh"
+} &&
+[ "$(cat "$D/status" 2>/dev/null)" = 0 ] &&
+[ -f "$D/repair.sh" ] && [ ! -L "$D/repair.sh" ] &&
+[ -s "$D/repair.sh" ] &&
+[ "$(wc -c <"$D/repair.sh")" -le 1048576 ] &&
+chmod 700 "$D/repair.sh" &&
+FULL="$FULL" /bin/sh "$D/repair.sh" "$BRANCH"
+)
+```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
 
 ```sh
 (
@@ -1237,9 +1375,41 @@ FULL="$FULL" /bin/sh "$D/repair.sh" "$BRANCH"
 )
 ```
 
+</details>
+
 ##### Emergency Repair followed by ordinary Update
 
 Use this block on MAIN to migrate an older or incompatible installation. It restores the Update components and immediately runs an ordinary Update. The final command runs only if Repair succeeds; it deliberately does not pass a `--repair` selector or depend on the Update Manager.
+
+```sh
+(
+BRANCH=main
+FULL=0
+LOGS=keep
+
+D=/tmp/mervlan-bootstrap.$(date +%s).$$
+(umask 077; mkdir "$D") &&
+{
+    (
+        curl -fsSL --proto '=https' --proto-redir '=https' \
+            --connect-timeout 5 --max-time 30 --max-filesize 1048576 \
+            -o - "https://raw.githubusercontent.com/r80xcore/mervlan/$BRANCH/functions/update_mervlan_repair.sh"
+        printf '%s\n' "$?" >"$D/status"
+    ) | head -c 1048577 >"$D/repair.sh"
+} &&
+[ "$(cat "$D/status" 2>/dev/null)" = 0 ] &&
+[ -f "$D/repair.sh" ] && [ ! -L "$D/repair.sh" ] &&
+[ -s "$D/repair.sh" ] &&
+[ "$(wc -c <"$D/repair.sh")" -le 1048576 ] &&
+chmod 700 "$D/repair.sh" &&
+FULL="$FULL" /bin/sh "$D/repair.sh" "$BRANCH" &&
+/bin/sh /jffs/addons/mervlan/functions/update_mervlan.sh \
+    update "$BRANCH" --logs="$LOGS"
+)
+```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
 
 ```sh
 (
@@ -1267,6 +1437,8 @@ FULL="$FULL" /bin/sh "$D/repair.sh" "$BRANCH" &&
     update "$BRANCH" --logs="$LOGS"
 )
 ```
+
+</details>
 
 Use `LOGS=keep` for troubleshooting. Standalone Repair and ordinary Update run as separate operations and each resolves the source independently. Standalone Repair reports directly to SSH, and `LOGS=clear` applies only to the subsequent ordinary Update's logs. Save the SSH output if Repair fails. If the branch moves between these commands, the Update may select a newer snapshot; use the same full commit SHA for both when exact source consistency is required. A bare commit SHA uses the runtime-only Update payload policy, without developer tools.
 
@@ -1514,8 +1686,17 @@ The interactive mapper identifies the physical LAN-port order and prepares a Git
 2. Run the mapper over SSH:
 
    ```sh
+   mkdir -p /tmp/mervlan_tmp && /usr/sbin/curl -fsL --retry 3 "https://raw.githubusercontent.com/r80xcore/mervlan/main/functions/device_support_mapper.sh" -o "/tmp/mervlan_tmp/device_support_mapper.sh" && chmod 0755 /tmp/mervlan_tmp/device_support_mapper.sh && sh /tmp/mervlan_tmp/device_support_mapper.sh
+   ```
+
+   <details>
+   <summary>Switch to <code>dev</code> branch</summary>
+
+   ```sh
    mkdir -p /tmp/mervlan_tmp && /usr/sbin/curl -fsL --retry 3 "https://raw.githubusercontent.com/r80xcore/mervlan/dev/functions/device_support_mapper.sh" -o "/tmp/mervlan_tmp/device_support_mapper.sh" && chmod 0755 /tmp/mervlan_tmp/device_support_mapper.sh && sh /tmp/mervlan_tmp/device_support_mapper.sh
    ```
+
+   </details>
 
 3. Follow the prompts for each physical LAN port.
 4. Submit the pre-filled GitHub issue link produced at the end.
@@ -1566,10 +1747,10 @@ Before posting, run through these:
 
 To contribute code or test a temporary branch, see [Branches, Releases and Contributions](../README.md#branches-releases-and-contributions). Device profiles and bug reports can be submitted through the links above.
 
-For how the addon works, start with `dev-tools/docs/README.md`. If you are
-using an AI coding agent, tell it to read and start from `dev-tools/RULES.md`.
-That is the portable entry point for project rules, developer guidance,
-testing, and deployment constraints.
+For how the addon works, start with `dev-tools/docs/README.md` on the `dev`
+branch. If you are using an AI coding agent, tell it to read and start from
+`dev-tools/RULES.md` (on `dev`). That is the portable entry point for project
+rules, developer guidance, testing, and deployment constraints.
 
 ---
 

@@ -5,7 +5,7 @@
 #
 
 > [!IMPORTANT]
-> To migrate an older or incompatible installation to v0.53.29-dev, use [standalone Emergency Repair followed by ordinary Update](docs/HELP.md#emergency-repair-followed-by-ordinary-update) on MAIN with `dev` as the target. Older WebUI updaters may be incompatible with this release.
+> To update an older or incompatible installation to v0.53.29 or above, use [standalone Emergency Repair followed by ordinary Update](docs/HELP.md#emergency-repair-followed-by-ordinary-update) on MAIN with `main` as the target. Older WebUI updaters may be incompatible with this release.
 
 MerVLAN is an addon for Asuswrt‑Merlin that adds a **graphical VLAN manager directly inside the stock Asus/Merlin web UI**.
 
@@ -125,14 +125,28 @@ See [Getting Started](docs/HELP.md#1-getting-started-with-mervlan) for supported
 
 <h2 id="install">Install <sub><sup><a href="#index">. . . [back to index]</a></sup></sub></h2>
 
-> [!NOTE]
-> These installation instructions target the current development version. To install the older public beta, follow the installation instructions on the [`main` branch](https://github.com/r80xcore/mervlan/tree/main). Until both branches use the same installer generation, their installation procedures may differ.
-
 Only install if you are comfortable with **beta software** and have a way to recover (including factory reset) if something goes wrong.
 
 Before installing, skim the [MerVLAN Help Guide](docs/HELP.md), especially the topology and requirements sections.
 
 SSH into the AP and run this command. The addon will be placed under **LAN → MerVLAN** in the GUI:
+
+```sh
+(
+BRANCH=main
+BASE=/jffs/addons/mervlan
+
+mkdir -p "$BASE" &&
+/usr/sbin/curl -fsL --retry 3 --connect-timeout 15 \
+    "https://raw.githubusercontent.com/r80xcore/mervlan/refs/heads/$BRANCH/install.sh" \
+    -o "$BASE/install.sh" &&
+chmod 0755 "$BASE/install.sh" &&
+/bin/sh "$BASE/install.sh" full
+)
+```
+
+<details>
+<summary>Switch to <code>dev</code> branch</summary>
 
 ```sh
 (
@@ -148,6 +162,8 @@ chmod 0755 "$BASE/install.sh" &&
 )
 ```
 
+</details>
+
 Need an offline or locally staged installation archive instead? Follow the
 [local-tarball installation flow](docs/HELP.md#install-from-a-local-tarball).
 For an already-installed addon, use the separate
@@ -156,11 +172,11 @@ installer.
 
 The guided installer lets you:
 
-- Choose a package source. Select **Development branch** for this release. The command's `BRANCH` selects where to download the installer script, and the wizard independently selects the package to install.
+- Choose a package source. Leave **Latest stable release** selected (the default) for this release, or select **Development branch** to test `dev`. The command's `BRANCH` selects where to download the installer script, and the wizard independently selects the package to install.
 - Review the SSH username and port used for nodes.
 - Preserve an existing MerVLAN configuration or perform a clean installation.
 
-For directed pre-release testing, change `BRANCH=dev` in the installation command to the requested branch name. Select **Custom branch (advanced)** in the installer and enter the same branch name when prompted. Custom branches must contain a compatible MerVLAN installer and support files.
+For directed pre-release testing, change `BRANCH=main` in the installation command to the requested branch name. Select **Custom branch (advanced)** in the installer and enter the same branch name when prompted. Custom branches must contain a compatible MerVLAN installer and support files.
 
 For installer test mode and other manual installation options, see [Install, Reinstall, and Uninstall Commands](docs/HELP.md#install-reinstall-and-uninstall-commands).
 
@@ -207,13 +223,13 @@ MerVLAN includes built-in update, backup, restore, and temporary undo tools. Ope
 
 The **Update** tab can install a tagged release, the current `main` or `dev` version, or a custom test branch. It compares the selected version with your current installation, warns before a downgrade, and shows the changelog when one is available.
 
-Choose **Development (dev)** for v0.53.29-dev. **OFF** runs ordinary Update and is the default Repair mode. **Adaptive** first replaces missing or mismatched files in the Repair manifest. **Full** replaces the entire manifest set. Integrated Repair + Update requires compatible installed components and uses the same validated source snapshot for both stages.
+Choose **Stable (releases)** or **Stable (latest only)** for `main`, or **Development (dev)** to test `dev`. **OFF** runs ordinary Update and is the default Repair mode. **Adaptive** first replaces missing or mismatched files in the Repair manifest. **Full** replaces the entire manifest set. Integrated Repair + Update requires compatible installed components and uses the same validated source snapshot for both stages.
 
 Update preserves settings, SSH keys, stored data, and manual backups. It keeps existing logs by default and creates an automatic backup before activation. MAIN is updated and verified first, then configured NODEs are synchronized. NODE failures are reported separately after MAIN succeeds.
 
 For older or incompatible installations, use [standalone Emergency Repair followed by ordinary Update](docs/HELP.md#emergency-repair-followed-by-ordinary-update). Repair restores the files needed to run Update. These are two operations that resolve their source separately.
 
-For an offline update, stage a complete `dev` archive and follow the [local-tarball update procedure](docs/HELP.md#update-from-a-local-tarball).
+For an offline update, stage a complete `main` (or `dev`) archive and follow the [local-tarball update procedure](docs/HELP.md#update-from-a-local-tarball).
 
 ### Backup and Restore
 
@@ -305,10 +321,10 @@ Contributors should normally:
 4. Ensure that emergency fixes made against `main` are also merged or cherry-picked back into `dev`.
 5. For complex or higher-risk work that needs isolated testing, request a temporary custom branch from the maintainer.
 
-For how the addon works, start with `dev-tools/docs/README.md`. If you are
-using an AI coding agent, tell it to read and start from `dev-tools/RULES.md`.
-That is the portable entry point for project rules, developer guidance,
-testing, and deployment constraints.
+For how the addon works, start with `dev-tools/docs/README.md` on the `dev`
+branch. If you are using an AI coding agent, tell it to read and start from
+`dev-tools/RULES.md` (on `dev`). That is the portable entry point for project
+rules, developer guidance, testing, and deployment constraints.
 
 When a development version is ready for public beta, `dev` is merged into `main` and published as a tagged GitHub pre-release.
 
