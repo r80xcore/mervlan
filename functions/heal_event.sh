@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.81"                     #
+#                  - File: heal_event.sh || version="0.82"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -283,6 +283,27 @@ any_vlan_configured() {
 # Ensure locks directory exists for all lock/cooldown files
 mkdir -p "$LOCKDIR" 2>/dev/null
 
+# Pre-lock deferral: avoid flashing vlan_event.lock into obs_config_observable
+# while execute_nodes is active, and avoid the vlan_event.lock vs
+# observation/worker.lock inversion on periodic cron ticks. Real service events
+# still proceed to the authoritative post-lock checks and observation wait.
+if type merv_owner_lock_state >/dev/null 2>&1; then
+  case "$(merv_owner_lock_state "$LOCKDIR/execute_nodes.lock")" in
+    live|incomplete-grace)
+      info -c vlan "Heal: skipping [${1:-initial}] because execute_nodes is active"
+      exit 0
+      ;;
+  esac
+  if [ "$#" -eq 1 ] && [ "$1" = cron ]; then
+    case "$(merv_owner_lock_state "$LOCKDIR/observation/worker.lock")" in
+      live|incomplete-grace)
+        info -c vlan "Heal: deferring [cron] because observation worker is active"
+        exit 0
+        ;;
+    esac
+  fi
+fi
+
 # Hard mutex via the shared lock primitive (lib_owner_lock.sh). This is the same
 # implementation the manager uses: atomic mkdir plus a complete process
 # identity record. Non-blocking (max_wait_iters=0): heal skips on contention
@@ -401,7 +422,7 @@ else
   exit 1
 fi
 case "$_mgr_state" in
-  live|unknown)
+  live|incomplete-grace|unknown)
     type merv_dhcp_handoff_coalesce >/dev/null 2>&1 &&
       merv_dhcp_handoff_coalesce heal manager manager-active >/dev/null 2>&1 || :
     info -c vlan "Heal: skipping [${1:-initial}] because mervlan_manager is active (${_mgr_state})"
@@ -415,6 +436,27 @@ case "$_mgr_state" in
     ;;
   *)
     error -c vlan "Heal: invalid manager lock state '${_mgr_state}'; refusing to run"
+    exit 1
+    ;;
+esac
+
+# Defer throughout multi-node orchestration (Phases 1-4, including nodes-only
+# and post-apply observation after local mervlan_manager.lock is released).
+EXEC_NODES_LOCK="$LOCKDIR/execute_nodes.lock"
+_exec_nodes_state=$(merv_owner_lock_state "$EXEC_NODES_LOCK")
+case "$_exec_nodes_state" in
+  live|incomplete-grace|unknown)
+    info -c vlan "Heal: skipping [${1:-initial}] because execute_nodes is active (${_exec_nodes_state})"
+    exit 0
+    ;;
+  dead|reused)
+    warn -c vlan "Heal: execute_nodes.lock has a dead owner; continuing without deleting it"
+    ;;
+  absent)
+    :
+    ;;
+  *)
+    error -c vlan "Heal: invalid execute_nodes lock state '${_exec_nodes_state}'; refusing to run"
     exit 1
     ;;
 esac
@@ -1653,8 +1695,14 @@ if ! type merv_owner_lock_state >/dev/null 2>&1; then
   exit 1
 fi
 case "$(merv_owner_lock_state "$MANAGER_LOCK")" in
-  live|unknown)
+  live|incomplete-grace|unknown)
     info -c vlan "Heal: skipping [$EVENT_LABEL] because mervlan_manager is active or its owner is unknown"
+    exit 0
+    ;;
+esac
+case "$(merv_owner_lock_state "${EXEC_NODES_LOCK:-$LOCKDIR/execute_nodes.lock}")" in
+  live|incomplete-grace|unknown)
+    info -c vlan "Heal: skipping [$EVENT_LABEL] because execute_nodes is active or its owner is unknown"
     exit 0
     ;;
 esac

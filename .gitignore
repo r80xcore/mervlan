@@ -75,3 +75,7 @@ functions/wireless_backhaul.sh
 
 # Python test caches
 .pytest_cache/
+
+# Main branch exclusions
+AGENTS.md
+dev-tools/

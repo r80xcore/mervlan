@@ -1,6 +1,6 @@
 #!/bin/sh
 # ============================================================================
-# - File: post_apply_worker.sh || version="0.12"
+# - File: post_apply_worker.sh || version="0.13"
 # - Purpose: Serialize and coalesce post-apply MAC snapshots/client collection.
 # ============================================================================
 : "${MERV_BASE:=/jffs/addons/mervlan}"
@@ -399,7 +399,10 @@ obs_collection_run() {
 
 obs_complete_generation() {
   _ocg_kind="$1" _ocg_generation="$2"
-  obs_lock_acquire "$OBS_REQUEST_LOCK" 5 || return 2
+  if ! obs_lock_acquire "$OBS_REQUEST_LOCK" 5; then
+    obs_log warn "could not acquire request lock to complete $_ocg_kind generation $_ocg_generation"
+    return 2
+  fi
   _ocg_nonce="$OBS_LOCK_NONCE"
   obs_state_load
   case "$_ocg_kind" in
@@ -415,7 +418,13 @@ obs_complete_generation() {
   esac
   obs_state_write "$OBS_SR" "$OBS_SC" "$OBS_CR" "$OBS_CC"
   _ocg_rc=$?
-  obs_lock_release "$OBS_REQUEST_LOCK" "$_ocg_nonce" || return 2
+  if [ "$_ocg_rc" -ne 0 ]; then
+    obs_log warn "could not write observation state for $_ocg_kind generation $_ocg_generation (rc=$_ocg_rc)"
+  fi
+  if ! obs_lock_release "$OBS_REQUEST_LOCK" "$_ocg_nonce"; then
+    obs_log warn "could not release request lock after completing $_ocg_kind generation $_ocg_generation"
+    return 2
+  fi
   return "$_ocg_rc"
 }
 
@@ -824,7 +833,10 @@ obs_wait_settled() {
   _ows_worker=$(merv_owner_lock_state "$OBS_WORKER_LOCK" 2>/dev/null || printf 'unknown')
   case "$_ows_worker" in
     live|incomplete-grace) return 74 ;;
-    incomplete-expired|incomplete-unknown|malformed|unknown) return 2 ;;
+    incomplete-expired|incomplete-unknown|malformed|unknown)
+      obs_log warn "observation worker lock is unsettled ($_ows_worker)"
+      return 2
+      ;;
   esac
   if obs_worker_result_read; then
     if [ "$_ows_worker" = absent ] && [ "$OBS_WR_SC" -ge "$_ows_snapshot" ] &&
@@ -836,6 +848,7 @@ obs_wait_settled() {
     return 0
   fi
   # Data was published, but no settled result covers the requested range.
+  obs_log warn "observation settlement incomplete (worker=$_ows_worker target=$_ows_snapshot/$_ows_collection settled=${OBS_WR_SC:-none}/${OBS_WR_CC:-none} status=${OBS_WR_STATUS:-none})"
   return 2
 }
 
@@ -866,7 +879,10 @@ obs_run_wait() {
       _orw_read_nonce="$OBS_LOCK_NONCE"
       obs_wait_settled "$_orw_snapshot_target" "$_orw_collection_target" "$_orw_rc"
       _orw_settled_rc=$?
-      obs_lock_release "$OBS_REQUEST_LOCK" "$_orw_read_nonce" || return 2
+      if ! obs_lock_release "$OBS_REQUEST_LOCK" "$_orw_read_nonce"; then
+        obs_log warn "could not release request lock after settlement check"
+        return 2
+      fi
       [ "$_orw_settled_rc" -eq 74 ] || return "$_orw_settled_rc"
     fi
     # Do not interrupt a snapshot or collection that has already started,

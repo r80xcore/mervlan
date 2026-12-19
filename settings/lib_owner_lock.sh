@@ -349,10 +349,23 @@ merv_owner_lock_mutate() {
   local guard="$1.mutation" wait="$2" rc=0
   shift 2
   if ! mkdir "$guard" 2>/dev/null; then
-    [ ! -L "$guard" ] && [ -d "$guard" ] || return 1
-    [ "$wait" = 1 ] || return 3
-    sleep 1
-    mkdir "$guard" 2>/dev/null || return 1
+    # A contender can release the guard between mkdir and inspection. Retry
+    # once when the guard is authoritatively absent rather than misclassifying
+    # a transient concurrent release as a hard obstruction.
+    if merv_owner_lock_absent_authoritative "$guard"; then
+      if ! mkdir "$guard" 2>/dev/null; then
+        { [ ! -L "$guard" ] && [ -d "$guard" ]; } ||
+          merv_owner_lock_absent_authoritative "$guard" || return 1
+        [ "$wait" = 1 ] || return 3
+        sleep 1
+        mkdir "$guard" 2>/dev/null || return 1
+      fi
+    else
+      [ ! -L "$guard" ] && [ -d "$guard" ] || return 1
+      [ "$wait" = 1 ] || return 3
+      sleep 1
+      mkdir "$guard" 2>/dev/null || return 1
+    fi
   fi
   "$@" || rc=$?
   rmdir "$guard" 2>/dev/null || return 1
