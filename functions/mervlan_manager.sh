@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.15"                #
+#             - File: mervlan_manager.sh || version="0.72.16"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -533,11 +533,12 @@ acquire_script_lock() {
   fi
   while :; do
     _action_rc=0
-    merv_action_lock_enter "$ACTION_LOCK_PATH" || _action_rc=$?
+    merv_action_lock_enter "$ACTION_LOCK_PATH" "${MERV_MANAGER_MODE:-normal}" || _action_rc=$?
     [ "$_action_rc" -eq 0 ] && break
     if [ "${MERV_MANAGER_MODE:-normal}" = "boot" ] &&
        [ "$_action_rc" -eq 3 ] &&
-       [ "${MERV_ACTION_LOCK_LAST_FAILURE:-}" = "action-lock-busy" ] &&
+       { [ "${MERV_ACTION_LOCK_LAST_FAILURE:-}" = action-lock-busy ] ||
+         [ "${MERV_ACTION_LOCK_LAST_FAILURE:-}" = action-mutation-busy ]; } &&
        [ "$_action_elapsed" -lt "$_action_max" ]; then
       if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
          merv_update_mutation_blocked; then
@@ -545,7 +546,7 @@ acquire_script_lock() {
         exit 75
       fi
       if [ "$_action_logged" -eq 0 ]; then
-        info -c cli,vlan "Boot manager waiting for global action lock (timeout=${_action_max}s)"
+        info -c cli,vlan "Boot manager waiting for global action lock (timeout=${_action_max}s, reason=$MERV_ACTION_LOCK_LAST_FAILURE)"
         _action_logged=1
       fi
       sleep "$_action_poll" || exit 75
@@ -557,7 +558,7 @@ acquire_script_lock() {
       fi
       continue
     fi
-    error -c cli,vlan "Could not acquire global action lock; aborting"
+    error -c cli,vlan "Could not acquire global action lock; aborting (mode=${MERV_MANAGER_MODE:-normal}, rc=$_action_rc, reason=${MERV_ACTION_LOCK_LAST_FAILURE:-unknown}, waited=${_action_elapsed}s)"
     exit 75
   done
   ACTION_LOCK_MODE="${MERV_ACTION_LOCK_MODE:-none}"

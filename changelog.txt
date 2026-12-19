@@ -2,7 +2,8 @@ mervlan v0.53.30-main
 
 ===[ IMPORTANT ]========================================
 
-Given the extensive improvements to the update and recovery systems, users should use the [Update and Emergency Repair instructions](https://github.com/r80xcore/mervlan/blob/main/docs/HELP.md#emergency-repair-followed-by-ordinary-update), if updating from a version older than v0.53.29-dev.
+Given the extensive improvements to the update and recovery systems, users should use the [Update and Emergency Repair instructions] if updating from a version older than v0.53.29-dev.
+https://github.com/r80xcore/mervlan/blob/main/docs/HELP.md#emergency-repair-followed-by-ordinary-update
 
 ===[ RELEASE INFORMATION ]==============================
 
@@ -24,6 +25,7 @@ The changes listed below are additional fixes and improvements introduced since 
 
 > Operational Safety, Concurrency and Reliability (PR #64)
   - Serialize Restore and Undo against Apply and Sync, retire stale boot requests, and retain DHCP Hold when failsafe publication fails.
+  - Retry boot VLAN setup within the existing wait limit when cron is finishing its action lock release. Log the reason and wait time if the manager cannot acquire the lock.
   - Retry cron registration after long boot Apply runs and preserve Heal cadence when log trimming fails.
   - Authenticate node runner startup and cancellation, and prevent cancellation from overwriting a terminal result.
   - Scope MAC Shield reset flags to each snapshot and report cleanup failures for MAC Refresh, both collectors, Heal, metadata, and Save.

@@ -647,8 +647,8 @@ merv_owner_lock_state() {
   fi
 }
 
-# merv_owner_lock_acquire <lock-dir> [legacy-stale-sec] [max-retries] [label]
-#
+# merv_owner_lock_acquire <lock-dir> [legacy-stale-sec] [max-retries] [label] [mode]
+# Boot admission can request rc=3 for a busy mutation guard at zero retries.
 # The second parameter is retained for caller compatibility only.  Complete
 # owners are assessed by process identity, never age.  max-retries bounds waits
 # for a live owner or a verified in-progress publication.
@@ -673,7 +673,11 @@ merv_owner_lock_acquire() {
     if merv_owner_lock_mutate "$_mola_lock" 0 _merv_owner_lock_acquire_locked; then
       return 0
     else
-      case "$?" in 2|3) ;; *) return 1 ;; esac
+      case "$?" in
+        2) ;;
+        3) if [ "$_mola_max" = 0 ] && [ "${5:-}" = boot ]; then return 3; fi ;;
+        *) return 1 ;;
+      esac
     fi
     [ "$_mola_attempt" -lt "$_mola_max" ] || return 1
     sleep 2

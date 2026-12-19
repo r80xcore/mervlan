@@ -92,7 +92,7 @@ merv_action_lock_enter() {
   _mal_try=0
   while :; do
     _mal_rc=0
-    merv_owner_lock_acquire "$_mal_lock" 0 0 mervlan_action >/dev/null 2>&1 || _mal_rc=$?
+    merv_owner_lock_acquire "$_mal_lock" 0 0 mervlan_action "$_mal_requested_mode" >/dev/null 2>&1 || _mal_rc=$?
     if [ "$_mal_rc" -eq 0 ]; then
       MERV_ACTION_LOCK_MODE=self
       MERV_ACTION_LOCK_NONCE="${MERV_LOCK_NONCE:-}"
@@ -121,6 +121,12 @@ merv_action_lock_enter() {
         if [ "$_mal_try" -eq 0 ]; then
           _mal_try=1
           continue
+        fi
+        # Release removes the owner directory before dropping its guard.
+        # Only a confirmed guard collision merits a bounded boot retry.
+        if [ "$_mal_requested_mode" = boot ] && [ "$_mal_rc" -eq 3 ]; then
+          MERV_ACTION_LOCK_LAST_FAILURE=action-mutation-busy
+          return 3
         fi
         MERV_ACTION_LOCK_LAST_FAILURE=action-lock-owner-unknown
         return 4
