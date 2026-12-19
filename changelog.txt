@@ -30,7 +30,12 @@ The changes listed below are additional fixes and improvements introduced since 
   - Correct GT-BE98 LAN5/LAN6 labels and boot error acknowledgements.
   - Constrain progress paths, including the emergency Repair fallback.
 
+> Boot Protection and WebUI Recovery
+  - Arm DHCP Hold during early boot for wired-only access VLANs on MAIN and NODEs, even before hardware discovery. Treat uncertain Ethernet policy conservatively.
+  - If the boot shield fails to start on MAIN, attempt to restore the WebUI when maintenance and watchdog checks allow it. Keep the VLAN Manager stopped and preserve the shield failure status.
+
 > Automatic Healing and Post-Apply Observation
+  - Schedule one VLAN recheck 90 seconds after a wireless, LAN or network restart event if multi-node Apply or nodes-only execution blocks immediate healing. If MerVLAN is still busy, periodic Heal remains the fallback.
   - Defer Heal throughout multi-node Apply runs (`execute_nodes.lock`) and defer periodic Heal cron ticks before acquiring `vlan_event.lock` while an observation worker is active, preventing cron ticks from colliding with Phase 4 observation or standalone post-apply refreshes.
   - Fixed a concurrent-release race in owner-lock mutation guards where a contender releasing its `.mutation` guard between `mkdir` and inspection could trigger a false hard failure (`rc=2`) instead of retrying.
   - Added warning logs on observation request-lock and settlement `rc=2` failure paths for clearer diagnostics.

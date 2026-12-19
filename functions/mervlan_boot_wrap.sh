@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#          - File: mervlan_boot_wrap.sh || version="0.72.15"                 #
+#          - File: mervlan_boot_wrap.sh || version="0.72.16"                 #
 # ============================================================================ #
 # - Purpose:    Boot-time wrapper that gates install/manager/cron execution.   #
 #               All ordering and flag logic lives here — core scripts are      #
@@ -1352,8 +1352,13 @@ _mode_shield() {
   [ "${DRY_RUN:-no}" != yes ] || return 0
   type ebtables >/dev/null 2>&1 || return 0
   type merv_dhcp_hold_acquire >/dev/null 2>&1 || return 1
-  type merv_boot_shield_lan_configured >/dev/null 2>&1 &&
-    merv_boot_shield_lan_configured "$SETTINGS_FILE" || return 0
+  local _shield_policy_rc=0
+  merv_boot_shield_lan_configured "$SETTINGS_FILE" || _shield_policy_rc=$?
+  case "$_shield_policy_rc" in
+    0) ;;
+    1) return 0 ;;
+    *) warn -c boot,vlan "Shield: VLAN policy unknown; arming DHCP protection" ;;
+  esac
   mkdir -p "$LOCKDIR" 2>/dev/null || return 1
   _merv_boot_watchdog_transient_lock_enter || return 1
   info -c boot,vlan "Shield: transient publication lock acquired (pid=$$)"
@@ -1578,6 +1583,13 @@ _mode_install() {
         ;;
     esac
   fi
+  if [ "${1:-}" = shield-failed ]; then
+    # Recovery belongs exclusively to the normal install hook below.
+    _is_update_or_safe_boot_active && return 75
+    [ "$(json_get_scalar IS_NODE "$SETTINGS_FILE")" = 0 ] &&
+      [ "$(json_get_scalar NODE_ID "$SETTINGS_FILE")" = none ] &&
+      [ "$(json_get_flag BOOT_ENABLED 0 "$SETTINGS_FILE")" = 1 ] || return 75
+  fi
   if _is_node_runtime; then
     info -c boot "Node runtime detected — installer bootstrap is not required"
     _write_flag
@@ -1585,6 +1597,7 @@ _mode_install() {
   fi
 
   if type merv_update_journal_requires_safe_boot >/dev/null 2>&1 && merv_update_journal_requires_safe_boot; then
+    [ "${1:-}" != shield-failed ] || return 75
     if [ -f "$LOCKDIR/mervlan_maintenance.lock" ] && type merv_lock_state >/dev/null 2>&1 &&
        [ "$(merv_lock_state "$LOCKDIR/mervlan_maintenance.lock" 2>/dev/null)" = active ]; then
       warn -c boot "Incomplete Update state detected while the Update owner is still active; deferring recovery"
@@ -1637,12 +1650,14 @@ _mode_install() {
     _boot_enabled=$(json_get_flag BOOT_ENABLED 1 "${SETTINGS_FILE:-$MERV_BASE/settings/settings.json}" 2>/dev/null)
   fi
 
-  if [ "$_boot_enabled" = "1" ]; then
+  if [ "${1:-}" = shield-failed ]; then
+    warn -c boot "Shield startup failed; restoring WebUI without starting Manager"
+  elif [ "$_boot_enabled" = "1" ]; then
     info -c boot "Boot enabled — deferring installation projection to boot manager"
     return 0
+  else
+    info -c boot "Boot disabled — running install.sh reinstall projection"
   fi
-
-  info -c boot "Boot disabled — running install.sh reinstall projection"
   if "$MERV_BASE/install.sh" reinstall >> "$LOG_chan_boot" 2>&1; then
     info -c boot "install.sh reinstall completed successfully (rc=0)"
     _write_flag
@@ -1652,6 +1667,23 @@ _mode_install() {
     warn -c boot "install.sh reinstall returned non-zero (rc=$_inst_rc) — flag NOT written"
     return "$_inst_rc"
   fi
+}
+
+# A separate wrapper process owns the existing publication lock. Never
+# compete with a live watchdog or clean up uncertain boot evidence here.
+_boot_install_after_shield_failure() {
+  local _base="$LOCKDIR/merv_boot_shield" _rc=75
+  local _watchdog_transient_lock="$LOCKDIR/merv_boot_shield.transient.lock"
+  _is_update_or_safe_boot_active && return 75
+  _merv_boot_watchdog_transient_lock_enter || return 75
+  if _merv_boot_watchdog_classify_publication "$_base.active" "$_base.pid" \
+       "$_base.pid.start" "$_base.handoff" "$_base.ready" &&
+     [ "$MERV_BOOT_WATCHDOG_CLASS" = absent ]; then
+    _rc=0
+    _mode_install shield-failed || _rc=$?
+  fi
+  _merv_boot_watchdog_transient_lock_leave || return 1
+  return "$_rc"
 }
 
 # ============================================================================ #
@@ -1991,6 +2023,12 @@ case "$1" in
     ;;
   shield)
     _mode_shield || _wrap_rc=$?
+    if [ "$_wrap_rc" -eq 1 ]; then
+      "$0" shield-failed-install </dev/null >/dev/null 2>&1 &
+    fi
+    ;;
+  shield-failed-install)
+    _boot_install_after_shield_failure || _wrap_rc=$?
     ;;
   shield-watchdog)
     _mode_shield_watchdog "$@" || _wrap_rc=$?

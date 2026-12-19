@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.82"                     #
+#                  - File: heal_event.sh || version="0.83"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -283,13 +283,38 @@ any_vlan_configured() {
 # Ensure locks directory exists for all lock/cooldown files
 mkdir -p "$LOCKDIR" 2>/dev/null
 
+# Reuse the wireless safety-net check when orchestration blocks a restart.
+# Only original events qualify, so a busy deferred check falls back to cron.
+heal_schedule_recheck() {
+  case "${1:-}" in
+    restart_wireless*|wireless*|restart_wl*|wl_restart|wl_start|\
+    wl*_restart|wl*_start|wl*_down|wl*_up) ;;
+    restart_lan*|lan_restart|lan_start|restart_net*|net_restart|net_start)
+      [ "${2:-}" = orchestration ] || return 0
+      ;;
+    *) return 0 ;;
+  esac
+
+  info -c vlan "Heal: scheduling deferred recheck in 90s for [$1]"
+  (
+    trap - EXIT INT TERM
+    sleep 90 || exit 0
+    type merv_owner_lock_state >/dev/null 2>&1 || exit 0
+    case "$(merv_owner_lock_state "$LOCKDIR/mervlan_manager.lock")" in
+      live|incomplete-grace|unknown) exit 0 ;;
+    esac
+    sh "$MERV_BASE/functions/heal_event.sh" "deferred_$1"
+  ) </dev/null >/dev/null 2>&1 &
+}
+
 # Pre-lock deferral: avoid flashing vlan_event.lock into obs_config_observable
 # while execute_nodes is active, and avoid the vlan_event.lock vs
-# observation/worker.lock inversion on periodic cron ticks. Real service events
-# still proceed to the authoritative post-lock checks and observation wait.
+# observation/worker.lock inversion on periodic cron ticks. Observation alone
+# does not suppress real service events.
 if type merv_owner_lock_state >/dev/null 2>&1; then
   case "$(merv_owner_lock_state "$LOCKDIR/execute_nodes.lock")" in
     live|incomplete-grace)
+      heal_schedule_recheck "${1:-}" orchestration
       info -c vlan "Heal: skipping [${1:-initial}] because execute_nodes is active"
       exit 0
       ;;
@@ -446,6 +471,7 @@ EXEC_NODES_LOCK="$LOCKDIR/execute_nodes.lock"
 _exec_nodes_state=$(merv_owner_lock_state "$EXEC_NODES_LOCK")
 case "$_exec_nodes_state" in
   live|incomplete-grace|unknown)
+    heal_schedule_recheck "${1:-}" orchestration
     info -c vlan "Heal: skipping [${1:-initial}] because execute_nodes is active (${_exec_nodes_state})"
     exit 0
     ;;
@@ -1702,6 +1728,7 @@ case "$(merv_owner_lock_state "$MANAGER_LOCK")" in
 esac
 case "$(merv_owner_lock_state "${EXEC_NODES_LOCK:-$LOCKDIR/execute_nodes.lock}")" in
   live|incomplete-grace|unknown)
+    heal_schedule_recheck "$EVENT" orchestration
     info -c vlan "Heal: skipping [$EVENT_LABEL] because execute_nodes is active or its owner is unknown"
     exit 0
     ;;
@@ -2124,30 +2151,8 @@ if should_heal_event "$EVENT"; then
   # A paused event kept its protection window, then retired its unmutated lease.
   [ "$heal_paused" != on ] || exit 0
 
-  # Fix 3 — Deferred safety-net recheck for wireless events.
-  # Firmware rc can yield mid-restart, satisfying wait_for_rc_quiet, then
-  # resume and dump wl interfaces back into br0 after the monitoring window
-  # closes. Schedule a one-shot follow-up check ~90s later so MerVLAN always
-  # gets the final word regardless of firmware behaviour.
-  # The cooldown in heal_allowed prevents a double-apply if healing already
-  # ran during the primary window.
-  case "$EVENT" in
-    restart_wireless*|wireless*|restart_wl*|wl_restart|wl_start|\
-    wl*_restart|wl*_start|wl*_down|wl*_up)
-      info -c vlan "Heal: scheduling deferred recheck in 90s for [$EVENT_LABEL]"
-      (
-        sleep 90
-        # Skip if manager is genuinely running (concurrent apply in progress).
-        # Use the stale-safe helper so a crashed manager's leftover lock does
-        # not suppress the deferred recheck; the child heal re-checks anyway.
-        type merv_owner_lock_state >/dev/null 2>&1 || exit 0
-        case "$(merv_owner_lock_state "$MANAGER_LOCK")" in
-          live|unknown) exit 0 ;;
-        esac
-        sh "$MERV_BASE/functions/heal_event.sh" "deferred_${EVENT}"
-      ) >/dev/null 2>&1 &
-      ;;
-  esac
+  # Firmware can resume wireless changes after the initial quiet window.
+  heal_schedule_recheck "$EVENT"
   # Service monitoring currently disabled (uncommitted check_services call)
   #check_services
 fi

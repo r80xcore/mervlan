@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: lib_mervqt.sh || version="0.61"                      #
+#                  - File: lib_mervqt.sh || version="0.62"                      #
 # ============================================================================ #
 # Purpose: Shared L2 shield enforcement library.
 #   Provides shared validators, MERV_MAC ebtables chain lifecycle, db path
@@ -2515,10 +2515,11 @@ _merv_lock_log() {
 
 # Boot shield precondition remains an L2 policy helper; generic owner records
 # are implemented solely by lib_owner_lock.sh.
+# 0 = protection needed, 1 = no access VLAN, 2 = policy unknown.
 merv_boot_shield_lan_configured() {
   local _file="${1:-$SETTINGS_FILE}" _i _slot _val _max
-  [ -s "$_file" ] || return 1
-  type json_get_flag >/dev/null 2>&1 || return 1
+  [ -s "$_file" ] || return 2
+  type json_get_flag >/dev/null 2>&1 || return 2
 
   # Determine how many VLAN slots to scan dynamically.
   # Prefer Hardware.MAX_SSIDS (post-probe actual count); if zero or absent fall
@@ -2546,6 +2547,26 @@ merv_boot_shield_lan_configured() {
           return 0
         fi
         ;;
+    esac
+    _i=$((_i + 1))
+  done
+  # Wired-only access ports need protection before hardware discovery.
+  # Resolve the local policy, never MAIN's ports on an unidentified node.
+  local _role _node
+  type merv_effective_eth_vlan >/dev/null 2>&1 || return 2
+  _role=$(json_get_scalar IS_NODE "$_file") || return 2
+  _node=$(json_get_scalar NODE_ID "$_file") || return 2
+  case "$_role:$_node" in
+    0:none|0:main|0:MAIN|0:) _node=none ;;
+    1:[1-9]|1:10) ;;
+    *) return 2 ;;
+  esac
+  _i=1
+  while [ "$_i" -le 8 ]; do
+    _val=$(merv_effective_eth_vlan "$_i" "$_file" "$_node") || return 2
+    case "$_val" in
+      none|trunk) ;;
+      *) return 0 ;;
     esac
     _i=$((_i + 1))
   done
