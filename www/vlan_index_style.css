@@ -117,18 +117,37 @@ body {
 /* ================== VLAN Manager Layout Overrides ================== */
 :root {
         --btn-height: 25px;
-        --form-pane-width: 5px;
+        /* Design tuning: change this one value to resize the outer rails. */
+        --outer-rail-size:5px;
+        --form-pane-content-width:539px;
         --form-pane-width-trim: 10px;
+        --form-pane-width:calc(var(--form-pane-content-width) + var(--form-pane-width-trim) + var(--outer-rail-size));
         --form-pane-effective-width: max(0px, calc(var(--form-pane-width, 560px) - var(--form-pane-width-trim, 0px)));
         --cli-width: var(--form-pane-effective-width);
         --controls-button-height: 28px;
         --controls-button-min-width: 104px;
         --controls-button-padding-x: 10px;
         --panel-stack-gap: 2px;
-        --table-col-width-vlan: 110px;
-        --table-col-width-status: 80px;
-        --table-col-width-name: 238px;
-        --table-col-width-id: 93px;
+	--table-col-width-vlan: 90px;
+	--table-col-width-status: 62px;
+	/* Status rail: adjust --status-icon-size to resize every form status icon. */
+	--status-icon-size:14px;
+	/* SSID is the alignment reference; LAN and node rows resolve to this rail. */
+	--status-rail-inset:34px;
+	/* Node rows live inside the node section's 16px content inset. */
+	--node-status-rail-offset:14.7px;
+        --table-col-width-name: 270px;
+        --table-col-width-id: 117px;
+        --ssid-assign-extension:127px;
+        /* UI tuning: compact controls and Preset status spacing. */
+        --apmo-button-width:60px;
+        --wan-native-edit-width:50px;
+        --wan-native-edit-height:22px;
+        --wan-native-edit-status-gap:45px;
+        --preset-panel-bottom-padding:5px;
+        --preset-status-margin-top:6px;
+        --preset-status-min-height:1.4em;
+        --preset-status-line-height:1.4em;
 }
 
 body {
@@ -151,7 +170,7 @@ body {
 }
 
 .form-box {
-        --form-box-pad-right:14px;
+        --form-box-pad-right:var(--outer-rail-size, 5px);
         box-sizing:border-box;
         width:var(--form-pane-effective-width, var(--form-pane-width, 560px));
         max-width:none;
@@ -173,7 +192,7 @@ body {
         content:"";
         position:absolute;
         top:0; right:-0px; bottom:0;
-        width:var(--form-box-pad-right, 14px);
+        width:var(--form-box-pad-right, 5px);
         background:#2F3A3E;            /* match your current form bg */
         pointer-events:none;
         z-index:4;                      /* higher than the latch, lower than overlays */
@@ -240,6 +259,105 @@ body {
         margin-bottom:var(--panel-stack-gap, 2px);
 }
 
+#ssidTable,
+#lanTable {
+        width:100%;
+        table-layout:fixed;
+}
+
+.ssid-table-stage {
+        position:relative;
+        z-index:10;
+        width:100%;
+        overflow:visible;
+        margin-bottom:var(--panel-stack-gap, 2px);
+        box-sizing:border-box;
+}
+
+#ssidTable {
+        position:relative;
+        margin-bottom:0;
+}
+
+#ssidTable.is-assign-view {
+        width:calc(100% + var(--ssid-assign-extension));
+        max-width:none;
+}
+
+/* Keep addon-scoped overlays aligned with the wider Assign view. */
+.form-box--main.ssid-assign-view .mervlan-loading-backdrop,
+.form-box--main.ssid-assign-view #leftPanelOverlay {
+        right:calc(0px - var(--ssid-assign-extension));
+}
+
+.form-box--main.ssid-assign-view .cli-latch {
+        transform:translateX(var(--ssid-assign-extension));
+        transition:background-color 0.2s ease,
+                   color 0.2s ease,
+                   transform 0.2s ease,
+                   box-shadow 0.2s ease;
+}
+
+.form-box--main .cli-container.collapsed {
+        z-index:-1;
+}
+
+.ssid-table-stage::after {
+        content:"";
+        position:absolute;
+        top:0;
+        right:calc(0px - var(--form-box-pad-right));
+        bottom:0;
+        width:var(--form-box-pad-right);
+        box-sizing:border-box;
+        background:#2F3A3E;
+        border-top-right-radius:6px;
+        border-bottom-right-radius:6px;
+        pointer-events:none;
+        z-index:11;
+}
+
+.form-box--main.ssid-assign-view .ssid-table-stage::after {
+        right:calc(0px - var(--ssid-assign-extension) - var(--form-box-pad-right));
+        border-bottom-right-radius:0;
+}
+
+.form-box--main.ssid-assign-view .ssid-table-stage::before {
+        content:"";
+        position:absolute;
+        left:calc(100% + var(--form-box-pad-right));
+        right:calc(0px - var(--ssid-assign-extension) - var(--form-box-pad-right));
+        bottom:calc(0px - var(--form-box-pad-right));
+        height:var(--form-box-pad-right);
+        box-sizing:border-box;
+        background:#2F3A3E;
+        border-bottom-right-radius:6px;
+        pointer-events:none;
+        z-index:11;
+}
+
+.form-box--main::after,
+.form-box--main .form-box::after {
+        content:none;
+}
+
+.form-box.form-box--experimental {
+        border:0;
+        display:grid;
+        grid-template-columns:auto minmax(0, 1fr) auto auto;
+        justify-content:initial;
+        align-items:center;
+        gap:4px;
+}
+
+.form-box.form-box--experimental > #mervlanLoadingSlot {
+        min-width:0;
+}
+
+.form-box.form-box--experimental > #experimentalVersionBadge {
+        justify-self:end;
+}
+
 .vlan-table {
         width:auto;
         max-width:100%;
@@ -254,12 +372,32 @@ body {
         width: var(--table-col-width-name);
 }
 
+#lanTable th:first-child,
+#lanTable td:first-child {
+        width:var(--table-col-width-name);
+}
+
 .lan-header-wrap {
         display:flex;
         align-items:center;
-        justify-content:space-between;
-        gap:8px;
+        justify-content:flex-start;
+        position:relative;
         width:100%;
+        min-height:34px;
+        box-sizing:border-box;
+        padding-right:146px;
+}
+
+.lan-header-identity {
+        display:flex;
+        flex-direction:column;
+        align-items:flex-start;
+        justify-content:center;
+        width:100%;
+        min-width:0;
+        max-width:100%;
+        overflow:hidden;
+        line-height:14px;
 }
 
 .lan-node-toggle {
@@ -267,6 +405,12 @@ body {
         grid-template-columns: 34px repeat(5, 20px);
         gap:2px;
         align-items:center;
+        position:absolute;
+        right:0;
+        top:50%;
+        transform:translateY(-50%);
+        grid-auto-rows:16px;
+        height:34px;
 }
 
 .lan-node-btn {
@@ -287,6 +431,8 @@ body {
 .lan-node-toggle .lan-node-btn {
         min-width:0;
         width:100%;
+        height:16px;
+        box-sizing:border-box;
         padding:2px 0;
         font-size:10px;
         border-radius:3px;
@@ -324,28 +470,70 @@ body {
         color:#777;
 }
 
-/* PRODUCTID badge in first LAN port row */
+/* Two-line device identity badge for the Ethernet table */
 .lan-product-id-badge {
-        position:absolute;
-        left:4px;
-        top:50%;
-        transform:translateY(-50%);
+        display:inline-flex;
+        flex-direction:column;
+        align-items:center;
+        justify-content:center;
+        width:max-content;
+        height:34px;
+        min-width:0;
+        max-width:100%;
+        box-sizing:border-box;
         background:#1F2D35;
         border:1px solid #569AC7;
         color:#fff;
-        font-size:10px;
+        font-size:9px;
         font-weight:600;
         letter-spacing:0.02em;
-        padding:2px 6px;
+        line-height:11px;
+        padding:5px;
         border-radius:3px;
         text-transform:uppercase;
         white-space:nowrap;
+        overflow:hidden;
+        text-overflow:ellipsis;
 }
 
-/* Fourth header (Status) in SSID table - right-align the header text */
-#ssidTable th:nth-child(4) {
-        text-align: center;
-        padding-right: 12px; /* Adjust this value for padding to align with symbols or content */
+.lan-product-id-model,
+.lan-product-id-type {
+        display:block;
+        width:auto;
+        min-width:0;
+        max-width:100%;
+        overflow:hidden;
+        text-overflow:ellipsis;
+        white-space:nowrap;
+}
+
+.lan-product-id-model {
+        color:#fff;
+}
+
+.lan-product-id-type {
+        color:#c9d7df;
+        font-size:8px;
+        font-weight:500;
+        letter-spacing:0.08em;
+}
+
+/* Both Status labels are centered on the same SSID-defined status rail. */
+#ssidTable th:nth-child(4),
+#lanTable th:nth-child(3) {
+        position:relative;
+        color:transparent;
+}
+
+#ssidTable th:nth-child(4)::before,
+#lanTable th:nth-child(3)::before {
+        content:"Status";
+        position:absolute;
+        top:50%;
+        right:var(--status-rail-inset);
+        transform:translate(50%, -50%);
+        color:#FFFFFF;
+        white-space:nowrap;
 }
 
 #lanTable td:first-child {
@@ -360,18 +548,39 @@ body {
         width: var(--table-col-width-id);
 }
 
-/* Third column (Status) */
-#lanTable th:nth-child(3),
-#lanTable td:nth-child(3) {
-        text-align: right;
-        padding-right: 18px; /* Adjust this value (e.g., 20px-40px) to match the symbol's position */
+#lanTable th:nth-child(2),
+#lanTable td:nth-child(2) {
+        width:var(--table-col-width-id);
 }
 
-/* Third header (Status) - right-align the header text */
-#lanTable th:nth-child(3) {
-        text-align: right;
-        padding-right: 12px; 
+#ssidTable th:nth-child(3),
+#ssidTable td:nth-child(3) {
+        width:var(--table-col-width-vlan);
 }
+
+#ssidTable th:nth-child(4),
+#ssidTable td:nth-child(4) {
+        width:var(--table-col-width-status);
+}
+
+#ssidTable th,
+#ssidTable td,
+#lanTable th,
+#lanTable td {
+        box-sizing:border-box;
+}
+
+/* SSID establishes the status rail. LAN shares its exact icon position even
+   though its Status column is intentionally wider for the WAN Native editor. */
+#ssidTable td:nth-child(4) .status,
+#lanTable td:nth-child(3) .status {
+	position:absolute;
+	top:50%;
+	right:calc(var(--status-rail-inset) - (var(--status-icon-size) / 2));
+	transform:translateY(-50%);
+	margin:0;
+}
+
 .form-box .FormTable_table td.select_table,
 .form-box .FormTable_table th.edit_table {
         width:auto;
@@ -409,22 +618,34 @@ body {
         vertical-align:middle;
 }
 .vlan-table td .status {
-        display:inline-flex;
-        align-items:center;
-        min-height:16.4px;
-        height:auto;
-        line-height:16.4px;
+	display:inline-flex;
+	align-items:center;
+	justify-content:center;
+	width:var(--status-icon-size);
+	min-width:var(--status-icon-size);
+	height:var(--status-icon-size);
+	min-height:var(--status-icon-size);
+	font-size:var(--status-icon-size);
+	line-height:1;
+	box-sizing:border-box;
 }
 .vlan-table .input_6_table {
         min-width:90px;
         text-align:center;
 }
 .node-status {
-        position:static;
-        align-items:center;
-        font-size:16px;
-        margin-left:6px;
-        flex-shrink:0;
+	position:static;
+	align-items:center;
+	justify-content:center;
+	width:var(--status-icon-size);
+	min-width:var(--status-icon-size);
+	height:var(--status-icon-size);
+	min-height:var(--status-icon-size);
+	font-size:var(--status-icon-size);
+	line-height:1;
+	margin-left:0;
+	box-sizing:border-box;
+	flex-shrink:0;
 }
 .node-section {
         margin: var(--panel-stack-gap) auto var(--panel-stack-gap) auto;
@@ -446,38 +667,47 @@ body {
         border-bottom:1px solid #222;
 }
 .node-row {
-        display:flex;
+	display:grid;
+	position:relative;
+	grid-template-columns:104px 160px 135px minmax(0, 1fr);
         align-items:center;
-        gap:12px;
-        flex-wrap:wrap;
-        padding: 0px 16px;
+        column-gap:6px;
+        row-gap:0;
+        padding:6px 12px;
         background-color:#475A5F;
 }
 .node-row label {
-        min-width:120px;
+        min-width:0;
         font-weight:400;
         color:#FFFFFF;
 }
 .node-label {
         display:inline-block;
-        min-width:120px;
+        min-width:0;
         cursor:text;
 }
 .node-label:focus {
         outline:none;
 }
 .node-row--primary {
-        position:relative;
+	grid-template-columns:104px 160px 135px 24px minmax(0, 1fr);
 }
 .node-input-wrap {
         display:flex;
         align-items:center;
-        gap:8px;
-        flex:1;
+        min-width:0;
 }
 .node-input-wrap input {
-        flex:1;
-        max-width:220px;
+        flex:1 1 auto;
+        width:100%;
+        max-width:none;
+        min-width:0;
+}
+.node-status {
+	position:absolute;
+	top:50%;
+	right:calc(var(--status-rail-inset) - var(--node-status-rail-offset) - (var(--status-icon-size) / 2));
+	transform:translateY(-50%);
 }
 .node-row__toggle {
         background-color:#1F2D35;
@@ -492,7 +722,10 @@ body {
         cursor:pointer;
         transition:background-color 0.2s ease, color 0.2s ease;
         flex-shrink:0;
-        margin-left:auto;
+	margin-left:0;
+}
+.node-row--primary .node-row__toggle {
+	grid-column:4;
 }
 .node-row__toggle-icon {
         font-size:18px;
@@ -626,6 +859,52 @@ body {
         text-align:center;
         border-radius:0 0 6px 6px;
         padding:14px 16px 16px;
+}
+
+/* Keep this after the generic shorthand above so Preset owns its final pad. */
+.form-box.controls-panel.controls-panel--preset {
+        padding-bottom:var(--preset-panel-bottom-padding);
+}
+
+.settings-authority-status {
+        margin-top:var(--preset-status-margin-top);
+        min-height:var(--preset-status-min-height);
+        line-height:var(--preset-status-line-height);
+        font-size:12px;
+        color:#aaa;
+        transition:opacity 0.4s ease;
+}
+
+#advancedOverrideBtn {
+        width:var(--apmo-button-width);
+        min-width:var(--apmo-button-width);
+        box-sizing:border-box;
+        padding:0;
+        display:inline-flex;
+        align-items:center;
+        justify-content:center;
+}
+
+.form-box--main .wan-native-edit-btn {
+        width:var(--wan-native-edit-width);
+        min-width:var(--wan-native-edit-width);
+        height:var(--wan-native-edit-height);
+        min-height:var(--wan-native-edit-height);
+        box-sizing:border-box;
+        padding:0;
+        display:inline-flex;
+        align-items:center;
+        justify-content:center;
+        line-height:1;
+        margin-left:0;
+        margin-right:var(--wan-native-edit-status-gap);
+}
+
+#saveSettingsBtn.is-dirty:not(:disabled) {
+        border-color:#f0ad4e;
+        background:#6d5736;
+        box-shadow:inset 0 0 0 1px rgba(255,214,132,.45);
+        font-weight:bold;
 }
 
 .controls-panel::after {
@@ -921,7 +1200,7 @@ body {
         justify-content:center;
         color:#569AC7;
         box-shadow:0 2px 6px rgba(0,0,0,0.35);
-        transition:background-color 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+        transition:background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         cursor:pointer;
         z-index:-1;
 }
@@ -1044,6 +1323,12 @@ body {
         line-height:28px !important;
         text-align:center;
         flex-shrink:0;
+}
+
+.clients-refresh-btn--blocked,
+.clients-refresh-btn:disabled {
+        opacity:0.45 !important;
+        cursor:not-allowed;
 }
 
 /* Footer bar pinned to the bottom of the clients panel via flex layout. */
@@ -1442,6 +1727,10 @@ body {
         max-width:500px;
 }
 
+#vlanManagerModal {
+        max-width:320px;
+}
+
 .modal--anchored {
         position:absolute;
         transform:translate(-50%, 0);
@@ -1497,6 +1786,264 @@ body {
         justify-content:center;
         align-items:center;
         gap:12px;
+}
+
+/* ========================================================================== */
+/* MerVLAN-owned action loading UI                                             */
+/* ========================================================================== */
+.mervlan-loading-backdrop {
+        display:none;
+        position:absolute;
+        inset:0;
+        z-index:1200;
+        align-items:center;
+        justify-content:center;
+        padding:16px;
+        box-sizing:border-box;
+        background:rgba(0,0,0,.58);
+}
+
+.mervlan-loading-backdrop.is-open {
+        display:flex;
+}
+
+/* APMO shares the form pane with the addon-local loading backdrop. During an
+   APMO action, position the progress panel over the modal itself; the backdrop
+   still dims only the addon form. */
+.mervlan-loading-backdrop.mervlan-loading-backdrop--apmo .mervlan-loading-panel {
+        position:absolute;
+        left:var(--apmo-loader-center-x, 50%);
+        top:var(--apmo-loader-center-y, 50%);
+        transform:translate(-50%, -50%);
+}
+
+.mervlan-loading-panel {
+        width:min(400px, calc(100% - 32px));
+        box-sizing:border-box;
+        padding:16px 19px;
+        color:#fff;
+        background:#2F3A3E;
+        border:1px solid #569AC7;
+        border-radius:0 6px 6px 6px;
+        box-shadow:0 12px 38px rgba(0,0,0,.42);
+}
+
+.mervlan-loading-heading {
+        margin:0;
+        color:#fff;
+        font-size:18px;
+        font-weight:bold;
+}
+
+.mervlan-loading-action {
+        margin-top:5px;
+        color:#569AC7;
+        font-size:15px;
+        font-weight:bold;
+}
+
+.mervlan-loading-phase {
+        min-height:2.8em;
+        margin-top:11px;
+        color:#ddd;
+        font-size:13px;
+        line-height:1.45;
+}
+
+.mervlan-loading-progress-row {
+        display:flex;
+        align-items:center;
+        gap:8px;
+        margin-top:4px;
+}
+
+.mervlan-loading-progress {
+        position:relative;
+        flex:1 1 auto;
+        height:12px;
+        overflow:hidden;
+        background:#1f292d;
+        border:1px solid #4d595d;
+        border-radius:8px;
+}
+
+.mervlan-loading-progress-fill {
+        width:0;
+        height:100%;
+        background:#569AC7;
+        border-radius:inherit;
+        transition:width .25s ease;
+}
+
+.mervlan-loading-progress.is-indeterminate .mervlan-loading-progress-fill {
+        width:36%;
+        animation:mervlan-loading-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes mervlan-loading-slide {
+        0% { transform:translateX(-120%); }
+        50% { transform:translateX(170%); }
+        100% { transform:translateX(320%); }
+}
+
+.mervlan-loading-percent {
+        min-width:42px;
+        color:#fff;
+        font-size:13px;
+        font-variant-numeric:tabular-nums;
+        text-align:right;
+}
+
+.mervlan-loading-notice {
+        display:none;
+        margin-top:10px;
+        padding:8px 10px;
+        color:#ffd38a;
+        font-size:12px;
+        line-height:1.45;
+        background:rgba(255,180,50,.08);
+        border:1px solid rgba(255,180,50,.28);
+        border-radius:4px;
+}
+
+.mervlan-loading-notice.is-visible {
+        display:block;
+}
+
+.mervlan-loading-error {
+        display:none;
+        margin-top:10px;
+        padding:8px 10px;
+        color:#ffb0b0;
+        font-size:12px;
+        line-height:1.45;
+        background:rgba(192,57,43,.12);
+        border:1px solid rgba(255,138,138,.35);
+        border-radius:4px;
+}
+
+.mervlan-loading-error.is-visible {
+        display:block;
+}
+
+.mervlan-loading-actions {
+        display:flex;
+        justify-content:center;
+        gap:8px;
+        margin-top:14px;
+}
+
+.mervlan-loading-mini {
+        display:flex;
+        align-items:center;
+        gap:7px;
+        min-width:0;
+        width:100%;
+        max-width:none;
+        padding:2px 8px;
+        overflow:hidden;
+        color:#d8edf8;
+        background:rgba(108,186,245,.12);
+        border:1px solid rgba(108,186,245,.42);
+        border-radius:4px;
+        cursor:pointer;
+        font-size:.82rem;
+        line-height:1.6;
+        white-space:nowrap;
+}
+
+.mervlan-loading-mini.is-visible {
+        display:flex;
+        margin-left:0;
+}
+
+.mervlan-loading-mini[data-state="idle"] {
+        color:#c5cdd1;
+        background:rgba(108,186,245,.06);
+        border-color:rgba(108,186,245,.24);
+}
+
+.mervlan-loading-mini[data-state="running"] {
+        color:#d8edf8;
+        background:rgba(108,186,245,.12);
+        border-color:rgba(108,186,245,.42);
+}
+
+.mervlan-loading-mini[data-state="completed"] {
+        color:#c9f3ce;
+        background:rgba(89,184,96,.12);
+        border-color:rgba(123,215,123,.42);
+}
+
+.mervlan-loading-mini[data-state="failed"] {
+        color:#ffd0d0;
+        background:rgba(192,57,43,.12);
+        border-color:rgba(255,138,138,.46);
+}
+
+.mervlan-loading-slot {
+        display:flex;
+        align-items:center;
+        flex:1 1 auto;
+        min-width:0;
+}
+
+.mervlan-loading-mini__dot {
+        width:7px;
+        height:7px;
+        flex:0 0 auto;
+        background:#6cbaf5;
+        border-radius:50%;
+        animation:mervlan-loading-pulse 1.2s ease-in-out infinite;
+}
+
+.mervlan-loading-mini[data-state="idle"] .mervlan-loading-mini__dot {
+        background:#91a4ad;
+        animation:none;
+}
+
+.mervlan-loading-mini[data-state="completed"] .mervlan-loading-mini__dot {
+        background:#7bd77b;
+        animation:none;
+}
+
+.mervlan-loading-mini[data-state="failed"] .mervlan-loading-mini__dot {
+        background:#ff8a8a;
+        animation:none;
+}
+
+.mervlan-loading-mini__text {
+        overflow:hidden;
+        text-overflow:ellipsis;
+}
+
+.form-box--experimental.experimental-row--loading #advancedOverrideBtn {
+        margin-left:0;
+}
+
+@keyframes mervlan-loading-pulse {
+        0%,100% { opacity:.35; }
+        50% { opacity:1; }
+}
+
+@media (prefers-reduced-motion:reduce) {
+        .mervlan-loading-progress-fill,
+        .mervlan-loading-mini__dot {
+                animation:none;
+        }
+}
+
+@media (max-width:560px) {
+        .mervlan-loading-backdrop {
+                padding:8px;
+        }
+        .mervlan-loading-panel {
+                width:calc(100% - 16px);
+                padding:13px;
+        }
+        .mervlan-loading-mini {
+                max-width:none;
+        }
 }
 
 .ssh-key-wrapper {
@@ -1585,6 +2132,7 @@ body {
         display:flex;
         flex-direction:column;
         gap:16px;
+        align-items:center;
 }
 
 .vlan-options .button_gen {
@@ -1593,9 +2141,11 @@ body {
         align-items:center;
         justify-content:center;
         gap:4px;
-        padding:14px 12px;
-        min-height:60px;
+        padding:15px 15px;
+        min-height:50px;
         font-size:14px;
+        width:100%;
+        max-width:250px;
 }
 
 .vlan-option__title {
@@ -1604,7 +2154,7 @@ body {
 }
 
 .vlan-option__subtitle {
-        font-size:12px;
+        font-size:11px;
         color:#D0DBE0;
 }
 

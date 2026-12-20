@@ -1,5 +1,81 @@
-.github/copilot-instructions.md
+# =============================================================================
+# Directories and generated directory contents
+# =============================================================================
+/.agent/
+/.agents/
+/.agent_docs/
+/.codex/
+/.codex-remote-attachments/
+/.codex-attachments/
+/.tmp/
+/agent_docs/
+dev-tools/backup/*
+!dev-tools/backup/README.md
+dev-tools/evidence/*
+!dev-tools/evidence/README.md
+dev-tools/to-do/*
+!dev-tools/to-do/README.md
+/evidence/
+# Local experiment trees and one-off Repair qualification harnesses.
+/dev-tools/experiments/rc3-lean-repair-luna/*
+!/dev-tools/experiments/rc3-lean-repair-luna/candidates/
+/dev-tools/experiments/rc3-lean-repair-luna/candidates/*
+# Required by the maintained RC3 coordinated Repair contract test.
+!/dev-tools/experiments/rc3-lean-repair-luna/candidates/update_mervlan_repair_RC3_coordinated.sh
+!/dev-tools/experiments/rc3-lean-repair-luna/tests/
+/dev-tools/experiments/rc3-lean-repair-luna/tests/*
+# Required by the maintained coordinated and standalone Repair local gates.
+!/dev-tools/experiments/rc3-lean-repair-luna/tests/test_coordinated_candidate.py
+!/dev-tools/experiments/rc3-lean-repair-luna/tests/test_lean_repair.py
+!/dev-tools/experiments/rc3-lean-repair-luna/tests/test_standalone_persistent_repair.py
+# The coordinated test imports this fixture and its exact manifest.
+!/dev-tools/experiments/rc3-lean-repair-luna/tests/baseline/
+/dev-tools/experiments/rc3-lean-repair-luna/tests/baseline/*
+!/dev-tools/experiments/rc3-lean-repair-luna/tests/baseline/update_mervlan_repair.manifest
+/dev-tools/tests/MerVLAN_RC3_Emergency_Repair_Admission_Diagnostics_R1/
+/dev-tools/tests/MerVLAN_RC3_Emergency_Repair_Candidate/
+/dev-tools/tests/MerVLAN_RC3_Emergency_Repair_Performance_P0A/
+/dev-tools/tests/MerVLAN_RC3_Emergency_Repair_Simplification/
+/dev-tools/tests/MerVLAN_RC3_Emergency_Repair_Target_Grep_P0A/
+/tmp/
+
+# Private developer tools — local only
+/tools/
+
+# Python bytecode caches.
+__pycache__/
+*.py[cod]
+
+# =============================================================================
+# Files
+# =============================================================================
+/.github/copilot-instructions.md
+/AGENT.md
+AGENTS.md
+# Keep the repository-level normal-development guide versioned.
+!/AGENTS.md
+/agent.md
+/agents.md
+dev-tools/mervlan_ssh_credentials.md
+dev-tools/safety/observe_wan_native_main.ps1
 functions/sync_nodes.sh.bak
 functions/wireless_backhaul.sh
-roadmap.txt
-puppeteer-config.json
+/mervlan-audit.zip
+/mervlan-audit-full.zip
+/puppeteer-config.json
+/roadmap.txt
+/UNINSTALL_CODEX_WORKFLOW.ps1
+
+# Generated performance measurement results
+/dev-tools/tests/local/update_m3_p1_q1_busybox_timing.log
+/dev-tools/tests/local/update_m3_p1_q1_busybox_timing_summary.txt
+
+# Local process diagnostics
+/exec
+
+# Python test caches
+.pytest_cache/
+
+# Main branch exclusions
+AGENTS.md
+dev-tools/

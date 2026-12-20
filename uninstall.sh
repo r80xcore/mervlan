@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                   - File: uninstall.sh || version: 0.47                      #
+#                   - File: uninstall.sh || version: 0.53                      #
 # ============================================================================ #
 # - Purpose:    Disable the MerVLAN addon and clean up necessary files.        #
 #                                                                              #
@@ -25,8 +25,182 @@
 MERV_BASE="/jffs/addons/mervlan"
 ADDON="Merlin_VLAN_Manager"
 LOGTAG="VLAN"
-ACTION="${1:-standard}"
-source /usr/sbin/helper.sh
+if [ "$#" -gt 0 ]; then
+    ACTION="$1"
+    shift
+else
+    ACTION="standard"
+fi
+FULL_DELETE_BACKUPS=0
+FULL_UNINSTALL_ASSUME_YES=0
+FULL_DELETE_BACKUPS_REQUESTED=0
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --yes) FULL_UNINSTALL_ASSUME_YES=1 ;;
+        --delete-backups) FULL_DELETE_BACKUPS_REQUESTED=1 ;;
+        *)
+            echo "[uninstall] ERROR: unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if [ "$ACTION" != "full" ] &&
+   { [ "$FULL_UNINSTALL_ASSUME_YES" = "1" ] || [ "$FULL_DELETE_BACKUPS_REQUESTED" = "1" ]; }; then
+    echo "[uninstall] ERROR: --yes and --delete-backups are valid only with 'full'" >&2
+    exit 2
+fi
+if [ "$FULL_DELETE_BACKUPS_REQUESTED" = "1" ] && [ "$FULL_UNINSTALL_ASSUME_YES" != "1" ]; then
+    echo "[uninstall] ERROR: --delete-backups requires explicit full-uninstall --yes confirmation" >&2
+    exit 2
+fi
+
+confirm_full_uninstall() {
+    [ "$ACTION" = "full" ] || return 0
+    if [ "$FULL_UNINSTALL_ASSUME_YES" = "1" ]; then
+        FULL_DELETE_BACKUPS="$FULL_DELETE_BACKUPS_REQUESTED"
+        echo "[uninstall] Full uninstall confirmed by explicit --yes"
+        if [ "$FULL_DELETE_BACKUPS" = "1" ]; then
+            echo "[uninstall] Retained-backup deletion confirmed by explicit --delete-backups"
+        else
+            echo "[uninstall] Retained MerVLAN backups will be kept"
+        fi
+        return 0
+    fi
+    echo ""
+    echo "WARNING: Full uninstall removes MerVLAN from this router and every verified configured node."
+    echo "It removes settings, keys, runtime data, hooks, and durable MerVLAN state."
+    printf 'Type UNINSTALL to continue: '
+    IFS= read -r _cfu_confirm || _cfu_confirm=""
+    [ "$_cfu_confirm" = "UNINSTALL" ] || {
+        echo "[uninstall] Full uninstall cancelled. No changes were made."
+        return 1
+    }
+    printf 'Also permanently delete retained MerVLAN update/manual backups? [y/N]: '
+    IFS= read -r _cfu_backups || _cfu_backups=""
+    case "$_cfu_backups" in y|Y|yes|YES) FULL_DELETE_BACKUPS=1 ;; esac
+    return 0
+}
+
+uninstall_stage_full_cleanup() {
+    local _usfc_source="$MERV_BASE/EMERG/mervlan_full_cleanup.sh"
+    local _usfc_target=/tmp/mervlan_full_cleanup.sh _usfc_dir _usfc_time _usfc_ok=1
+    [ -s "$_usfc_source" ] && [ -f "$_usfc_source" ] && [ ! -L "$_usfc_source" ] || return 1
+    [ ! -L "$_usfc_target" ] &&
+        { [ ! -e "$_usfc_target" ] || [ -f "$_usfc_target" ]; } || return 1
+
+    # This runs before maintenance support is loaded. Reserve a private
+    # directory with mkdir, without relying on mktemp on the router.
+    _usfc_time=$(date +%s) || return 1
+    case "$_usfc_time" in ''|*[!0-9]*) return 1 ;; esac
+    _usfc_dir="/tmp/.mervlan-uninstall-cleaner.$$.$_usfc_time"
+    ( umask 077; mkdir "$_usfc_dir" ) || return 1
+    if cp "$_usfc_source" "$_usfc_dir/mervlan_full_cleanup.sh" &&
+       cmp -s "$_usfc_source" "$_usfc_dir/mervlan_full_cleanup.sh" &&
+       chmod 700 "$_usfc_dir/mervlan_full_cleanup.sh" &&
+       # Give mv the known parent so it cannot interpret the target as a directory.
+       mv -f "$_usfc_dir/mervlan_full_cleanup.sh" /tmp/ &&
+       [ -f "$_usfc_target" ] && [ ! -L "$_usfc_target" ] &&
+       cmp -s "$_usfc_source" "$_usfc_target"; then
+        _usfc_ok=0
+    fi
+    rm -f "$_usfc_dir/mervlan_full_cleanup.sh"
+    rmdir "$_usfc_dir"
+    return "$_usfc_ok"
+}
+
+MERV_MAINTENANCE_ENTRY_ADMITTED=0
+uninstall_maintenance_release() {
+    [ "$MERV_MAINTENANCE_ENTRY_ADMITTED" = "1" ] || return 0
+    merv_maintenance_direct_release || {
+        echo "[uninstall] ERROR: maintenance owner cleanup failed; recovery is required" >&2
+        return 1
+    }
+    MERV_MAINTENANCE_ENTRY_ADMITTED=0
+    return 0
+}
+
+uninstall_maintenance_exit_handler() {
+    local _ume_status=$?
+    trap - EXIT
+    if ! uninstall_maintenance_release; then
+        _ume_status=1
+    fi
+    if [ "$ACTION" = "full" ] && [ "$_ume_status" -ne 0 ]; then
+        echo "[uninstall] Full Uninstall did not finish. You can use the standalone Emergency Full Cleanup tool." >&2
+        echo "[uninstall] If the error reports that Recovery is required, follow the Recovery instructions first." >&2
+        if [ ! -f /tmp/mervlan_full_cleanup.sh ]; then
+            echo "[uninstall] The staged cleaner is unavailable on this device." >&2
+        elif [ "$FULL_CLEANUP_STAGED" != "1" ] || [ -L /tmp/mervlan_full_cleanup.sh ]; then
+            echo "[uninstall] The /tmp copy is unverified. Confirm it is the supplied cleaner before running the command." >&2
+        fi
+        echo "[uninstall] When no MerVLAN operation is active, run this separately on MAIN and each affected NODE:" >&2
+        echo 'if [ -f /tmp/mervlan_full_cleanup.sh ]; then sh /tmp/mervlan_full_cleanup.sh; else sh /jffs/addons/mervlan/EMERG/mervlan_full_cleanup.sh; fi' >&2
+        echo "[uninstall] If neither copy is present on a device, copy the supplied cleaner there manually first." >&2
+    fi
+    exit "$_ume_status"
+}
+
+confirm_full_uninstall || exit 0
+FULL_CLEANUP_STAGED=0
+trap 'uninstall_maintenance_exit_handler' EXIT
+if [ "$ACTION" = "full" ]; then
+    if uninstall_stage_full_cleanup 2>/dev/null; then
+        FULL_CLEANUP_STAGED=1
+    else
+        echo "[uninstall] WARNING: Could not verify staging the Emergency Full Cleanup script in /tmp." >&2
+    fi
+fi
+
+. /usr/sbin/helper.sh
+
+mervlan_metadata_remove_all() {
+    _mmra_file="${_am_settings_path:-/jffs/addons/custom_settings.txt}"
+    [ -f "$_mmra_file" ] || return 0
+    for _mmra_key in \
+        mervlan_page mervlan_state mervlan_version \
+        merlin_vlan_manager_page merlin_vlan_manager_state merlin_vlan_manager_version
+    do
+        sed -i "\\~^$_mmra_key ~d" "$_mmra_file" 2>/dev/null || return 1
+    done
+    return 0
+}
+
+# Full Uninstall owns this exact pre-addon legacy page location.  The current
+# package has always published the ASP from inside /jffs/addons/mervlan and
+# never reads this top-level path; keep symlinks/directories obstructing it
+# untouched so an unrelated object cannot be removed by a legacy cleanup.
+uninstall_remove_legacy_persistent_page() {
+    _urlp_path="${1:-/jffs/addons/mervlan.asp}"
+    [ "$ACTION" = "full" ] || return 0
+    [ -L "$_urlp_path" ] && return 0
+    [ -f "$_urlp_path" ] || return 0
+    rm -f "$_urlp_path" 2>/dev/null || return 1
+    echo "[uninstall] Legacy MerVLAN page removed: $_urlp_path"
+    return 0
+}
+
+# Recovery deliberately retains non-empty evidence.  Full Uninstall may only
+# remove the exact production scratch parent when it is an empty directory;
+# rmdir is the ownership boundary and never traverses retained workspaces.
+uninstall_remove_empty_recovery_tmp() {
+    _uret_path="${1:-/tmp/mervlan_recovery}"
+    [ "$ACTION" = "full" ] || return 0
+    [ -L "$_uret_path" ] && return 0
+    [ -d "$_uret_path" ] || return 0
+    if rmdir "$_uret_path" 2>/dev/null; then
+        echo "[uninstall] Empty recovery scratch root removed: $_uret_path"
+        return 0
+    fi
+    if [ -n "$(ls -A "$_uret_path" 2>/dev/null)" ]; then
+        echo "[uninstall] Retaining non-empty recovery scratch root for forensic inspection: $_uret_path"
+        return 0
+    fi
+    echo "[uninstall] ERROR: could not remove empty recovery scratch root: $_uret_path" >&2
+    return 1
+}
 
 # ---- merv: portable `command -v` replacement ----
 if ! type merv_has >/dev/null 2>&1; then
@@ -51,6 +225,73 @@ SETTINGS_FILE="$MERV_BASE/settings/settings.json"
 BOOT_SCRIPT="$MERV_BASE/functions/mervlan_boot.sh"
 SSH_KEY="$MERV_BASE/.ssh/vlan_manager"
 SSH_PUBKEY="$MERV_BASE/.ssh/vlan_manager.pub"
+: "${MERV_STATE_ROOT:=/jffs/addons/mervlan_state}"
+if [ -f "$MERV_BASE/settings/var_settings.sh" ]; then . "$MERV_BASE/settings/var_settings.sh" 2>/dev/null || :; fi
+if [ -f "$MERV_BASE/settings/lib_ssh.sh" ]; then . "$MERV_BASE/settings/lib_ssh.sh" 2>/dev/null || :; fi
+
+# Tree-removing entry points must share one coherent support cohort for owner,
+# update-state, and recovery admission. A recovery/update staged tree can
+# supply these libraries even when the active tree is temporarily absent.
+MERV_UNINSTALL_SCRIPT_DIR=""
+case "$0" in
+    */*) MERV_UNINSTALL_SCRIPT_DIR=$(CDPATH= cd -- "${0%/*}" 2>/dev/null && pwd) ;;
+    *) MERV_UNINSTALL_SCRIPT_DIR=$(pwd 2>/dev/null) ;;
+esac
+MERV_UNINSTALL_ACTIVE_BASE="$MERV_BASE"
+MERV_SUPPORT_ROOT=""
+if [ -n "$MERV_UNINSTALL_SCRIPT_DIR" ] &&
+   [ -r "$MERV_UNINSTALL_SCRIPT_DIR/settings/lib_owner_lock.sh" ] &&
+   [ -r "$MERV_UNINSTALL_SCRIPT_DIR/settings/lib_update_state.sh" ] &&
+   [ -r "$MERV_UNINSTALL_SCRIPT_DIR/settings/lib_maintenance_recovery.sh" ]; then
+    MERV_SUPPORT_ROOT="$MERV_UNINSTALL_SCRIPT_DIR"
+elif [ -r "$MERV_BASE/settings/lib_owner_lock.sh" ] &&
+     [ -r "$MERV_BASE/settings/lib_update_state.sh" ] &&
+     [ -r "$MERV_BASE/settings/lib_maintenance_recovery.sh" ]; then
+    MERV_SUPPORT_ROOT="$MERV_BASE"
+fi
+if [ -n "$MERV_SUPPORT_ROOT" ]; then
+    unset LIB_OWNER_LOCK_LOADED LIB_UPDATE_STATE_LOADED \
+        LIB_MAINTENANCE_RECOVERY_LOADED LIB_IDENTITY_LOADED
+    MERV_BASE="$MERV_SUPPORT_ROOT"
+    . "$MERV_SUPPORT_ROOT/settings/lib_owner_lock.sh" 2>/dev/null || :
+    . "$MERV_SUPPORT_ROOT/settings/lib_update_state.sh" 2>/dev/null || :
+    . "$MERV_SUPPORT_ROOT/settings/lib_maintenance_recovery.sh" 2>/dev/null || :
+    MERV_BASE="$MERV_UNINSTALL_ACTIVE_BASE"
+fi
+MERV_MAINTENANCE_RECOVERY_ROOT="${MERV_MAINTENANCE_RECOVERY_ROOT:-${MERV_BASE%/*}/mervlan_backups}"
+MERV_MAINTENANCE_RECOVERY_MARKER="$MERV_MAINTENANCE_RECOVERY_ROOT/.mervlan.recovery"
+
+uninstall_maintenance_admit() {
+    # v0.53.26 Update parents inherit the authenticated owner tuple and
+    # durable activated/quiesced state but do not export the newer descriptive
+    # delegation-kind marker.  Only the public/runtime reinstall child may
+    # bridge that narrow handoff; full/standard uninstall remains on the
+    # normal owner admission path and cannot use this compatibility grant.
+    if [ "$ACTION" = "reinstall" ] &&
+       [ -z "${MERV_MAINTENANCE_DELEGATION_KIND:-}" ] &&
+       type merv_update_legacy_reinstall_context_valid >/dev/null 2>&1 &&
+       merv_update_legacy_reinstall_context_valid; then
+        MERV_MAINTENANCE_DELEGATION_KIND=update
+        export MERV_MAINTENANCE_DELEGATION_KIND
+    fi
+
+    type merv_maintenance_direct_admit >/dev/null 2>&1 || {
+        echo "[uninstall] ERROR: maintenance ownership support is unavailable; refusing tree mutation" >&2
+        return 1
+    }
+    if ! merv_maintenance_direct_admit; then
+        echo "[uninstall] ERROR: another MerVLAN maintenance operation is live or unverifiable; refusing uninstall" >&2
+        return 1
+    fi
+    if [ "${MERV_MAINTENANCE_ENTRY_OWNED:-0}" = "1" ] &&
+       ! merv_maintenance_direct_export_uninstall_context; then
+        merv_maintenance_direct_release >/dev/null 2>&1 || :
+        echo "[uninstall] ERROR: could not export authenticated maintenance context to uninstall children" >&2
+        return 1
+    fi
+    MERV_MAINTENANCE_ENTRY_ADMITTED=1
+    return 0
+}
 
 # ========================================================================== #
 # Helpers
@@ -203,7 +444,7 @@ json_get_int() {
     raw="$(json_get_flag "$key" "$default_value" "$file")"
 
     # Strip whitespace and quotes (handles "1", " 1 ", etc.)
-    num="$(printf '%s' "$raw" | tr -d '[:space:]"')"
+    num="$(printf '%s' "$raw" | tr -d ' \t\r\n\v\f"')"
 
     case "$num" in
         ''|*[!0-9]*)
@@ -715,80 +956,131 @@ has_configured_nodes() {
     [ -n "$nodes" ]
 }
 
-remove_nodes_full_install() {
-    local nodes user ssh_bin impl node port
-    nodes=$(list_configured_nodes)
-    [ -n "$nodes" ] || return 0
-
-    if merv_has dbclient; then
-        ssh_bin=$(merv_cmd dbclient) || ssh_bin=""
-        impl="dbclient"
-    elif merv_has ssh; then
-        ssh_bin=$(merv_cmd ssh) || ssh_bin=""
-        impl="ssh"
-    else
-        logger -t "$LOGTAG" "WARNING: No SSH client available; cannot clean nodes"
-        return 1
-    fi
-
-    if [ ! -f "$SSH_KEY" ]; then
-        logger -t "$LOGTAG" "WARNING: SSH key missing; skipping node cleanup"
-        return 1
-    fi
-
-    user=$(get_node_ssh_user)
-    port=$(get_node_ssh_port)
-    for node in $nodes; do
-        if [ "$impl" = "dbclient" ]; then
-            if "$ssh_bin" -p "$port" -y -i "$SSH_KEY" \
-                "$user@$node" "rm -rf /jffs/addons/mervlan /tmp/mervlan_tmp" >/dev/null 2>&1; then
-                logger -t "$LOGTAG" "Node cleanup success: $node"
-            else
-                logger -t "$LOGTAG" "WARNING: Node cleanup failed for $node"
-            fi
-        else
-            if "$ssh_bin" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-                "$user@$node" "rm -rf /jffs/addons/mervlan /tmp/mervlan_tmp" >/dev/null 2>&1; then
-                logger -t "$LOGTAG" "Node cleanup success: $node"
-            else
-                logger -t "$LOGTAG" "WARNING: Node cleanup failed for $node"
-            fi
-        fi
-    done
+remove_nodes_full_install_legacy() {
+    # Retained as a named compatibility hook for callers from older releases.
+    # All current teardown routes use remove_nodes_full_install below, which
+    # requires the verified SSH trust contract.
+    return 1
 }
 
-# Ensure cron job is removed before continuing cleanup
-if [ -x "$BOOT_SCRIPT" ]; then
+remove_nodes_full_install() {
+    local _rnf_cleanup_cmd _rnf_remove_paths
+    _rnf_nodes="$(merv_node_list 2>/dev/null || printf '')"
+    [ -n "$_rnf_nodes" ] || return 0
+    [ -f "$SSH_KEY" ] || return 1
+    _rnf_remove_paths="/jffs/addons/mervlan /tmp/mervlan_tmp /www/user/mervlan /www/user/merlin_vlan_manager /jffs/addons/mervlan_state"
+    if [ "${FULL_DELETE_BACKUPS:-0}" = "1" ]; then
+        _rnf_remove_paths="$_rnf_remove_paths /jffs/addons/mervlan_backups"
+    fi
+    # This command is sent only after the complete, strict SSH preflight.  It
+    # removes the node's own MerVLAN control plane and no other addon's
+    # metadata; hooks are disabled while the node runtime still exists.
+    _rnf_cleanup_cmd='if [ -x /jffs/addons/mervlan/functions/mervlan_boot.sh ]; then /bin/sh /jffs/addons/mervlan/functions/mervlan_boot.sh nodedisable >/dev/null 2>&1 || exit 1; fi; for _rnf_settings in /jffs/addons/custom_settings.txt; do [ -f "$_rnf_settings" ] || continue; for _rnf_key in mervlan_page mervlan_state mervlan_version merlin_vlan_manager_page merlin_vlan_manager_state merlin_vlan_manager_version; do sed -i "\\~^$_rnf_key ~d" "$_rnf_settings" || exit 1; done; done; if [ -f /jffs/addons/mervlan.asp ] && [ ! -L /jffs/addons/mervlan.asp ]; then rm -f /jffs/addons/mervlan.asp || exit 1; fi; rm -rf '
+    # The command runs on the verified node, not MAIN. Mark it local so the
+    # node does not try to repeat MAIN-owned SSH trust preflight/propagation.
+    _rnf_cleanup_cmd="MERV_NODE_CONTEXT=1; export MERV_NODE_CONTEXT; $_rnf_cleanup_cmd"
+    _rnf_cleanup_cmd="$_rnf_cleanup_cmd$_rnf_remove_paths"
+    _rnf_ok=1
+    while IFS=' ' read -r _rnf_id _rnf_ip _rnf_extra || [ -n "$_rnf_id" ]; do
+        [ -n "$_rnf_id" ] || continue
+        [ -z "$_rnf_extra" ] || { _rnf_ok=0; continue; }
+        if merv_ssh_exec "$_rnf_id" "$_rnf_ip" "$_rnf_cleanup_cmd" >/dev/null 2>&1; then
+            logger -t "$LOGTAG" "Node cleanup success: $_rnf_ip"
+        else
+            logger -t "$LOGTAG" "WARNING: verified node cleanup failed for $_rnf_ip"
+            _rnf_ok=0
+        fi
+    done <<EOF
+$_rnf_nodes
+EOF
+    [ "$_rnf_ok" -eq 1 ]
+}
+
+# Full uninstall is a multi-node mutation. Resolve and verify the complete
+# configured set before disabling hooks or removing any local/runtime state.
+# A failed preflight leaves the durable trust database and active addon intact.
+preflight_full_uninstall_nodes() {
+    [ "$ACTION" = "full" ] || return 0
+    _puf_nodes="$(merv_node_list 2>/dev/null || printf '')"
+    [ -n "$_puf_nodes" ] || return 0
+    _puf_file="$TMPDIR/uninstall-trust-preflight.$$"
+    mkdir -p "$TMPDIR" 2>/dev/null || return 1
+    : > "$_puf_file" 2>/dev/null || return 1
+    _puf_old_port="${MERV_NODE_SSH_PORT:-}"
+    MERV_NODE_SSH_PORT="$(get_node_ssh_port 2>/dev/null || printf '22')"
+    while IFS=' ' read -r _puf_id _puf_ip _puf_extra || [ -n "$_puf_id" ]; do
+        [ -n "$_puf_id" ] || continue
+        [ -z "$_puf_extra" ] || { rm -f "$_puf_file"; MERV_NODE_SSH_PORT="$_puf_old_port"; return 1; }
+        _puf_mac="$(json_get_flag "AUTO_NODE${_puf_id}_MAC" "" "$SETTINGS_FILE" 2>/dev/null)"
+        # Older node entries may predate AUTO_NODE<n>_MAC.  The shared SSH
+        # preflight treats `none` as the explicit legacy identity and binds
+        # trust to the configured ASUS/recovery endpoint instead; do not
+        # reject that supported, still verified path before it reaches it.
+        [ -n "$_puf_mac" ] || _puf_mac="none"
+        printf '%s %s %s\n' "$_puf_id" "$_puf_ip" "$_puf_mac" >> "$_puf_file" || { rm -f "$_puf_file"; MERV_NODE_SSH_PORT="$_puf_old_port"; return 1; }
+    done <<EOF
+$_puf_nodes
+EOF
+    merv_ssh_preflight_node_set "$_puf_file"
+    _puf_rc=$?
+    rm -f "$_puf_file"
+    MERV_NODE_SSH_PORT="$_puf_old_port"
+    [ "$_puf_rc" -eq 0 ] || {
+        logger -t "$LOGTAG" "Full uninstall blocked: complete node SSH trust preflight failed"
+        echo "[uninstall] Full uninstall blocked: verify SSH trust for every configured node first" >&2
+        return "$_puf_rc"
+    }
+    return 0
+}
+
+uninstall_maintenance_admit || exit 1
+
+if [ "$ACTION" = "full" ]; then
+    preflight_full_uninstall_nodes || exit 1
+    # Re-resolve and verify every configured node immediately before the first
+    # tree or settings mutation.  A node disappearing between these checks
+    # must leave the local control plane untouched.
+    if ! preflight_full_uninstall_nodes; then
+        echo "[uninstall] Full uninstall blocked: second complete node preflight failed; no local mutation performed" >&2
+        exit 1
+    fi
+    if ! remove_nodes_full_install; then
+        echo "[uninstall] Full uninstall partial failure: remote node removal failed; local control plane, settings, and trust were retained" >&2
+        logger -t "$LOGTAG" "Full uninstall partial failure; local control plane/settings/trust retained"
+        exit 1
+    fi
+    FULL_REMOTE_CLEANUP_DONE=1
+fi
+
+# Reinstall is an internal public/runtime reprovisioning mode.  Its caller owns
+# the explicit old-template teardown and target-template reconciliation.
+if [ "$ACTION" != "reinstall" ]; then
+    if [ ! -f "$BOOT_SCRIPT" ]; then
+        echo "[uninstall] ERROR: mervlan_boot.sh missing; cannot remove local service hooks safely" >&2
+        exit 1
+    fi
+
     logger -t "$LOGTAG" "Pre-uninstall: disabling cron job"
     if ! sh "$BOOT_SCRIPT" crondisable >/dev/null 2>&1; then
         logger -t "$LOGTAG" "WARNING: mervlan_boot.sh crondisable failed pre-uninstall"
     fi
-else
-    logger -t "$LOGTAG" "WARNING: mervlan_boot.sh missing; cannot disable cron job"
-fi
 
-# ============================================================================ #
-# PRE-UNINSTALL HOOK DISABLE — Stop MerVLAN services before file removal      #
-# ============================================================================ #
-
-# Disable router and node hooks first so MerVLAN stops executing during cleanup
-if has_configured_nodes && ssh_keys_effectively_installed; then
-    # Only attempt teardown when the boot helper script is available
-    if [ -x "$BOOT_SCRIPT" ]; then
-        logger -t "$LOGTAG" "Pre-uninstall: disabling hooks locally and on nodes"
-        if ! sh "$BOOT_SCRIPT" disable >/dev/null 2>&1; then
-            logger -t "$LOGTAG" "WARNING: mervlan_boot.sh disable failed pre-uninstall"
+    # Standard uninstall also disables boot on eligible nodes. Fall back to
+    # local-only disable if the fleet preflight prevents that action.
+    if [ "$ACTION" = "full" ] || ! has_configured_nodes || ! ssh_keys_effectively_installed ||
+       ! sh "$BOOT_SCRIPT" disable >/dev/null 2>&1; then
+        if ! MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" disable >/dev/null 2>&1; then
+            echo "[uninstall] ERROR: local boot disable failed; addon files retained" >&2
+            exit 1
         fi
-        if ! sh "$BOOT_SCRIPT" nodedisable >/dev/null 2>&1; then
-            logger -t "$LOGTAG" "WARNING: mervlan_boot.sh nodedisable failed pre-uninstall"
-        fi
-    else
-        # Warn when teardown is impossible because the helper script is missing
-        logger -t "$LOGTAG" "WARNING: mervlan_boot.sh missing; cannot pre-disable hooks"
+    fi
+    if [ "$ACTION" != "full" ] &&
+       ! grep -Eq '"BOOT_ENABLED"[[:space:]]*:[[:space:]]*"0"' "$SETTINGS_FILE" 2>/dev/null; then
+        echo "[uninstall] ERROR: could not verify BOOT_ENABLED=0; addon files retained" >&2
+        exit 1
     fi
 else
-    # No remote cleanup needed when nodes are absent or SSH keys were not set up
-    logger -t "$LOGTAG" "Pre-uninstall: no eligible nodes detected or SSH keys not installed"
+    logger -t "$LOGTAG" "Reinstall mode: preserving service, node, and cron state during public cleanup"
 fi
 
 # ============================================================================ #
@@ -804,8 +1096,15 @@ am_page="$(am_settings_get mervlan_page)"
 
 # Discover the ASP slot by title when the stored page reference is empty
 if [ -z "$am_page" ]; then
-    am_page="$(ls /www/user/user*.asp 2>/dev/null | xargs -r grep -l 'VLAN Manager' 2>/dev/null | xargs -r -n1 basename | head -n1)"
+    for _asp_candidate in /www/user/user*.asp; do
+        [ -f "$_asp_candidate" ] || continue
+        if grep -q 'VLAN Manager' "$_asp_candidate" 2>/dev/null; then
+            am_page="${_asp_candidate##*/}"
+            break
+        fi
+    done
 fi
+
 
 logger -t "$LOGTAG" "Uninstalling $ADDON page '$am_page'"
 if [ -n "$am_page" ]; then
@@ -819,8 +1118,8 @@ fi
 # Bind a writable copy of menuTree.js so navigation edits persist this boot
 if [ ! -f /tmp/menuTree.js ]; then
     # If nobody prepared /tmp/menuTree.js yet this boot, create it now
-    cp /www/require/modules/menuTree.js /tmp/ 2>/dev/null
-    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null
+    cp /www/require/modules/menuTree.js /tmp/ 2>/dev/null || :
+    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || :
 fi
 
 # 3. Remove our MerVLAN tab entry from LAN
@@ -829,15 +1128,15 @@ fi
 if [ -f /tmp/menuTree.js ]; then
     # Prefer precise removal using the page URL when available
     if [ -n "$am_page" ]; then
-        sed -i "/url: \"$am_page\".*tabName: \"MerVLAN\"/d" /tmp/menuTree.js
+        sed -i "/url: \"$am_page\".*tabName: \"MerVLAN\"/d" /tmp/menuTree.js || :
     else
         # fallback: remove any tab literally called MerVLAN
-        sed -i '/tabName: "MerVLAN"/d' /tmp/menuTree.js
+        sed -i '/tabName: "MerVLAN"/d' /tmp/menuTree.js || :
     fi
 
     # Rebind to refresh, same quirk as installer
-    umount /www/require/modules/menuTree.js 2>/dev/null
-    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null
+        umount /www/require/modules/menuTree.js 2>/dev/null || :
+    mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || :
 fi
 
 ########################################
@@ -846,65 +1145,138 @@ fi
 # Remove the main ASP page
 # Delete the ASP view so the Tools menu no longer loads MerVLAN
 if [ -n "$am_page" ]; then
-    rm -f "/www/user/$am_page"
+    rm -f "/www/user/$am_page" || :
     echo "[uninstall] Web UI assets removed"
 fi
 
 # Remove our static asset directory (new path, keep legacy for safety)
-rm -rf /www/user/mervlan 2>/dev/null
-rm -rf /www/user/merlin_vlan_manager 2>/dev/null
+rm -rf /www/user/mervlan 2>/dev/null || :
+rm -rf /www/user/merlin_vlan_manager 2>/dev/null || :
 
-# Remove service-event and addon hooks via setupdisable
-# Run setupdisable to unregister service-event handlers and node sync scripts
-if [ -x "$MERV_BASE/functions/mervlan_boot.sh" ]; then
-    echo "[uninstall] Removing service-event hooks"
-    # Log outcome of setupdisable while skipping node sync for performance
-    if MERV_SKIP_NODE_SYNC=1 sh "$MERV_BASE/functions/mervlan_boot.sh" setupdisable >/dev/null 2>&1; then
-        echo "[uninstall] Service-event hooks removed"
-    else
-        echo "[uninstall] WARNING: setupdisable failed" >&2
-    fi
-    
-    # Handle node cleanup if nodes are configured
-    if has_configured_nodes; then
-        node_count=$(list_configured_nodes | wc -w)
-        echo "[uninstall] Removing hooks from $node_count configured node(s)"
-        if sh "$MERV_BASE/functions/mervlan_boot.sh" nodedisable >/dev/null 2>&1; then
-            echo "[uninstall] Node hooks removed successfully"
+# Remove service-event and addon hooks via setupdisable for real uninstalls.
+# Reinstall only rebuilds public/runtime publication; its caller owns hooks.
+UNINSTALL_HOOKS_OK=1
+if [ "$ACTION" != "reinstall" ]; then
+    if [ -f "$BOOT_SCRIPT" ]; then
+        echo "[uninstall] Removing local service hooks"
+        _uninstall_hook_log="${TMPDIR:-/tmp}/mervlan-uninstall-hooks.$$"
+        if MERV_SKIP_NODE_SYNC=1 sh "$BOOT_SCRIPT" setupdisable >"$_uninstall_hook_log" 2>&1; then
+            for _uninstall_hook in /jffs/scripts/service-event /jffs/scripts/services-start; do
+                [ -e "$_uninstall_hook" ] || [ -L "$_uninstall_hook" ] || continue
+                _uninstall_hook_rc=2
+                if [ -f "$_uninstall_hook" ]; then
+                    _uninstall_hook_rc=0
+                    grep -Fq -e '### >>> MERVLAN START:' -e '### <<< MERVLAN END:' \
+                        -e "$MERV_BASE/functions/service-event-handler.sh" \
+                        -e "$MERV_BASE/functions/mervlan_boot_wrap.sh" "$_uninstall_hook" 2>/dev/null ||
+                        _uninstall_hook_rc=$?
+                fi
+                if [ "$_uninstall_hook_rc" -ne 1 ]; then
+                    echo "[uninstall] ERROR: could not verify MerVLAN hook removal in $_uninstall_hook" >&2
+                    UNINSTALL_HOOKS_OK=0
+                fi
+            done
+            if [ "$UNINSTALL_HOOKS_OK" = "1" ]; then
+                echo "[uninstall] Local service hooks removed"
+            fi
         else
-            echo "[uninstall] WARNING: Some node cleanup operations may have failed" >&2
+            echo "[uninstall] ERROR: setupdisable failed" >&2
+            [ ! -s "$_uninstall_hook_log" ] || sed -n '1,80p' "$_uninstall_hook_log" >&2
+            UNINSTALL_HOOKS_OK=0
         fi
+        rm -f "$_uninstall_hook_log" 2>/dev/null || :
+
+        # Handle node cleanup if nodes are configured
+        if has_configured_nodes; then
+            node_count=$(list_configured_nodes | wc -w)
+            echo "[uninstall] Removing hooks from $node_count configured node(s)"
+            if [ "$ACTION" = "full" ]; then
+                echo "[uninstall] Node files were removed during the verified remote cleanup"
+            elif ! ssh_keys_effectively_installed; then
+                echo "[uninstall] WARNING: Node hooks were not removed because SSH keys were not installed" >&2
+            elif sh "$BOOT_SCRIPT" nodedisable >/dev/null 2>&1; then
+                echo "[uninstall] Node hooks removed successfully"
+            else
+                echo "[uninstall] WARNING: Some node cleanup operations may have failed" >&2
+            fi
+        fi
+    else
+        echo "[uninstall] ERROR: mervlan_boot.sh missing; cannot remove service hooks safely" >&2
+        UNINSTALL_HOOKS_OK=0
+    fi
+    if [ "$UNINSTALL_HOOKS_OK" != "1" ]; then
+        echo "[uninstall] Uninstall stopped: addon files were retained because local service hooks could not be verified removed" >&2
+        exit 1
     fi
 else
-    echo "[uninstall] WARNING: mervlan_boot.sh not executable or missing; skipping setupdisable" >&2
+    echo "[uninstall] Reinstall cleanup complete; service hooks retained for caller reconciliation"
 fi
 
 ########################################
 # 5. Mark addon disabled / cleanup settings
 ########################################
-am_settings_set mervlan_state "disabled"
-am_settings_set mervlan_page ""
-am_settings_set mervlan_version ""
-am_settings_set merlin_vlan_manager_state "disabled"
-am_settings_set merlin_vlan_manager_page ""
-am_settings_set merlin_vlan_manager_version ""
+if [ "$ACTION" != "reinstall" ]; then
+    if ! mervlan_metadata_remove_all; then
+        echo "[uninstall] ERROR: could not remove only MerVLAN addon metadata" >&2
+        exit 1
+    fi
+fi
 
-logger -t "$LOGTAG" "$ADDON uninstalled"
-echo "[uninstall] MerVLAN uninstalled successfully"
+if [ "$ACTION" = "reinstall" ]; then
+    logger -t "$LOGTAG" "$ADDON public/runtime publication removed for reinstall"
+    echo "[uninstall] MerVLAN public/runtime publication removed for reinstall"
+elif [ "$ACTION" != "full" ]; then
+    logger -t "$LOGTAG" "$ADDON uninstalled"
+    echo "[uninstall] MerVLAN uninstalled successfully"
+fi
 
 # When ACTION=full, remove addon directories for a clean slate reinstall later
 if [ "$ACTION" = "full" ]; then
     echo "[uninstall] Running full uninstall (removing all addon data)"
     logger -t "$LOGTAG" "Performing full uninstall (removing addon directories)"
-    if has_configured_nodes && ssh_keys_effectively_installed; then
-        node_count=$(list_configured_nodes | wc -w)
-        echo "[uninstall] Removing MerVLAN from $node_count configured node(s)"
-        remove_nodes_full_install
-        echo "[uninstall] Node cleanup completed"
+    [ "${FULL_REMOTE_CLEANUP_DONE:-0}" = "1" ] || {
+        echo "[uninstall] ERROR: verified remote cleanup was not completed; retaining local control plane" >&2
+        exit 1
+    }
+    FULL_CLEANUP_OK=1
+    rm -rf /jffs/addons/mervlan 2>/dev/null || FULL_CLEANUP_OK=0
+    rm -rf /www/user/mervlan 2>/dev/null || FULL_CLEANUP_OK=0
+    case "$MERV_STATE_ROOT" in
+        /jffs/addons/mervlan_state) rm -rf "$MERV_STATE_ROOT" 2>/dev/null || FULL_CLEANUP_OK=0 ;;
+        *) echo "[uninstall] Preserving non-default durable state root: $MERV_STATE_ROOT" ;;
+    esac
+    if [ "$FULL_DELETE_BACKUPS" = "1" ]; then
+        rm -rf /jffs/addons/mervlan_backups 2>/dev/null || {
+            echo "[uninstall] ERROR: could not remove retained MerVLAN backups" >&2
+            exit 1
+        }
+        echo "[uninstall] Retained MerVLAN backups removed"
+    else
+        echo "[uninstall] Retained MerVLAN backups were kept"
     fi
-    rm -rf /jffs/addons/mervlan 2>/dev/null
-    rm -rf /tmp/mervlan_tmp 2>/dev/null
-    rm -rf /www/user/mervlan 2>/dev/null
-    echo "[uninstall] All addon files and data removed"
+    if ! uninstall_remove_legacy_persistent_page; then
+        echo "[uninstall] ERROR: could not remove the exact legacy MerVLAN page" >&2
+        exit 1
+    fi
+fi
+if ! uninstall_maintenance_release; then
+    echo "[uninstall] ERROR: maintenance owner cleanup failed; recovery is required" >&2
+    exit 1
+fi
+if [ "$ACTION" = "full" ]; then
+    if ! uninstall_remove_empty_recovery_tmp; then
+        echo "[uninstall] ERROR: recovery scratch cleanup could not be verified" >&2
+        exit 1
+    fi
+    rm -rf /tmp/mervlan_tmp 2>/dev/null || FULL_CLEANUP_OK=0
+    if [ "$FULL_CLEANUP_OK" = "1" ]; then
+        logger -t "$LOGTAG" "$ADDON uninstalled"
+        echo "[uninstall] Full uninstall completed successfully."
+        echo "[uninstall] Existing VLAN configurations may remain active until reboot."
+        echo "[uninstall] Reboot MAIN and all previously configured NODEs to complete removal."
+    else
+        echo "[uninstall] WARNING: One or more cleanup operations could not be completed. Verify removal before reinstalling." >&2
+        exit 1
+    fi
 fi
 exit 0

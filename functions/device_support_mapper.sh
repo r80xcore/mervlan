@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                - File: device_support_mapper.sh || version="0.50.3"          #
+#                - File: device_support_mapper.sh || version="0.50.4"          #
 # ============================================================================ #
 # - Purpose:  Creates a map template by detecting physical LAN/WAN port order  #
 #             to enable MerVLAN support with correct device mapping.           #
@@ -300,7 +300,7 @@ detect_linkup_since_snapshot() {
 # -----------------------------
 # Patch hw_probe.sh under header/placeholder; update mapping if already present
 # -----------------------------
-patch_hw_probe() {
+patch_hw_probe() (
   hw="$1"
   productid="$2"
   payload="$3"   # multi-line
@@ -321,7 +321,20 @@ patch_hw_probe() {
     return 1
   }
 
-  tmp="/tmp/hw_probe.patched.$$"
+  # Stage beside the target so publication is an atomic rename. Copy the
+  # original mode before rewriting the contents of the private staged file.
+  parent=$(dirname "$hw") || return 1
+  stamp=$(date +%s) || return 1
+  case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
+  work="$parent/.hw-probe-patch.$$.$stamp"
+  (umask 077; mkdir "$work") || return 1
+  tmp="$work/hw_probe.sh"
+  trap 'rm -f "$tmp"; rmdir "$work"' 0
+  trap 'exit 1' HUP INT TERM
+  if ! cp -p "$hw" "$tmp"; then
+    say "ERROR: Could not preserve hw_probe.sh permissions"
+    return 1
+  fi
 
   in_custom=0
   inserted=0
@@ -331,20 +344,20 @@ patch_hw_probe() {
     if [ "$line" = "$HEADER_LINE" ]; then
       in_custom=1
       pending_mapper_comment=""
-      printf "%s\n" "$line" >> "$tmp"
+      printf "%s\n" "$line" || return 1
       continue
     fi
 
     if [ "$in_custom" -eq 1 ] && [ "$line" = "$PLACEHOLDER_LINE" ]; then
       if [ -n "$pending_mapper_comment" ]; then
-        printf "%s\n" "$pending_mapper_comment" >> "$tmp"
+        printf "%s\n" "$pending_mapper_comment" || return 1
         pending_mapper_comment=""
       fi
       if [ "$inserted" -eq 0 ]; then
-        printf "%s\n" "$payload" >> "$tmp"
+        printf "%s\n" "$payload" || return 1
         inserted=1
       fi
-      printf "%s\n" "$line" >> "$tmp"
+      printf "%s\n" "$line" || return 1
       in_custom=0
       continue
     fi
@@ -361,7 +374,7 @@ patch_hw_probe() {
         "${productid})"*)
           pending_mapper_comment=""
           if [ "$inserted" -eq 0 ]; then
-            printf "%s\n" "$payload" >> "$tmp"
+            printf "%s\n" "$payload" || return 1
             inserted=1
           fi
           continue
@@ -369,28 +382,26 @@ patch_hw_probe() {
       esac
 
       if [ -n "$pending_mapper_comment" ]; then
-        printf "%s\n" "$pending_mapper_comment" >> "$tmp"
+        printf "%s\n" "$pending_mapper_comment" || return 1
         pending_mapper_comment=""
       fi
     fi
 
-    printf "%s\n" "$line" >> "$tmp"
-  done < "$hw"
+    printf "%s\n" "$line" || return 1
+  done < "$hw" > "$tmp"
 
   if [ "$inserted" -ne 1 ]; then
-    rm -f "$tmp"
     say "ERROR: Patch failed; could not insert/replace mapping."
     return 1
   fi
 
-  mv "$tmp" "$hw" || {
-    rm -f "$tmp"
+  mv -f "$tmp" "$hw" || {
     say "ERROR: Could not write patched hw_probe.sh"
     return 1
   }
 
   return 0
-}
+)
 
 # -----------------------------
 # Main
