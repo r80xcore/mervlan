@@ -32,6 +32,11 @@ The changes listed below are additional fixes and improvements introduced since 
   - Correct GT-BE98 LAN5/LAN6 labels and boot error acknowledgements.
   - Constrain progress paths, including the emergency Repair fallback.
 
+> Wireless Restart and DHCP Recovery
+  - Retry transient malformed wireless inventory reads up to twice after restart while the manager still owns verified DHCP protection.
+  - Report the rejected inventory category without logging wireless values and distinguish guard failures from ASUS restart timeouts.
+  - Let deferred and periodic Heal request a verified Apply for a retained manager DHCP failsafe even when VLAN placement looks healthy.
+
 > Boot Protection and WebUI Recovery
   - Arm DHCP Hold during early boot for wired-only access VLANs on MAIN and NODEs, even before hardware discovery. Treat uncertain Ethernet policy conservatively.
   - If the boot shield fails to start on MAIN, attempt to restore the WebUI when maintenance and watchdog checks allow it. Keep the VLAN Manager stopped and preserve the shield failure status.

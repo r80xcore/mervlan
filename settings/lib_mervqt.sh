@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: lib_mervqt.sh || version="0.62"                      #
+#                  - File: lib_mervqt.sh || version="0.63"                      #
 # ============================================================================ #
 # Purpose: Shared L2 shield enforcement library.
 #   Provides shared validators, MERV_MAC ebtables chain lifecycle, db path
@@ -1061,6 +1061,15 @@ merv_dhcp_hold_enforce() {
   local _mdhe_nonce _mdhe_rc
   merv_dhcp_state_lock_acquire || return 2
   _mdhe_nonce="$MERV_DHCP_STATE_LOCK_NONCE"
+  # Restart retries must still own the mutating manager lease.
+  if [ "$#" -gt 0 ] && {
+    ! _merv_dhcp_owner_is_caller_locked "$1" ||
+    [ "$_MERV_DHCP_OWNER_TYPE" != manager ] ||
+    [ "$_MERV_DHCP_OWNER_PHASE" != mutating ]
+  }; then
+    merv_dhcp_state_lock_release_or_report "$_mdhe_nonce" || return 2
+    return 1
+  fi
   _merv_dhcp_hold_enforce_locked
   _mdhe_rc=$?
   merv_dhcp_state_lock_release "$_mdhe_nonce" || return 2
@@ -2179,8 +2188,49 @@ _merv_dhcp_reconcile_handoffs_locked() {
   return 0
 }
 
+# Only an interrupted manager mutation can request an otherwise unnecessary
+# Apply. A pending hint alone is insufficient. Caller holds the state lock.
+_merv_dhcp_manager_recovery_locked() {
+  local root="$MERV_DHCP_HOLD_STATE_ROOT" dir field found=0
+  for dir in "$root" "$root/owners" "$root/intents" "$root/handoffs" "$root/failsafe"; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 1
+  done
+  [ -f "$root/recovery.pending" ] && [ ! -L "$root/recovery.pending" ] &&
+    awk 'NR==1 && /^reason=[A-Za-z0-9_.-]+$/ {ok++}
+         NR==2 && /^requested_epoch=[0-9]+$/ {ok++}
+         NR==3 && $0=="source=dhcp-hold-reconcile" {ok++}
+         END {exit !(NR==3 && ok==3)}' "$root/recovery.pending" || return 1
+  for dir in "$root"/owners/* "$root"/owners/.[!.]* "$root"/intents/* "${MERV_DHCP_HOLD_LEGACY_MARKER:-$LOCKDIR/merv_dhcp_hold.active}"; do
+    [ ! -e "$dir" ] && [ ! -L "$dir" ] || return 1
+  done
+  for dir in "$root"/handoffs/*; do
+    [ ! -L "$dir" ] || return 1
+    [ -e "$dir" ] || continue
+    for field in ready parent_owner_type parent_run_id parent_token_reference child_owner_type handoff_state; do
+      [ -f "$dir/$field" ] && [ ! -L "$dir/$field" ] || return 1
+    done
+    _merv_dhcp_handoff_load_locked "${dir##*/}" || return 1
+    case "$_MERV_DHCP_HANDOFF_STATE" in completed|failed) ;; *) return 1 ;; esac
+  done
+  for dir in "$root"/failsafe/*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] && merv_dhcp_hold_valid_id "${dir##*/}" || return 1
+    for field in ready owner_type phase run_id reason owner_token_reference created_epoch; do
+      [ -f "$dir/$field" ] && [ ! -L "$dir/$field" ] || return 1
+    done
+    [ "$(cat "$dir/ready")" = 1 ] && [ "$(cat "$dir/owner_type")" = manager ] &&
+      [ "$(cat "$dir/phase")" = mutating ] || return 1
+    for field in run_id reason owner_token_reference; do
+      merv_dhcp_hold_valid_id "$(cat "$dir/$field")" || return 1
+    done
+    case "$(cat "$dir/created_epoch")" in ''|*[!0-9]*) return 1 ;; esac
+    found=1
+  done
+  [ "$found" = 1 ]
+}
+
 merv_dhcp_hold_reconcile() {
   local _mdhr_reason="${1:-state-reconcile}" _mdhr_nonce _mdhr_rc
+  MERV_DHCP_MANAGER_RECOVERY=0
   merv_dhcp_hold_valid_id "$_mdhr_reason" || return 1
   merv_dhcp_state_lock_acquire || return 2
   _mdhr_nonce="$MERV_DHCP_STATE_LOCK_NONCE"
@@ -2191,6 +2241,10 @@ merv_dhcp_hold_reconcile() {
   if _merv_dhcp_reconcile_records_locked; then
     _merv_dhcp_rules_reconcile_locked
     _mdhr_rc=$?
+    if [ "$_mdhr_rc" = 0 ] && [ "$_mdhr_reason" = heal-recovery ] &&
+       _merv_dhcp_manager_recovery_locked; then
+      MERV_DHCP_MANAGER_RECOVERY=1
+    fi
   else
     # Unsettled records cannot authorize removal. Repair a retained Hold
     # without letting successful rule enforcement hide the record failure.

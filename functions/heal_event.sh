@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#                  - File: heal_event.sh || version="0.83"                     #
+#                  - File: heal_event.sh || version="0.84"                     #
 # ============================================================================ #
 # - Purpose:    Automated healing of VLAN configurations called by with        #
 #               cooldown to avoid rapid retriggers. Called if invoked by       #
@@ -409,10 +409,13 @@ if ! type merv_update_mutation_blocked >/dev/null 2>&1 ||
 fi
 # Reconcile before early exits, under the Heal lock and after maintenance
 # admission. The reconciler only takes the inner DHCP state lock.
+_heal_recovery_pending=0
 if type merv_dhcp_hold_reconcile >/dev/null 2>&1; then
   if ! merv_dhcp_hold_reconcile heal-start >/dev/null 2>&1; then
     _heal_cron_start=
     warn -c vlan "Heal: DHCP ownership reconciliation reported an unresolved fault"
+  elif [ -n "${MERV_DHCP_HOLD_STATE_ROOT:-}" ] && [ -f "$MERV_DHCP_HOLD_STATE_ROOT/recovery.pending" ]; then
+    _heal_recovery_pending=1
   fi
 fi
 
@@ -537,6 +540,26 @@ mark_heal() {
   date +%s > "$COOLDOWN_FILE"
 }
 
+
+heal_request_dhcp_recovery() {
+  local lock
+  [ "$heal_paused" = off ] || return 0
+  _heal_cron_start=
+  heal_allowed && ! merv_update_mutation_blocked || return 0
+  for lock in mervlan_manager.lock execute_nodes.lock observation/worker.lock mervlan_action.lock; do
+    # The worker directory is created lazily on first observation.
+    if [ "$lock" = observation/worker.lock ] && [ ! -e "$LOCKDIR/observation" ] &&
+       [ ! -L "$LOCKDIR/observation" ]; then
+      continue
+    fi
+    [ "$(merv_owner_lock_state "$LOCKDIR/$lock")" = absent ] || return 0
+  done
+  merv_dhcp_hold_reconcile heal-recovery &&
+    [ "${MERV_DHCP_MANAGER_RECOVERY:-0}" = 1 ] || return 0
+  mark_heal || return 0
+  warn -c vlan "Heal: VLAN placement healthy but manager DHCP failsafe remains, requesting verified Apply"
+  "$VLAN_MANAGER" </dev/null >/dev/null 2>&1 &
+}
 
 record_mismatch() {
   date +%s > "$LAST_MISMATCH_FILE"
@@ -1808,6 +1831,7 @@ if [ "$EVENT" = "cron" ]; then
     # If it returns 1, damage is confirmed (3+ consecutive mismatches)
     if ! check_vlan_config; then
       # A background Manager launch does not confirm repair.
+      _heal_recovery_pending=0
       _heal_cron_start=
       if heal_allowed; then
         info -c cli,vlan "Cron: VLAN damage confirmed after escalation — healing (cooldown ${COOLDOWN_SEC}s)"
@@ -1828,6 +1852,7 @@ if [ "$EVENT" = "cron" ]; then
     # Single synchronous call — no loop, no polling overhead.
     if type merv_mac_build_expected_iface_vid >/dev/null 2>&1; then
       if ! check_wl_iface_placements; then
+        _heal_recovery_pending=0
         _heal_cron_start=
         warn -c vlan "Cron: wl placement mismatch despite healthy bridges — restart_wireless race"
         record_mismatch
@@ -1841,6 +1866,10 @@ if [ "$EVENT" = "cron" ]; then
         fi
       fi
     fi
+  fi
+
+  if [ "${_heal_recovery_pending:-0}" = 1 ]; then
+    heal_request_dhcp_recovery
   fi
 
   # Register best-effort work after the critical checks. The exit handler
@@ -2142,6 +2171,7 @@ if should_heal_event "$EVENT"; then
     if merv_dhcp_hold_release "$HEAL_DHCP_TOKEN"; then
       HEAL_DHCP_TOKEN=""
       _HOLD_RELEASED=1
+      case "$EVENT:${_heal_recovery_pending:-0}" in deferred_*:1) heal_request_dhcp_recovery ;; esac
     else
       HEAL_EXIT_REASON="protected-release-failed"
       exit 1

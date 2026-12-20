@@ -11,7 +11,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#               - File: mac_shield_snapshot.sh || version="0.46"                #
+#               - File: mac_shield_snapshot.sh || version="0.47"                #
 # ============================================================================ #
 # Purpose: MERV_MAC persistent db management.
 #   Builds a post-apply snapshot of known client MAC→iface→VID state,
@@ -590,6 +590,7 @@ merv_nvram_inventory_read() {
   MERV_NVRAM_INVENTORY_STATUS=""
   MERV_NVRAM_INVENTORY_REASON=""
   MERV_NVRAM_INVENTORY_RC=""
+  MERV_NVRAM_INVENTORY_DETAIL=""
   _mnir_path=$(merv_nvram_inventory_path 2>/dev/null) || {
     merv_nvram_inventory_set_error cache-path-untrusted 65
     return $?
@@ -755,17 +756,17 @@ merv_nvram_inventory_read() {
       -v max_selected_line="$_mnir_max_selected_line" \
       -v max_selected_value="$_mnir_max_selected_value" '
     {
-      if (NR > max_raw_lines) { bad=1; next }
-      if (length($0) > max_raw_line) { bad=1; next }
+      if (NR > max_raw_lines) { exit 69 }
+      if (length($0) > max_raw_line) { exit 69 }
       if ($0 ~ /^[[:space:]]*$/) next
       if (index($0, "=") > 0) records++
-      if (records > max_raw_records) { bad=1; next }
+      if (records > max_raw_records) { exit 69 }
       if (index($0, "=") == 0) {
         # Broadcom nvram applets append a human-readable size summary.
         if ($0 ~ /^size:[[:space:]]*/) next
         # Only an exact selected key without its separator is malformed;
         # near-match namespaces remain unrelated input and are ignored.
-        if ($0 ~ /^wl[0-9]+((\.[0-9]+)?_(ssid|ifname)|\.[0-9]+_bss_enabled)$/) bad=1
+        if ($0 ~ /^wl[0-9]+((\.[0-9]+)?_(ssid|ifname)|\.[0-9]+_bss_enabled)$/) exit 65
         next
       }
       eq=index($0, "=")
@@ -777,20 +778,19 @@ merv_nvram_inventory_read() {
         next
       }
       if (length($0) > max_selected_line || length(val) > max_selected_value ||
-          val ~ /[[:cntrl:]]/ || seen[key]++ || ++selected_records > max_selected_records) {
-        bad=1; next
-      }
+          ++selected_records > max_selected_records) exit 70
+      if (val ~ /[[:cntrl:]]/) exit 68
+      if (seen[key]++) exit 66
       if (key ~ /_ifname$/) {
         clean=val
         sub(/^[[:space:]]+/, "", clean)
         sub(/[[:space:]]+$/, "", clean)
         if (clean ~ /^\".*\"$/)
           clean=substr(clean, 2, length(clean)-2)
-        if (clean != "" && clean !~ /^[A-Za-z0-9_.:-]+$/) { bad=1; next }
+        if (clean != "" && clean !~ /^[A-Za-z0-9_.:-]+$/) exit 67
       }
       print key "=" val
     }
-    END { exit bad ? 65 : 0 }
     ' <&3 > "$_mnir_filtered" 2>/dev/null
     _mnir_rc=$?
     exec 3<&-
@@ -798,6 +798,19 @@ merv_nvram_inventory_read() {
   )
   _mnir_rc=$?
   if [ "$_mnir_rc" -ne 0 ]; then
+    # Keep the published error contract. Only the fresh reader gets detail.
+    case "$_mnir_rc" in
+      65) MERV_NVRAM_INVENTORY_DETAIL=missing-separator ;;
+      66) MERV_NVRAM_INVENTORY_DETAIL=duplicate-selected-key ;;
+      67) MERV_NVRAM_INVENTORY_DETAIL=invalid-interface-name ;;
+      68) MERV_NVRAM_INVENTORY_DETAIL=control-character ;;
+      69) MERV_NVRAM_INVENTORY_DETAIL=raw-limit ;;
+      70) MERV_NVRAM_INVENTORY_DETAIL=selected-limit ;;
+      *) MERV_NVRAM_INVENTORY_DETAIL=validator-failed ;;
+    esac
+    if type _merv_mac_log >/dev/null 2>&1; then
+      _merv_mac_log warn "NVRAM inventory rejected (detail=$MERV_NVRAM_INVENTORY_DETAIL)"
+    fi
     merv_nvram_inventory_mark_error "$_mnir_path" 65 inventory-malformed
     return $?
   fi

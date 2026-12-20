@@ -12,7 +12,7 @@
 #  |__/     |__/ \_______/|__/          \_/    |________/|__/  |__/|__/  \__/  #
 #                                                                              #
 # ============================================================================ #
-#             - File: mervlan_manager.sh || version="0.72.16"                #
+#             - File: mervlan_manager.sh || version="0.72.17"                #
 # ============================================================================ #
 # - Purpose:    JSON-driven VLAN manager for Asuswrt-Merlin firmware.          #
 #               Applies VLAN settings to SSIDs and Ethernet ports based on     #
@@ -324,6 +324,36 @@ merv_manager_inventory_prepare() {
 
   merv_manager_inventory_file_is_current "${MERV_NVRAM_INVENTORY_FILE:-}" || return 2
   return 0
+}
+
+# Only restart boundaries may retry a rejected wireless record. Never reuse
+# the failed inventory or derive placement from a partial snapshot.
+merv_manager_restart_inventory_prepare() {
+  local _attempt=1
+  while :; do
+    merv_iface_vid_cache_invalidate || {
+      error -c cli,vlan "Post-restart iface-to-VID cache invalidation failed; aborting before post-restart guard work"
+      return 1
+    }
+    if merv_manager_inventory_prepare; then
+      if [ "$_attempt" -gt 1 ]; then
+        info -c cli,vlan "Post-restart inventory recovered on attempt $_attempt"
+      fi
+      return 0
+    fi
+    case "${MERV_NVRAM_INVENTORY_REASON:-}:${MERV_NVRAM_INVENTORY_DETAIL:-}" in
+      inventory-malformed:missing-separator|inventory-malformed:duplicate-selected-key|\
+      inventory-malformed:invalid-interface-name|inventory-malformed:control-character) ;;
+      *) return 1 ;;
+    esac
+    [ "$_attempt" -lt 3 ] || return 1
+    if ! merv_dhcp_hold_enforce "$MANAGER_DHCP_TOKEN" || ! merv_dhcp_hold_rules_present; then
+      error -c cli,vlan "Cannot verify DHCP protection for inventory retry"
+      return 1
+    fi
+    _attempt=$((_attempt + 1))
+    warn -c cli,vlan "Retrying post-restart inventory (attempt=$_attempt/3, detail=$MERV_NVRAM_INVENTORY_DETAIL)"
+  done
 }
 
 BOUND_IFACES=""
@@ -2608,7 +2638,10 @@ wait_for_rc_quiet() {
   # Enforce expected MERV_QT rules once before the tick loop — ebt_quarantine_ensure_expected_rules
   # calls merv_mac_build_expected_iface_vid (expensive). Per-tick calls multiply that cost
   # across every sleep interval. The per-tick guard tick below handles cheap chain repair.
-  ebt_quarantine_ensure_expected_rules || return 1
+  ebt_quarantine_ensure_expected_rules || {
+    warn -c vlan "RC quiet wait: initial quarantine reconciliation failed"
+    return 1
+  }
 
   # Observation timeout starts AFTER pre-loop QT reconciliation finishes
   start=$(merv_rc_quiet_now) || {
@@ -2666,7 +2699,10 @@ wait_for_rc_quiet() {
     # During rc/wlconf we restore shields only. Do NOT brctl-delif VAPs here;
     # that fights Broadcom restart handling and lengthens restart_wireless.
     guard_start="$now"
-    merv_guard_tick || return 1
+    merv_guard_tick || {
+      warn -c vlan "RC quiet wait: L2 guard enforcement failed"
+      return 1
+    }
 
     # 3. Sample RC state again after guard work completes
     now=$(merv_rc_quiet_now) || {
@@ -3215,17 +3251,9 @@ _APISO_EOF_
     restart_services
     merv_action_progress_update restart 2 3 72 "Waiting for wireless services to settle..."
 
-    # rc/wlconf may have reshuffled wl*.*_ifname NVRAM mappings during the
-    # restart. Invalidate the iface→VID cache so the next read rebuilds from
-    # post-rc NVRAM. The cache stays enabled and is repopulated on first use
-    # below and reused through the quiet wait.
-    if type merv_iface_vid_cache_invalidate >/dev/null 2>&1; then
-      if ! merv_iface_vid_cache_invalidate; then
-        error -c cli,vlan "Post-restart iface-to-VID cache invalidation failed; aborting before post-restart guard work"
-        return 1
-      fi
-    else
-      error -c cli,vlan "Post-restart iface-to-VID cache invalidation helper unavailable; aborting"
+    if ! merv_manager_restart_inventory_prepare; then
+      MANAGER_EXIT_REASON=post-restart-inventory-failed
+      error -c cli,vlan "Post-restart inventory unavailable; retaining protection"
       return 1
     fi
 
@@ -3237,19 +3265,22 @@ _APISO_EOF_
     if is_ap_mode; then
       info -c cli,vlan "Waiting briefly for AP-mode switch rc to go quiet..."
       if ! wait_for_rc_quiet 2 10; then
-        error -c cli,vlan "rc remained active after AP-mode restart wait; aborting bridge mutation"
+        MANAGER_EXIT_REASON=restart-safety-check-failed
+        error -c cli,vlan "AP-mode restart safety check failed; retaining protection"
         return 1
       fi
     else
       info -c cli,vlan "Waiting for rc/wlconf to go quiet..."
       if ! wait_for_rc_quiet 6 30; then
-        error -c cli,vlan "rc/wlconf remained active after restart wait; aborting bridge mutation"
+        MANAGER_EXIT_REASON=restart-safety-check-failed
+        error -c cli,vlan "Wireless restart safety check failed; retaining protection"
         return 1
       fi
     fi
 
     # rc can remap a VAP while the quiet loop is using the previous cache.
-    if ! merv_iface_vid_cache_invalidate || ! merv_manager_inventory_prepare; then
+    if ! merv_manager_restart_inventory_prepare; then
+      MANAGER_EXIT_REASON=post-quiet-inventory-failed
       error -c cli,vlan "Post-quiet NVRAM inventory refresh failed; aborting before bridge mutation"
       return 1
     fi
